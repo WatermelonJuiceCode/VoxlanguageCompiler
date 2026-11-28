@@ -20,9 +20,16 @@ Naming conventions are only meant to make collaboration between teams/users smoo
 | Type | Rule / Agreement | Example | Notes |
 |---|---|---|---|
 | Initialization folder file | `_init_.v` | `_init_.v` | - |
-| Class "magic methods" | `_xxx_` | Constructor `_init_` | See [Magic Methods](Basic%20Syntax.md#Class-"Magic"-Methods) for details |
+| Class "magic methods" | `_xxx_` | Constructor `_init_` | See [Magic Methods](基础语法.md#魔法方法) for details |
 | GUI project | On first execution, run `vox run "file.v" --window` to copy some important `.dll` files | `vox run "guiTest.v" --window` | - |
 | GUI project | Thereafter, run `vox run "file.v" --gui` to compile a program without a cmd window | `vox run "guiTest.v" --gui` | - |
+
+## Names That Should Not Be Used
+| Type | Name that should not be used | Why |
+|---|---|---|
+| Methods in classes | `onChange` | Because `onChange` is a method in Reactive introduced in 2.0.0, which can be written as `@reactive Class ...`. If you write `onChange` inside a class, it will cause ambiguity. |
+| Top-level statements | `main` | Because `main` is a reserved name in Vox, but only for top-level statements. |
+| namespace names | `vox` | This is the namespace name used in `vox_runtime.h` and should not be used, because it's a time bomb. If you write `namespace vox { int count; }` in Vox and a later update also writes `namespace { ... int count ... }`, it will cause an error. |
 
 Every project's main file must import the `Code` library at the beginning, otherwise it will directly raise a `SyntaxException`!
 Try not to modify any files in the standard library. If errors occur because of this, please revert or re-download. Every file may be linked to others.

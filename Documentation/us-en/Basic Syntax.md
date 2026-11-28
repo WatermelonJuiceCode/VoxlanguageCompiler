@@ -19,10 +19,12 @@
  2. It must ultimately return a value.
  3. When assigning at variable definition, it must be wrapped in parentheses.
  4. Do not overuse it, otherwise readability will be "very good."
+ 5. You can directly create **local variables** inside it (V2.1.0)
 
 ### Syntax:
  - Variable definition: `T variable = (variable2 = value ; ... ; variable2);`
  - Function call: `Debug.log(variable = value ; ... ; variable);`
+ - Create local variable (V2.1.0): `T variable = (T variable2 = value; T variable3 = variable2; ... ; variable3);`
 
 ### Clever Use:
  - Since Vox only has postfix increment (`i++`), prefix increment can be replaced with an assignment expression: `i++ ; i`
