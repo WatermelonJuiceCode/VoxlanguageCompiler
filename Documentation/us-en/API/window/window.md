@@ -57,7 +57,7 @@ Drawing order follows invocation order: earlier calls render underneath later on
 
 ### 2.3 Cursor Styles
 
-`CURSOR_ARROW`(0), `CURSOR_IBEAM`(1), `CURSOR_HAND`(2), `CURSOR_CROSS`(3)
+`CURSOR_ARROW`(0), `CURSOR_IBEAM`(1), `CURSOR_HAND`(2), `CURSOR_CROSS`(3), `CURSOR_SIZE_NWSE`(4), `CURSOR_SIZE_NESW`(5), `CURSOR_SIZE_ALL`(6)
 
 ### 2.4 Keyboard Constants
 
@@ -108,20 +108,63 @@ Module‑level `window.init(...)` is convenience alias for `new window.Window(..
 | Method | Return | Description |
 | --- | --- | --- |
 | `getHandle()` | `int64` | Underlying OS‑window handle; rarely needed manually |
-| `getWidth()` / `getHeight()` | `int` | Window size at creation time |
-| `shouldClose()` | `bool` | Whether quit‑request has been received |
+| `getWidth()` / `getHeight()` | `int` | Current window size; queried live after native resize |
+| `setSize(int width, int height)` | `void` | Resize the window client area |
+| `shouldClose()` | `bool` | Whether a quit request was received; pumps one QUIT event |
 | `setTitle(string)` | `void` | Modify title‑bar text |
 | `setFullscreen(bool)` | `void` | Toggle full‑screen mode |
 | `isFullscreen()` | `bool` | Query full‑screen state |
 | `hide()` / `show()` | `void` | Hide / reveal window |
 | `isHidden()` | `bool` | Query visibility |
 | `setPos(int x, int y)` | `void` | Reposition window on desktop |
+| `setTitleBarVisible(bool)` | `void` | Show/hide the native title bar |
+| `setBordered(bool)` | `void` | Show/hide the window frame |
+| `setAlwaysOnTop(bool)` | `void` | Keep the window above normal windows |
+| `setOpacity(double)` | `void` | Set opacity 0.0–1.0 |
+| `setResizable(bool)` | `void` | Enable/disable user resizing |
+| `setSkipTaskbar(bool)` | `void` | Hide/restore the taskbar button (Windows) |
+| `setClickThrough(bool)` | `void` | Mouse click-through (desktop pets) |
+| `setCloseOnEscape(bool)` | `void` | Allow Escape to close (enabled by default) |
 | `fill(Color)` | `void` | Fill entire back‑buffer with solid color |
 | `update()` | `void` | Submit back‑buffer content to screen; call once per frame |
 | `quit()` / `close()` | `void` | Destroy window and release OS handle |
 
 > 
 > You **must** call `canvas.update()` each frame otherwise window content will not refresh.
+
+### 3.3 Non-Blocking Native Drag & Resize (Windows)
+
+Enabled by default. Dragging the native title bar or resizing a native border no longer enters the Windows modal move/size loop, so the game loop keeps running.
+
+| Method | Return | Description |
+| --- | --- | --- |
+| `setNonBlockingFrame(bool)` | `void` | Enable/disable non-blocking native drag & resize; enabled by default |
+| `isDragging()` | `bool` | Whether the window is currently being dragged |
+| `isResizing()` | `bool` | Whether the window is currently being resized |
+
+```vox
+while (!canvas.shouldClose()) {
+    canvas.fill(window.RGB(30, 30, 30));
+
+    // Still runs while the native window is being dragged/resized
+    Debug.log(canvas.isDragging(), canvas.isResizing());
+
+    canvas.update();
+}
+```
+
+Restore native Windows behaviour:
+
+```vox
+canvas.setNonBlockingFrame(false);
+```
+
+Notes:
+
+- Currently Windows-only; Linux/macOS still use the system-native drag behaviour.
+- Basic edge snapping is supported: top maximizes, left/right take half the monitor, and corners take quarters; Windows 11 Snap Layouts and snap previews are not included.
+- Minimum window size is `160 x 100`.
+- Drag/resize is applied with `SetWindowPos` every frame; normal SDL resize events are still dispatched.
 
 ## 4. Module‑Level Functions
 

@@ -1,6 +1,6 @@
 # UI 界面组件（window/ui.v）
 
-`Code.window.ui` 提供一套自绘的现代 UI 组件：主题、按钮、输入框、复选框、下拉框、文本、取色器、消息框、进度条、滑条、开关和列表。
+`Code.window.ui` 提供一套自绘的现代 UI 组件：主题、按钮、输入框、复选框、下拉框、文本、取色器、消息框、进度条、滑条、开关、列表和 `Panel` 虚拟窗口。
 
 ```vox
 using Code;
@@ -9,7 +9,7 @@ using Code.window.ui;
 ```
 
 > 所有组件都通过 `ui.` 访问，例如 `ui.Button`、`ui.UITheme`、`ui.MessageBox`。  
-> 组件坐标都是窗口坐标（像素），通常放在 `canvas.fill(...)` 与 `canvas.update()` 之间。
+> 组件坐标默认是窗口坐标（像素），通常放在 `canvas.fill(...)` 与 `canvas.update()` 之间；加入 `ui.Panel` 后，子控件坐标相对于 Panel 内容区。
 
 ---
 
@@ -517,12 +517,166 @@ foreach (ui.ListItem item; item in list.getSelectedItems()) {
 
 ---
 
-## 15. 常见注意事项
+## 15. `ui.Panel`（虚拟窗口）
+
+`Panel` 是一个可以拖动、四角缩放、关闭的虚拟窗口，内部可以放任意受支持的 UI 控件。子控件使用 Panel 内容区的相对坐标。
+
+```vox
+ui.Button btn = new ui.Button(16, 16, 120, 36, "OK");
+ui.Panel panel = new ui.Panel(80, 60, 360, 260, "Toolbox");
+
+panel.add(ref btn);
+
+panel.onClose(() => {
+    Debug.log("closed");
+});
+
+while (!canvas.shouldClose()) {
+    canvas.fill(RGB(30, 30, 30));
+    panel.update(canvas);
+    panel.draw(canvas);
+    if (btn.isClicked(canvas)) {
+        Debug.log("clicked");
+    }
+    canvas.update();
+}
+```
+
+> `add` 需要 `ref`：`panel.add(ref btn)`。这样 Panel 移动的是原控件，而不是副本。
+
+### 15.1 外观
+
+| 方法 | 说明 |
+|---|---|
+| `setTitle(string)` | 标题文字 |
+| `setTitleColor(Color)` | 标题栏纯色，默认蓝色 |
+| `setBodyColor(Color)` | 内容区纯色，默认亮灰色 |
+| `setBorderColor(Color)` | 边框颜色 |
+| `setTitleTextColor(Color)` | 标题文字颜色 |
+| `setCloseColor(Color)` | 关闭按钮颜色 |
+| `setTitleImage(Image)` / `setTitleSvg(SVG)` | 标题栏图片/SVG |
+| `setBodyImage(Image)` / `setBodySvg(SVG)` | 内容区图片/SVG |
+| `setTitleFont(Font)` | 标题字体 |
+
+图片/SVG 优先于纯色；图片和 SVG 同时存在时图片优先。
+
+### 15.2 显示、位置与大小
+
+| 方法 | 说明 |
+|---|---|
+| `show()` / `hide()` | 显示 / 隐藏 |
+| `close()` | 关闭并触发回调 |
+| `setPosition(x, y)` | 移动 Panel |
+| `setSize(w, h)` | 调整大小，最小 `160 x 100` |
+| `getX()` / `getY()` / `getWidth()` / `getHeight()` | 读取位置和大小 |
+| `isVisible()` | 是否可见 |
+| `onClose(any)` | 注册关闭回调 |
+
+### 15.3 拖动与缩放
+
+- 按住标题栏拖动；
+- 默认开启四角缩放，鼠标移到左上/右上/左下/右下会切换缩放光标；
+- 关闭缩放：
+
+```vox
+panel.setResizable(false);
+```
+
+新增光标：
+
+```vox
+window.CURSOR_SIZE_NWSE
+window.CURSOR_SIZE_NESW
+window.CURSOR_SIZE_ALL
+```
+
+### 15.4 子控件
+
+```vox
+ui.Button b = new ui.Button(10, 10, 100, 32, "Button");
+ui.Input i = new ui.Input(10, 50, 160, 32);
+ui.Slider s = new ui.Slider(10, 90, 160);
+
+panel.add(ref b);
+panel.add(ref i);
+panel.add(ref s);
+```
+
+支持：`Button`、`Input`、`Checkbox`、`Select`、`Label`、`ColorPicker`、`ProgressBar`、`Slider`、`Switch`、`ListBox`。
+
+- 子控件 `x/y` 是相对 Panel 内容区的坐标；
+- Panel 移动/缩放时子控件自动跟随；
+- `childCount()` 返回数量，`clear()` 清空；
+- `MessageBox` / `SystemMessageBox` 是静态工具，`ListItem` 是数据，不是独立可添加控件。
+
+### 15.5 注意
+
+1. Panel 不是裁剪区域，子控件超出内容区仍可能绘制到外面。
+2. `Panel.update` 会调用子控件 `update`；`Input` 等控件的 `update` 自带绘制，随后再 `Panel.draw` 可能重复绘制一次。
+3. 添加控件必须用 `ref`，并保证控件、Panel 生命周期覆盖使用期间。
+4. 子控件坐标已经相对化，不要再手动加 `panel.x/y`。
+
+---
+
+
+## 16. `ui.ContextMenu`（右键菜单）
+
+带淡入淡出动画和任意层级子菜单的右键菜单。每个叶子项必须绑定一个 **返回 `bool` 的回调**；传错回调类型会在编译期报错。
+
+```vox
+using Code.window.*;
+using Code.window.ui;   // ContextMenu 在 ui 模块
+using Code.window;
+
+ui.ContextMenu menu = new ui.ContextMenu();
+menu.setDirection(1);    // 1 右（默认），-1 左
+
+menu.add("直接选择", bool() => {
+    Debug.log("test");
+    return true;         // true = 接受并关闭；false = 保持打开
+});
+
+int group1 = menu.addGroup("Group1");
+int group2 = menu.addGroupTo(group1, "Group2");
+menu.addTo(group2, "test", bool() => {
+    return true;
+});
+
+// 每帧
+if (menu.handleRightClick(canvas)) { }
+menu.update(canvas);
+menu.draw(canvas);
+
+if (menu.hasSelection()) {
+    List<string> path = menu.takeSelected();
+    // 直接选择: ["直接选择"]
+    // 嵌套选择: ["Group1", "Group2", "test"]
+}
+```
+
+| 方法 | 说明 |
+|---|---|
+| `add(label, bool() action)` | 添加根级叶子项 |
+| `addGroup(label)` | 添加根级分组，返回分组 id |
+| `addTo(parentId, label, bool() action)` | 往指定分组添加叶子项 |
+| `addGroupTo(parentId, label)` | 往指定分组添加子分组 |
+| `addSeparator()` | 添加分隔线 |
+| `setDirection(1 / -1)` | 子菜单向右 / 向左弹出 |
+| `openAt(x, y)` / `openAtMouse(canvas)` | 在指定位置 / 鼠标位置打开 |
+| `handleRightClick(canvas)` | 右键打开/关闭的便捷方法 |
+| `update(canvas)` / `draw(canvas)` | 每帧更新和绘制 |
+| `hasSelection()` / `getSelected()` / `takeSelected()` | 获取完整路径 `List<string>` |
+| `setTheme` / `setFont` / `setWidth` / `setRowHeight` | 外观设置 |
+
+叶子回调返回 `true` 时菜单关闭并记录选择；返回 `false` 时菜单保持打开。分组只负责打开子菜单，不触发回调。
+
+
+## 17. 常见注意事项
 
 1. **调用频率**：所有 `update` / `draw` 都应每帧调用一次。
-2. **顺序**：同一帧内先 `update` 再 `draw`（`Button` 例外：它没有 `update`，直接 `draw`）。
+2. **顺序**：同一帧内先 `update` 再 `draw`；`Button`、`Label`、`ProgressBar` 的 `update` 是空操作，可以直接 `draw`。
 3. **输入框焦点**：点击输入框后 `isFocused` 才会为 true；需要键盘输入时确保它已获得焦点。
 4. **主题共享**：`UITheme` 可以被多个组件共享；修改主题对象会影响所有引用它的组件。
 5. **MessageBox 会阻塞**：弹窗期间主循环暂停；不要在 `draw` 中调用它。
-6. **坐标**：所有组件使用窗口像素坐标，窗口大小变化时请自行重排。
+6. **坐标**：普通组件使用窗口像素坐标；加入 `ui.Panel` 后，子控件使用 Panel 内容区的相对坐标。
 7. **列表项图标**：`ListItem.iconImage` / `iconSvg` 可以只设置一个，两者都设置时优先图片。

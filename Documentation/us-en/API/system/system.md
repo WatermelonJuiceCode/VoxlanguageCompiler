@@ -122,6 +122,12 @@ Things to know about `runCommand`:
 | `getConfigDir()` | `string` | User config directory: `%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Unix |
 | `getTempDir()` | `string` | System temporary directory |
 | `urandom(int size)` | `int[]` | Cryptographically secure random bytes |
+| `getScreenWidth()` | `int` | Primary display width in pixels |
+| `getScreenHeight()` | `int` | Primary display height in pixels |
+| `getScreenWorkWidth()` | `int` | Usable desktop width (excluding taskbar) |
+| `getScreenWorkHeight()` | `int` | Usable desktop height (excluding taskbar) |
+| `getScreenCount()` | `int` | Number of connected displays |
+| `getScreenScale()` | `double` | Primary display scale factor (1.0 = 96 DPI) |
 
 ```vox
 int64 total = system.getTotalMemory();

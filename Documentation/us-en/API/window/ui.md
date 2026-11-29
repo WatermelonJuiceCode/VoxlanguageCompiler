@@ -1,6 +1,6 @@
 # UI Components（window/ui.v）
 
-`Code.window.ui` provides a set of self‑rendered modern UI components: themes, buttons, input boxes, checkboxes, dropdown boxes, labels, color pickers, message boxes, progress bars, sliders, switches and list controls.
+`Code.window.ui` provides a set of self‑rendered modern UI components: themes, buttons, input boxes, checkboxes, dropdown boxes, labels, color pickers, message boxes, progress bars, sliders, switches, list controls and the `Panel` virtual window.
 
 ```
 using Code;
@@ -10,7 +10,7 @@ using Code.window.ui;
 
 > 
 > All components are accessed via `ui.`, e.g. `ui.Button`, `ui.UITheme`, `ui.MessageBox`.
-> Component coordinates are window pixel coordinates, normally placed between `canvas.fill(...)` and `canvas.update()`.
+> Component coordinates are window pixel coordinates, normally placed between `canvas.fill(...)` and `canvas.update()`. Children added to a `ui.Panel` use coordinates relative to the panel content area.
 
 ## 1. Minimal Example
 
@@ -473,12 +473,165 @@ foreach (ui.ListItem item; item in list.getSelectedItems()) {
 > 
 > Vertical scrollbar appears automatically when content exceeds widget height; mouse‑wheel scroll supported.
 
-## 15. General Notes
+## 15. `ui.Panel` (Virtual Window)
+
+`Panel` is a draggable, four-corner-resizable, closable virtual window that can contain supported UI widgets. Children use coordinates relative to the panel content area.
+
+```vox
+ui.Button btn = new ui.Button(16, 16, 120, 36, "OK");
+ui.Panel panel = new ui.Panel(80, 60, 360, 260, "Toolbox");
+
+panel.add(ref btn);
+
+panel.onClose(() => {
+    Debug.log("closed");
+});
+
+while (!canvas.shouldClose()) {
+    canvas.fill(RGB(30, 30, 30));
+    panel.update(canvas);
+    panel.draw(canvas);
+    if (btn.isClicked(canvas)) {
+        Debug.log("clicked");
+    }
+    canvas.update();
+}
+```
+
+> `add` requires `ref`: `panel.add(ref btn)`. The panel then moves the original widget, not a copy.
+
+### 15.1 Appearance
+
+| Method | Description |
+|---|---|
+| `setTitle(string)` | Title text |
+| `setTitleColor(Color)` | Title bar solid color, blue by default |
+| `setBodyColor(Color)` | Body solid color, light gray by default |
+| `setBorderColor(Color)` | Border color |
+| `setTitleTextColor(Color)` | Title text color |
+| `setCloseColor(Color)` | Close button color |
+| `setTitleImage(Image)` / `setTitleSvg(SVG)` | Title bar image/SVG |
+| `setBodyImage(Image)` / `setBodySvg(SVG)` | Body image/SVG |
+| `setTitleFont(Font)` | Title font |
+
+Images/SVG take precedence over solid colors; the image wins when both are set.
+
+### 15.2 Visibility, Position and Size
+
+| Method | Description |
+|---|---|
+| `show()` / `hide()` | Show / hide |
+| `close()` | Close and run the callback |
+| `setPosition(x, y)` | Move the panel |
+| `setSize(w, h)` | Resize; minimum `160 x 100` |
+| `getX()` / `getY()` / `getWidth()` / `getHeight()` | Read position and size |
+| `isVisible()` | Visibility |
+| `onClose(any)` | Register a close callback |
+
+### 15.3 Dragging and Resizing
+
+- Hold the title bar to drag;
+- four-corner resizing is enabled by default; hovering a corner changes the cursor;
+- disable resizing:
+
+```vox
+panel.setResizable(false);
+```
+
+New cursors:
+
+```vox
+window.CURSOR_SIZE_NWSE
+window.CURSOR_SIZE_NESW
+window.CURSOR_SIZE_ALL
+```
+
+### 15.4 Children
+
+```vox
+ui.Button b = new ui.Button(10, 10, 100, 32, "Button");
+ui.Input i = new ui.Input(10, 50, 160, 32);
+ui.Slider s = new ui.Slider(10, 90, 160);
+
+panel.add(ref b);
+panel.add(ref i);
+panel.add(ref s);
+```
+
+Supported: `Button`, `Input`, `Checkbox`, `Select`, `Label`, `ColorPicker`, `ProgressBar`, `Slider`, `Switch`, `ListBox`.
+
+- child `x/y` is relative to the panel content area;
+- children follow panel movement/resizing;
+- `childCount()` returns the count and `clear()` removes all children;
+- `MessageBox` / `SystemMessageBox` are static helpers and `ListItem` is data, not standalone widgets.
+
+### 15.5 Notes
+
+1. Panel is not a clipping region; children may draw outside its body.
+2. `Panel.update` calls child `update`; widgets such as `Input` draw inside `update`, so a following `Panel.draw` may draw them twice.
+3. Widgets must be added with `ref` and both widget and panel must remain alive.
+4. Child coordinates are relative; do not add `panel.x/y` manually.
+
+---
+
+
+## 16. `ui.ContextMenu` (Right-Click Menu)
+
+An animated right-click menu with arbitrarily deep submenus. Every leaf item must bind a **`bool()` callback**; a callback with a different return type is rejected at compile time.
+
+```vox
+using Code.window.*;
+using Code.window.ui;   // ContextMenu lives in the ui module
+using Code.window;
+
+ui.ContextMenu menu = new ui.ContextMenu();
+menu.setDirection(1);    // 1 = right (default), -1 = left
+
+menu.add("direct", bool() => {
+    Debug.log("test");
+    return true;         // true = accept and close; false = keep open
+});
+
+int group1 = menu.addGroup("Group1");
+int group2 = menu.addGroupTo(group1, "Group2");
+menu.addTo(group2, "test", bool() => {
+    return true;
+});
+
+// every frame
+if (menu.handleRightClick(canvas)) { }
+menu.update(canvas);
+menu.draw(canvas);
+
+if (menu.hasSelection()) {
+    List<string> path = menu.takeSelected();
+    // direct: ["direct"]
+    // nested: ["Group1", "Group2", "test"]
+}
+```
+
+| Method | Description |
+|---|---|
+| `add(label, bool() action)` | Add a root-level leaf item |
+| `addGroup(label)` | Add a root-level group; returns its id |
+| `addTo(parentId, label, bool() action)` | Add a leaf under a group |
+| `addGroupTo(parentId, label)` | Add a nested group |
+| `addSeparator()` | Add a separator |
+| `setDirection(1 / -1)` | Open submenus to the right / left |
+| `openAt(x, y)` / `openAtMouse(canvas)` | Open at a position / at the mouse |
+| `handleRightClick(canvas)` | Convenience right-click open/close |
+| `update(canvas)` / `draw(canvas)` | Per-frame update and draw |
+| `hasSelection()` / `getSelected()` / `takeSelected()` | Full `List<string>` path |
+| `setTheme` / `setFont` / `setWidth` / `setRowHeight` | Appearance settings |
+
+Returning `true` from a leaf callback accepts the selection and closes the menu; returning `false` keeps it open. Groups only open their submenu and never invoke a callback.
+
+## 17. General Notes
 
 1. **Invocation frequency**: every `update` / `draw` should execute once per frame.
-2. **Call ordering**: invoke `update` before `draw` within single frame (`Button` exception: no `update`, call `draw` directly).
+2. **Call ordering**: invoke `update` before `draw` within a single frame; `Button`, `Label` and `ProgressBar` have no-op `update`, so they may be drawn directly.
 3. **Input focus**: `isFocused` becomes true only after clicking input widget; ensure focus exists for keyboard input.
 4. **Theme sharing**: one `UITheme` instance may be referenced by multiple components; modifying theme object mutates appearance of all referencing widgets.
 5. **MessageBox blocks execution**: main loop pauses during popup; never invoke from `draw()` paths.
-6. **Coordinate system**: all widgets use window‑pixel coordinates; perform layout recalculation manually on window resize.
+6. **Coordinate system**: normal widgets use window‑pixel coordinates; children added to `ui.Panel` use coordinates relative to the panel content area.
 7. **List‑item icons**: either `ListItem.iconImage` or `iconSvg` may be populated; `iconImage` takes priority if both assigned.

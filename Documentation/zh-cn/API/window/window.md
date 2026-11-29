@@ -69,7 +69,7 @@ window.quit();
 
 ### 2.3 光标样式
 
-`CURSOR_ARROW`(0)、`CURSOR_IBEAM`(1)、`CURSOR_HAND`(2)、`CURSOR_CROSS`(3)
+`CURSOR_ARROW`(0)、`CURSOR_IBEAM`(1)、`CURSOR_HAND`(2)、`CURSOR_CROSS`(3)、`CURSOR_SIZE_NWSE`(4)、`CURSOR_SIZE_NESW`(5)、`CURSOR_SIZE_ALL`(6)
 
 ### 2.4 键盘常量
 
@@ -122,19 +122,62 @@ window.Window win4 = new window.Window(width=800, height=600,
 | 方法 | 返回 | 说明 |
 |---|---|---|
 | `getHandle()` | `int64` | 底层窗口句柄（一般不需要手动使用） |
-| `getWidth()` / `getHeight()` | `int` | 创建时的窗口尺寸 |
-| `shouldClose()` | `bool` | 是否收到关闭请求 |
+| `getWidth()` / `getHeight()` | `int` | 当前窗口尺寸，原生缩放后实时读取 |
+| `setSize(int width, int height)` | `void` | 调整窗口客户区大小 |
+| `shouldClose()` | `bool` | 是否收到关闭请求（会泵一次 QUIT 事件） |
 | `setTitle(string)` | `void` | 修改标题 |
 | `setFullscreen(bool)` | `void` | 切换全屏 |
 | `isFullscreen()` | `bool` | 是否全屏 |
 | `hide()` / `show()` | `void` | 隐藏/显示窗口 |
 | `isHidden()` | `bool` | 是否隐藏 |
 | `setPos(int x, int y)` | `void` | 移动窗口 |
+| `setTitleBarVisible(bool)` | `void` | 显示/隐藏原生标题栏 |
+| `setBordered(bool)` | `void` | 显示/隐藏窗口边框 |
+| `setAlwaysOnTop(bool)` | `void` | 置顶 |
+| `setOpacity(double)` | `void` | 设置不透明度 0.0–1.0 |
+| `setResizable(bool)` | `void` | 开关用户拖拽缩放 |
+| `setSkipTaskbar(bool)` | `void` | 隐藏/恢复任务栏按钮（Windows） |
+| `setClickThrough(bool)` | `void` | 鼠标点击穿透（桌宠） |
+| `setCloseOnEscape(bool)` | `void` | 允许 Esc 关闭（默认开启，可关） |
 | `fill(Color)` | `void` | 用纯色填充整个后台缓冲 |
 | `update()` | `void` | 把后台缓冲提交到屏幕（每帧一次） |
 | `quit()` / `close()` | `void` | 关闭窗口并释放句柄 |
 
 > 每帧都必须调用 `canvas.update()`，否则窗口内容不会刷新。
+
+### 3.3 非阻塞拖动与缩放（Windows）
+
+默认开启。拖动原生标题栏或拉伸窗口边框时，不再进入 Windows 的 modal move/size loop，因此游戏循环会继续运行。
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `setNonBlockingFrame(bool)` | `void` | 开启/关闭非阻塞原生拖动与缩放，默认开启 |
+| `isDragging()` | `bool` | 当前是否正在拖动窗口 |
+| `isResizing()` | `bool` | 当前是否正在缩放窗口 |
+
+```vox
+while (!canvas.shouldClose()) {
+    canvas.fill(window.RGB(30, 30, 30));
+
+    // 拖动/缩放期间这里仍会持续执行
+    Debug.log(canvas.isDragging(), canvas.isResizing());
+
+    canvas.update();
+}
+```
+
+关闭后恢复 Windows 原生行为：
+
+```vox
+canvas.setNonBlockingFrame(false);
+```
+
+注意：
+
+- 此功能目前只在 Windows 生效；Linux/macOS 仍使用系统原生拖动。
+- 支持基本的贴边行为：顶部最大化、左右半屏、四个角各占四分之一屏幕；不包含 Windows 11 Snap Layouts / 贴边预览。
+- 最小窗口尺寸为 `160 x 100`。
+- 拖动/缩放通过每帧 `SetWindowPos` 完成，窗口尺寸变化仍会派发正常的 SDL resize 事件。
 
 ---
 

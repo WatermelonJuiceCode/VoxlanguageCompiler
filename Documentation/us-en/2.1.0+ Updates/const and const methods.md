@@ -170,4 +170,4 @@ Debug.log(b.get());   // ✅
 b.set(1);             // ❌ Vox compile-time error
 ```
 
-`test-104.v` passes: `ALL PASS: 193 tests`.
+`test-104.v` passes: `ALL PASS: 208 tests`.

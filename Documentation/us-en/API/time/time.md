@@ -138,6 +138,6 @@ The module can read the clock, extract fields and format them, but it **cannot p
 2. **Date fields use local time** — `year`, `month` and `format` are time-zone dependent; the same timestamp can be a different calendar day elsewhere.
 3. **The format buffer is limited** — formatting uses a 128-byte buffer internally, so an overly long pattern or expansion may come back empty.
 4. **`%F` / `%T` do not work on Windows** — they return an empty string in practice; spell out `%Y-%m-%d` and `%H:%M:%S`. Other extended specifiers may also differ by platform.
-5. **`Timer` name clashes** — both `Code.time` and `Code.timer` declare `Timer`. When both are imported, write `time.Timer` / `timer.Timer` (and note that `Code.timer` currently has an extra import-order requirement, covered in its own page).
+5. **`Timer` name clashes** — both `Code.time` and `Code.timer` declare `Timer`. When both are imported, write `time.Timer` / `timer.Timer`.
 6. **`time.Timer` cannot pause** — there is no `stop()`; for a frozen duration use `Code.timer`'s `Timer`, or record the `now()` difference yourself.
 7. **Not a monotonic clock** — `now()` follows system time, so NTP adjustments or manual clock changes make it jump; for very short intervals take several samples or use the `timer` module.

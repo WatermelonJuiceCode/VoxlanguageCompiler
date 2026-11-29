@@ -156,4 +156,4 @@ Debug.log(d["a"]); // ✅
 d["a"] = 9;      // ❌ Vox 编译期错误
 ```
 
-`test-104.v` 全量通过：`ALL PASS: 193 tests`。
+`test-104.v` 全量通过：`ALL PASS: 208 tests`。

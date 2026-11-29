@@ -156,4 +156,4 @@ Debug.log(d["a"]); // ✅
 d["a"] = 9;      // ❌ Vox compile-time error
 ```
 
-`test-104.v` passes: `ALL PASS: 193 tests`.
+`test-104.v` passes: `ALL PASS: 208 tests`.

@@ -122,6 +122,12 @@ foreach (string arg; arg in system.getArgs()) {
 | `getConfigDir()` | `string` | 用户配置目录：Windows 用 `%APPDATA%`，类 Unix 用 `$XDG_CONFIG_HOME` 或 `~/.config` |
 | `getTempDir()` | `string` | 系统临时目录 |
 | `urandom(int size)` | `int[]` | 生成 `size` 字节的加密安全随机数据 |
+| `getScreenWidth()` | `int` | 主显示器宽度（像素） |
+| `getScreenHeight()` | `int` | 主显示器高度（像素） |
+| `getScreenWorkWidth()` | `int` | 可用桌面宽度（不含任务栏） |
+| `getScreenWorkHeight()` | `int` | 可用桌面高度（不含任务栏） |
+| `getScreenCount()` | `int` | 已连接显示器数量 |
+| `getScreenScale()` | `double` | 主显示器缩放比例（1.0 = 96 DPI） |
 
 ```vox
 int64 total = system.getTotalMemory();

@@ -15,6 +15,7 @@
 | [hash](hash/hash.md) | CRC32、MD5 等哈希 |
 | [cryptolib](cryptolib/cryptolib.md) | 简单的对称加密封装 |
 | [dynamic](dynamic/dynamic.md) | 大整数和大浮点数 |
+| [set](set/set.md) | 哈希集合，平均 O(1) 成员查询 |
 | [math](math/math.md) | 数学函数、向量和矩阵 |
 | [random](random/random.md) | 可复现的伪随机数 |
 | [time](time/time.md) | 时间戳、日期拆分、格式化和休眠 |

@@ -138,6 +138,6 @@ Debug.log(time.format(ts, "%H:%M:%S"));   // 10:30:00
 2. **日期字段是本地时间**：`year` / `month` / `format` 都走本地时区，同一时间戳在不同时区会得到不同的“日”。
 3. **格式化缓冲区有限**：内部使用 128 字节缓冲，模式串过长或展开结果超过这个长度时可能得到空串，别把大段文本塞进模式。
 4. **`%F` / `%T` 在 Windows 上不可用**：实测会返回空串，请写全 `%Y-%m-%d` 和 `%H:%M:%S`；其他扩展说明符也可能因平台而异。
-5. **`Timer` 会重名**：`Code.time` 和 `Code.timer` 都声明了 `Timer`，同时导入时必须写 `time.Timer` / `timer.Timer`（当前 `Code.timer` 还有额外的导入顺序要求，详见 timer 文档）。
+5. **`Timer` 会重名**：`Code.time` 和 `Code.timer` 都声明了 `Timer`，同时导入时必须写 `time.Timer` / `timer.Timer`。
 6. **`time.Timer` 不能暂停**：没有 `stop()`，需要“冻结时长”请用 `Code.timer` 的 `Timer`，或自己记录 `now()` 的差值。
 7. **不是单调时钟**：`now()` 跟随系统时间，NTP 校时或用户改表会让它跳变；测量极短间隔请多取几次或使用 `timer` 模块。

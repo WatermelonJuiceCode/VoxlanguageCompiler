@@ -15,6 +15,7 @@ Each library has its own folder and document: `<library>/<library>.md`.
 | [hash](hash/hash.md) | CRC32, MD5 and related hashes |
 | [cryptolib](cryptolib/cryptolib.md) | Small symmetric-encryption wrapper |
 | [dynamic](dynamic/dynamic.md) | Arbitrary-size integers and doubles |
+| [set](set/set.md) | Hash set with average O(1) membership checks |
 | [math](math/math.md) | Math functions, vectors and matrices |
 | [random](random/random.md) | Repeatable pseudo-random numbers |
 | [time](time/time.md) | Timestamps, date parts, formatting and sleep |
