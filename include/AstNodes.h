@@ -3007,6 +3007,12 @@ struct ForeachVar {
     std::string type;
     std::string name;
     AstNodePtr iterable;
+    // ★ 声明类型是用户自己定义的 class / struct：
+    //   foreach 变量按引用绑定，循环体里修改元素才能写回容器。
+    //   （v1.7.0 对所有单变量循环都用 auto&&；后来为数值类型加了带转换的
+    //     类型化拷贝，用户 class 也跟着被复制了，导致
+    //     `foreach (Pipe p; p in pipes) p.move();` 改的是副本。）
+    bool isUserClass = false;
 };
 
 class ForeachNode : public AstNode {
@@ -3171,15 +3177,23 @@ public:
             if (!vt.empty() && vt != "any" && vt != "auto" && vt.back() != '?') {
                 const std::string ct = mapTypeToC(vt);
                 std::string cur = "__vox_it_0._current_()";
-                std::string cast;
-                if (vt == "int" || vt == "int32" || vt == "int64" || vt == "int8" || vt == "int16" ||
-                    vt == "uint8" || vt == "uint16" || vt == "uint32" || vt == "uint64" ||
-                    vt == "float" || vt == "double" || vt == "bool" || vt == "char") {
-                    cast = "(" + ct + ")vox::vox_cast_int(" + cur + ")";
+
+                // ★ 用户 class / struct：按引用绑定。
+                //   否则 `foreach (Pipe p; p in pipes) p.move();` 改的是副本，
+                //   容器里的元素永远不动（v1.7.0 用 auto&&，没有这个问题）。
+                if (vars[0].isUserClass) {
+                    r += "        auto&& " + vars[0].name + " = " + cur + ";\n";
                 } else {
-                    cast = cur;
+                    std::string cast;
+                    if (vt == "int" || vt == "int32" || vt == "int64" || vt == "int8" || vt == "int16" ||
+                        vt == "uint8" || vt == "uint16" || vt == "uint32" || vt == "uint64" ||
+                        vt == "float" || vt == "double" || vt == "bool" || vt == "char") {
+                        cast = "(" + ct + ")vox::vox_cast_int(" + cur + ")";
+                    } else {
+                        cast = cur;
+                    }
+                    r += "        " + ct + " " + vars[0].name + " = " + cast + ";\n";
                 }
-                r += "        " + ct + " " + vars[0].name + " = " + cast + ";\n";
             } else {
                 r += "        auto&& ";
                 r += vars[0].name;
@@ -5722,6 +5736,127 @@ public:
         return r;
     }
 
+    // ★ 收集「含 const 字段」的顶层类名。
+    //   这类全局变量必须在声明处初始化（const 字段之后不能再赋值），
+    //   所以 main 里不会给它生成赋值语句。
+    std::set<std::string> constFieldClassNames() const {
+        std::set<std::string> r;
+        for (const auto& stmt : statements){
+            if (auto cls = std::dynamic_pointer_cast<ClassNode>(stmt)){
+                for (const auto& f : cls->fields){
+                    if (f.isConst && !f.isStatic){ r.insert(cls->name); break; }
+                }
+            }
+        }
+        return r;
+    }
+
+    // ★ 顶层全局变量的「存储定义」（namespace 作用域，不执行初始化表达式）。
+    //   非 const 变量的初始化统一放在 main 里按源码顺序赋值，与单 TU 生成一致。
+    //   关键：这些定义也会被放进 vox_app_unit_*.cpp 编译成 vox run 的 DLL，
+    //   若在这里写初始化表达式（如 `Window c = init();`），它会在 DllMain
+    //   持有 loader lock 时执行；SDL 的 init/WASAPI 线程会因等 loader lock
+    //   而死锁，表现为「窗口一直弹不出来」。
+    //   prefix：单 TU 里传 "inline "，模块单元（独立 TU）里传空串。
+    std::string globalStorageToC(const VariableDeclNode& var,
+                                 const std::set<std::string>& constFieldClasses,
+                                 const std::string& prefix) const {
+        std::string result;
+        std::string rawType = mapTypeToC(var.typeName);
+        std::string baseType = rawType;
+        // ★ 核心修复：如果是响应式变量，包裹一层
+        if (var.isReactive) baseType = "vox::Reactive<" + rawType + ">";
+
+        std::set<std::string> enumNames;
+        for (const auto& stmt : statements){
+            if (auto en = std::dynamic_pointer_cast<EnumNode>(stmt)){
+                enumNames.insert(en->name);
+            }
+        }
+        auto isBuiltinCType = [&](const std::string& t){
+            return t == "int" || t == "int8_t" || t == "int16_t" || t == "int32_t" || t == "int64_t"
+                || t == "uint8_t" || t == "uint16_t" || t == "uint32_t" || t == "uint64_t"
+                || t == "bool" || t == "char" || t == "float" || t == "double"
+                || t == "void"
+                || t.compare(0, 5, "vox::") == 0
+                || t.compare(0, 14, "std::function<") == 0   // ★ 函数类型
+                || enumNames.count(t) > 0;
+        };
+
+        if (var.typeName == "any"){
+            for (std::size_t i = 0; i < var.names.size(); ++i){
+                std::string cppName = "vox_g_" + var.names[i];
+                if (var.isConst && i < var.values.size() && var.values[i]){
+                    result += prefix + "const " + baseType + " " + cppName
+                            + "{" + var.values[i]->toC() + "};\n";
+                } else {
+                    result += prefix + baseType + " " + cppName + "{vox::Any()};\n";
+                }
+            }
+            return result;
+        }
+
+        // ★ 如果是 T? 类型，直接用默认初始化 {}
+        if (!var.typeName.empty() && var.typeName.back() == '?'){
+            for (std::size_t i = 0; i < var.names.size(); ++i){
+                std::string cppName = "vox_g_" + var.names[i];
+                result += prefix + baseType + " " + cppName + "{};\n";
+            }
+            return result;
+        }
+
+        if (var.isConst){
+            for (std::size_t i = 0; i < var.names.size(); ++i){
+                std::string cppName = "vox_g_" + var.names[i];
+                result += prefix + "const " + baseType + " " + cppName;
+                if (i < var.values.size() && var.values[i]){
+                    result += " = " + var.values[i]->toC();
+                }
+                result += ";\n";
+            }
+            return result;
+        }
+
+        for (std::size_t i = 0; i < var.names.size(); ++i){
+            std::string cppName = "vox_g_" + var.names[i];
+
+            // ★ 核心：Reactive 变量直接 {} 或使用初始值构造，不走 NoInit
+            if (var.isReactive){
+                if (i < var.values.size() && var.values[i]){
+                    result += prefix + baseType + " " + cppName + "{" + var.values[i]->toC() + "};\n";
+                } else {
+                    result += prefix + baseType + " " + cppName + "{};\n";
+                }
+                continue;
+            }
+
+            if (isBuiltinCType(rawType)){
+                result += prefix + baseType + " " + cppName + "{};\n";
+            } else {
+                std::string clsName = var.typeName;
+                auto pos = clsName.rfind("::");
+                if (pos != std::string::npos){
+                    clsName = clsName.substr(pos + 2);
+                }
+                if (constFieldClasses.count(clsName) > 0){
+                    if (i < var.values.size() && var.values[i]){
+                        result += prefix + baseType + " " + cppName + "{" + var.values[i]->toC() + "};\n";
+                    } else {
+                        result += prefix + baseType + " " + cppName + "{};\n";
+                    }
+                } else if (baseType.rfind("std::tuple<", 0) == 0 ||
+                           baseType.rfind("std::shared_ptr<", 0) == 0 ||
+                           baseType.rfind("std::weak_ptr<", 0) == 0){
+                    // ★ 智能指针和 tuple 没有 NoInit 构造，直接 {} 即可
+                    result += prefix + baseType + " " + cppName + "{};\n";
+                } else {
+                    result += prefix + baseType + " " + cppName + "{vox::NoInit()};\n";
+                }
+            }
+        }
+        return result;
+    }
+
     std::string toCRootExceptionClasses() const {
         std::string r;
         for (const auto& stmt : statements){
@@ -6314,86 +6449,8 @@ public:
         for (const auto& stmt : statements){
             if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(stmt)){
                 if (var->isGlobal){
-                    std::string rawType = mapTypeToC(var->typeName);
-                    std::string baseType = rawType;
-
-                    // ★ 核心修复：如果是响应式变量，包裹一层
-                    if (var->isReactive) {
-                        baseType = "vox::Reactive<" + rawType + ">";
-                    }
-                    
-                    if (var->typeName == "any"){
-                        for (std::size_t i = 0; i < var->names.size(); ++i){
-                            std::string cppName = "vox_g_" + var->names[i];
-                            if (var->isConst && i < var->values.size() && var->values[i]){
-                                result += "inline const " + baseType + " " + cppName + "{" + var->values[i]->toC() + "};\n";
-                            } else {
-                                // any 默认用 Any() 初始化
-                                result += "inline " + baseType + " " + cppName + "{vox::Any()};\n";
-                            }
-                        }
-                        continue;
-                    }
-
-                    // ★ 如果是 T? 类型，直接用默认初始化 {}
-                    if (!var->typeName.empty() && var->typeName.back() == '?') {
-                        for (std::size_t i = 0; i < var->names.size(); ++i){
-                            std::string cppName = "vox_g_" + var->names[i];
-                            result += "inline " + baseType + " " + cppName + "{};\n";
-                        }
-                        continue;
-                    }
-
-                    if (var->isConst){
-                        for (std::size_t i = 0; i < var->names.size(); ++i){
-                            std::string cppName = "vox_g_" + var->names[i];   // ★
-                            result += "inline const " + baseType + " " + cppName;
-                            if (i < var->values.size() && var->values[i]){
-                                result += " = " + var->values[i]->toC();
-                            }
-                            result += ";\n";
-                        }
-                    } else {
-                        for (std::size_t i = 0; i < var->names.size(); ++i){
-                            std::string cppName = "vox_g_" + var->names[i];
-                            
-                            // ★ 核心：Reactive 变量直接 {} 或使用初始值构造，不走 NoInit
-                            if (var->isReactive) {
-                                if (i < var->values.size() && var->values[i]) {
-                                    result += "inline " + baseType + " " + cppName + "{" + var->values[i]->toC() + "};\n";
-                                } else {
-                                    result += "inline " + baseType + " " + cppName + "{};\n";
-                                }
-                                continue;
-                            }
-
-                            if (isBuiltinCType(rawType)){
-                                result += "inline " + baseType + " " + cppName + "{};\n";
-                            } else {
-                                std::string clsName = var->typeName;
-                                auto pos = clsName.rfind("::");
-                                if (pos != std::string::npos){
-                                    clsName = clsName.substr(pos + 2);
-                                }
-                                if (classesWithConstField.count(clsName) > 0){
-                                    if (i < var->values.size() && var->values[i]){
-                                        result += "inline " + baseType + " " + cppName
-                                                + "{" + var->values[i]->toC() + "};\n";
-                                    } else {
-                                        result += "inline " + baseType + " " + cppName + "{};\n";
-                                    }
-                                } else if (baseType.rfind("std::tuple<", 0) == 0 ||
-                                           baseType.rfind("std::shared_ptr<", 0) == 0 ||
-                                           baseType.rfind("std::weak_ptr<", 0) == 0) {
-                                    // ★ 智能指针和 tuple 没有 NoInit 构造，直接 {} 即可
-                                    result += "inline " + baseType + " " + cppName + "{};\n";
-                                } else {
-                                    result += "inline " + baseType + " " + cppName
-                                            + "{vox::NoInit()};\n";
-                                }
-                            }
-                        }
-                    }
+                    // ★ 只输出存储定义，初始化表达式由 main 里的赋值语句执行。
+                    result += globalStorageToC(*var, classesWithConstField, "inline ");
                 }
             }
         }

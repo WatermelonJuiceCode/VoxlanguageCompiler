@@ -6333,6 +6333,28 @@ private:
 
         eat(TokenType::Semicolon);
 
+        // ★ 判断声明类型是不是已经出现过的 class / struct。
+        //   这类 foreach 变量在 codegen 里按引用绑定，
+        //   循环体里 `pipe.move()` 才能改到容器里的元素。
+        auto isDeclaredClassType = [&](const std::string& tn) -> bool {
+            std::string t = tn;
+            if (!t.empty() && t.back() == '?') t.pop_back();
+            if (t.empty()) return false;
+            if (t.find('<') != std::string::npos) return false;
+            if (t.find('[') != std::string::npos) return false;
+            if (_declaredClasses.count(t)) return true;
+            std::string shortN = t;
+            auto p = shortN.rfind("::");
+            if (p != std::string::npos) shortN = shortN.substr(p + 2);
+            for (const auto& kv : _declaredClasses){
+                std::string k = kv.first;
+                auto q = k.rfind("::");
+                if (q != std::string::npos) k = k.substr(q + 2);
+                if (k == shortN) return true;
+            }
+            return false;
+        };
+
         // 2) in 子句列表： name in expr (, name in expr)*
         std::vector<ForeachVar> vars;
         do {
@@ -6363,6 +6385,7 @@ private:
             }
 
             vars.push_back({type, name, iterable});
+            vars.back().isUserClass = isDeclaredClassType(type);
         } while (match(TokenType::Comma));
 
         // ★ 检查是否所有声明的变量都有对应的 in 子句
