@@ -1,0 +1,22 @@
+# ============ 编译产物 ============
+*.exe
+*.dll
+*.lib
+*.a
+*.o
+*.obj
+*.gch
+*.def
+*.voxcache/
+
+# ============ 第三方二进制依赖 ============
+third_party/Lib/Code/vendor/ffmpeg/bin/
+third_party/Lib/Code/vendor/ffmpeg/lib/
+third_party/Lib/Code/vendor/SDL3/*/bin/
+third_party/Lib/Code/vendor/SDL3/*/lib/
+third_party/Lib/Code/vendor/SDL3/install/
+third_party/Lib/Code/vendor/freetype/lib/
+third_party/Lib/Code/vendor/lua/lib/
+
+# ============ 本地构建工具 ============
+mingw64/
