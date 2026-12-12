@@ -1,0 +1,1032 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoxlanguageCompiler</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.12.0/styles/atom-one-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.12.0/highlight.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        :root{
+            --bg-main:#121724;
+            --bg-card:#1a2033;
+            --primary:#5294d8;
+            --primary-dark:#202c44;
+            --text-normal:#c5d0e2;
+            --border-subtle:#2c3854;
+        }
+        body {
+            background-color: var(--bg-main);
+            font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+            min-height: 100vh;
+            color: var(--text-normal);
+            line-height:1.65;
+        }
+        /* ========== 全局顶部导航栏 官网风格 ========== */
+        .global-nav{
+            background-color:#0e131f;
+            border-bottom:1px solid var(--border-subtle);
+            padding:0 20px;
+            position:sticky;
+            top:0;
+            z-index:99;
+        }
+        .nav-inner{
+            max-width:1180px;
+            margin:0 auto;
+            display:flex;
+            justify-content:space-between;
+            align-items:center;
+            height:60px;
+        }
+        .nav-logo{
+            color:var(--primary);
+            font-size:22px;
+            font-weight:700;
+            text-decoration:none;
+            letter-spacing:0.5px;
+        }
+        .nav-right{
+            display:flex;
+            gap:14px;
+            align-items:center;
+        }
+        .lang-switch{
+            background:#1e273d;
+            color:#c5d0e2;
+            border:1px solid var(--border-subtle);
+            border-radius:6px;
+            padding:5px 11px;
+            cursor:pointer;
+            font-size:14px;
+        }
+        .lang-switch:hover{
+            background:#253049;
+        }
+        .nav-github{
+            color:#c5d0e2;
+            text-decoration:none;
+            font-size:14px;
+            padding:5px 11px;
+            border-radius:6px;
+            border:1px solid var(--border-subtle);
+        }
+        .nav-github:hover{
+            background:#1e273d;
+        }
+
+        /* ========== Hero 首页头部 ========== */
+        .hero-wrap{
+            padding:48px 20px 24px;
+            text-align:center;
+        }
+        .hero-wrap h1 {
+            color: #73b8ee;
+            font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+            font-size: 40px;
+            font-weight: 700;
+            /* 移除强发光text‑shadow；如果需要发光效果再打开下面一行 */
+            /* text-shadow: 0 0 22px rgba(56, 189, 248, 0.35); */
+            letter-spacing: 1px;
+            margin-bottom: 12px;
+        }
+        h1 span {
+            display: inline-block;
+            /* 默认关闭波浪晃动动画；需要动画取消下面两行注释 */
+            /* animation: wave 1.8s ease-in-out infinite; */
+        }
+        h1 span:nth-child(1) { animation-delay: 0s; }
+        h1 span:nth-child(2) { animation-delay: 0.12s; }
+        h1 span:nth-child(3) { animation-delay: 0.24s; }
+        h1 span:nth-child(4) { animation-delay: 0.36s; }
+        h1 span:nth-child(5) { animation-delay: 0.48s; }
+        h1 span:nth-child(6) { animation-delay: 0.60s; }
+        h1 span:nth-child(7) { animation-delay: 0.72s; }
+        h1 span:nth-child(8) { animation-delay: 0.84s; }
+        h1 span:nth-child(9) { animation-delay: 0.96s; }
+        h1 span:nth-child(10) { animation-delay: 1.08s; }
+        h1 span:nth-child(11) { animation-delay: 1.20s; }
+        h1 span:nth-child(12) { animation-delay: 1.32s; }
+        h1 span:nth-child(13) { animation-delay: 1.44s; }
+        h1 span:nth-child(14) { animation-delay: 1.56s; }
+        h1 span:nth-child(15) { animation-delay: 1.68s; }
+        h1 span:nth-child(16) { animation-delay: 1.80s; }
+        h1 span:nth-child(17) { animation-delay: 1.92s; }
+        @keyframes wave {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+        .hero-subtitle {
+            text-align: center;
+            color: #8fa2c2;
+            font-size: 17px;
+            letter-spacing:1px;
+            margin-bottom:24px;
+            font-weight: 400;
+        }
+
+        /* ===== 主容器 —— 删除巨大模糊box‑shadow，大圆角改中等16px，去掉强发光阴影，改用细边框分层 ===== */
+        .container {
+            max-width: 1100px;
+            margin: 0 auto 50px;
+            background: var(--bg-card);
+            border-radius: 16px;
+            padding: 26px 30px 34px;
+            /* 删除大发光阴影 box‑shadow:0 20px 60px ... */
+            border: 1px solid var(--border-subtle);
+        }
+
+        /* ===== 导航栏（卡片内标签页） ===== */
+        .nav-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            background: #1e2a42;
+            border-radius: 10px;
+            padding:7px 10px;
+            margin-bottom:24px;
+            border: 1px solid var(--border-subtle);
+        }
+        .nav-button {
+            background: transparent;
+            color: #a2b4d1;
+            padding:9px 20px;
+            font-size:15px;
+            font-weight:500;
+            cursor: pointer;
+            border: none;
+            border-radius:8px;
+            transition: all 0.2s ease;
+            font-family: inherit;
+        }
+        .nav-button:hover {
+            background:rgba(82, 148, 216, 0.12);
+            color:#d0dcee;
+        }
+        .nav-button.action {
+            background:#2c3f61;
+            color:#e3ecfa;
+            /* 删除发光box‑shadow */
+        }
+        .nav-button.action:hover {
+            background:#354b74;
+        }
+
+        /* ===== 页面容器 ===== */
+        .page {
+            display: none;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+            animation: fadeIn 0.35s ease;
+        }
+        .page.action {
+            display: block;
+            opacity: 1;
+        }
+        @keyframes fadeIn {
+            0% { opacity: 0; transform: translateY(8px); }
+            100% { opacity: 1; transform: translateY(0); }
+        }
+
+        /* ===== 内容通用 —— 降低圆角，弱化backdrop‑filter，去掉花哨半透明模糊效果 ===== */
+        .content-card {
+            background:#212b42;
+            border-radius: 12px;
+            padding:24px 28px;
+            border:1px solid var(--border-subtle);
+            /* backdrop‑filter: blur(4px); 移除，减少花哨模糊 */
+        }
+        h2 {
+            color:#82b9e8;
+            font-size:24px;
+            font-weight:600;
+            margin-bottom:16px;
+            padding-bottom:10px;
+            border-bottom:1px solid var(--border-subtle);
+        }
+        h3 {
+            color:#b4cbe6;
+            font-size:17px;
+            font-weight:500;
+            margin:18px 0 10px;
+            text-align:center;
+        }
+        p, li {
+            color:#c5d0e2;
+            font-size:15px;
+            line-height:1.75;
+        }
+        code {
+            background:rgba(0,0,0,0.32);
+            color:#a8d4f5;
+            padding:2px 9px;
+            border-radius:5px;
+            font-family:'JetBrains Mono',Consolas,monospace;
+            font-size:14px;
+            border:1px solid #2c3854;
+        }
+        pre {
+            background:#171d2f;
+            border-radius:10px;
+            padding:14px 18px;
+            overflow-x:auto;
+            border:1px solid var(--border-subtle);
+            margin:12px 0;
+        }
+        pre code {
+            background: transparent;
+            border: none;
+            padding: 0;
+            color: #d0ddee;
+            font-size: 13px;
+            line-height: 1.7;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .highlight-yellow {
+            color: #f5d742;
+        }
+        .highlight-green {
+            color: #7bcfa0;
+        }
+        .highlight-cyan {
+            color: #56d0e0;
+        }
+
+        /* ===== 折叠框 ===== */
+        details {
+            background:#192033;
+            border-radius:10px;
+            margin:14px 0;
+            padding:6px 14px 10px;
+            border:1px solid var(--border-subtle);
+        }
+        details:hover {
+            border-color:#374566;
+        }
+        summary {
+            color:#f2d8ad;
+            font-size:16px;
+            font-weight:600;
+            cursor:pointer;
+            padding:8px 0 4px;
+            user-select:none;
+            list-style:none;
+            display:flex;
+            align-items:center;
+            gap:8px;
+        }
+        summary::-webkit-details-marker {
+            display:none;
+        }
+        summary::before {
+            content:"▶";
+            font-size:13px;
+            color:#82b9e8;
+            transition:transform 0.22s ease;
+        }
+        details[open] summary::before {
+            transform:rotate(90deg);
+        }
+        summary:hover {
+            color:#e9c89b;
+        }
+        details p, details ul, details ol {
+            color:#c5d0e2;
+            padding:8px 2px 2px 8px;
+            border-top:1px solid var(--border-subtle);
+            margin-top:6px;
+        }
+        details ul, details ol {
+            padding-left:24px;
+        }
+
+        /* ===== 特色功能网格 ===== */
+        .feature-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap:14px;
+            margin:16px 0 8px;
+        }
+        .feature-item {
+            background:#232e47;
+            border-radius:10px;
+            padding:14px 16px;
+            text-align:center;
+            border:1px solid var(--border-subtle);
+            transition:all 0.2s;
+        }
+        .feature-item:hover {
+            background:#2a3754;
+            border-color:#374566;
+            transform: translateY(-1px);
+        }
+        .feature-icon {
+            font-size:26px;
+            display:block;
+            margin-bottom:4px;
+        }
+        .feature-name {
+            color:#b4cbe6;
+            font-weight:600;
+            font-size:14px;
+        }
+        .feature-desc {
+            color:#8fa2c2;
+            font-size:12px;
+            margin-top:3px;
+        }
+
+        /* ===== 步骤列表 ===== */
+        .step-list {
+            counter-reset: step;
+            list-style: none;
+            padding: 0;
+        }
+        .step-list li {
+            counter-increment: step;
+            padding: 10px 0 10px 44px;
+            position: relative;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+        .step-list li::before {
+            content: counter(step);
+            position: absolute;
+            left: 0;
+            top: 10px;
+            width: 30px;
+            height: 30px;
+            background:#2c3f61;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color:#82b9e8;
+            font-weight: 700;
+            font-size: 14px;
+        }
+        .step-list li:last-child {
+            border-bottom: none;
+        }
+
+        /* ===== 版本标签 ===== */
+        .version-tag {
+            display: inline-block;
+            background:#2c3f61;
+            color:#82b9e8;
+            padding:2px 12px;
+            border-radius:16px;
+            font-size:13px;
+            font-weight:600;
+            border:1px solid var(--border-subtle);
+        }
+
+        /* 代码高亮颜色 */
+        .hljs-keyword {
+            color: #c678dd !important; /* 紫色 关键字 */
+        }
+        .hljs-type {
+            color: #61afef !important; /* 深蓝色 类型/修饰符 */
+        }
+        .hljs-built_in {
+            color: #98c379 !important; /* 绿色 异常类 */
+        }
+        .code-lang-badge {
+            position: absolute;
+            top: 8px;
+            left: 12px;
+            background:#2c3344;
+            color: #abb2bf;
+            font-family: Consolas, monospace;
+            font-size: 12px;
+            padding: 2px 8px;
+            border-radius: 4px;
+            z-index: 2;
+        }
+
+        /* ========== 页脚官网底部 ========== */
+        footer{
+            text-align:center;
+            padding:26px 20px;
+            border-top:1px solid var(--border-subtle);
+            color:#7082a0;
+            font-size:14px;
+        }
+
+        /* ===== 响应式 ===== */
+        @media (max-width: 768px) {
+            .container {
+                padding: 14px;
+            }
+            .hero-wrap h1{
+                font-size:30px;
+            }
+            .nav-bar {
+                gap: 4px;
+                padding: 6px 8px;
+            }
+            .nav-button {
+                padding: 8px 12px;
+                font-size: 13px;
+            }
+            .content-card {
+                padding: 16px 14px;
+            }
+            h2 {
+                font-size: 21px;
+            }
+            .feature-grid {
+                grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            }
+            .nav-inner{
+                height:auto;
+                flex-direction:column;
+                padding:12px 0;
+                gap:10px;
+            }
+        }
+        @media (max-width: 480px) {
+            .nav-button {
+                padding: 6px 8px;
+                font-size: 12px;
+                flex: 1 1 auto;
+            }
+            pre code {
+                font-size: 12px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- 全局顶部导航 -->
+    <header class="global-nav">
+        <div class="nav-inner">
+            <a href="#" class="nav-logo">Vox</a>
+            <div class="nav-right">
+                <button class="lang-switch" id="langBtn">English</button>
+                <a href="https://github.com/WatermelonJuiceCode/VoxlanguageCompiler" target="_blank" class="nav-github">GitHub</a>
+            </div>
+        </div>
+    </header>
+
+    <!-- Hero区域 -->
+    <section class="hero-wrap">
+        <h1>
+            <span>V</span><span>o</span><span>x</span><span>l</span><span>a</span><span>n</span><span>g</span><span>u</span><span>a</span><span>g</span><span>e</span>
+            <span>C</span><span>o</span><span>m</span><span>p</span><span>i</span><span>l</span><span>e</span><span>r</span>
+        </h1>
+        <div class="hero-subtitle" data-i18n="hero_desc">✦ 轻量 · 现代 · 高性能编程语言 ✦</div>
+    </section>
+
+    <div class="container">
+        <!-- 导航标签页 -->
+        <div class="nav-bar">
+            <button id="about-btn" class="nav-button action" data-target="about" data-i18n-key="tab_about">📖 关于</button>
+            <button id="download-btn" class="nav-button" data-target="download" data-i18n-key="tab_download">🚀 下载</button>
+            <button id="use-btn" class="nav-button" data-target="use" data-i18n-key="tab_usage">❔ 如何使用</button>
+            <button id="examples-btn" class="nav-button" data-target="examples" data-i18n-key="tab_examples">🎮 示例</button>
+        </div>
+
+        <!-- PAGE: ABOUT -->
+        <div id="about" class="page action">
+            <div class="content-card">
+                <h2 data-i18n-key="about_title">什么是Vox？</h2>
+                <p>
+                    <h3 data-i18n-key="about_p1">Vox是一个现代、高级、不喜欢Shift的一款<b>高性能</b>编程语言</h3>
+                    <h3 data-i18n-key="about_p2">适合Vox的领域有：<i>游戏、数据、快速开发、高性能快速开发</i>等场景</h3>
+                    <h3 data-i18n-key="about_p3">Vox原生提供了许多数据处理的库。以及好用的window库来快速开发GUI系统</h3>
+                </p>
+                <div class="feature-grid">
+                    <div class="feature-item">
+                        <span class="feature-icon">⚡</span>
+                        <div class="feature-name" data-i18n-key="feat_perf">极高的性能</div>
+                        <div class="feature-desc" data-i18n-key="feat_perf_desc">用简单的语法编写极高性能的程序</div>
+                    </div>
+                    <div class="feature-item">
+                        <span class="feature-icon">🎨</span>
+                        <div class="feature-name" data-i18n-key="feat_ui">现代 UI 系统</div>
+                        <div class="feature-desc" data-i18n-key="feat_ui_desc">原生 SDL 开发</div>
+                    </div>
+                </div>
+                <h2 data-i18n-key="impl_title">如何实现的？</h2>
+                <p>
+                    <h3 data-i18n-key="impl_p1">底层完全使用C++实现</h3>
+                    <h3 data-i18n-key="impl_p2">C++作为中间代码，然后转化成汇编，最后字节码，可执行文件</h3>
+                </p>
+                <h2 data-i18n-key="doc_title">文档</h2>
+                <p>
+                    <a  style="
+                            display: block;
+                            margin: 10px 0;
+                            color: #7fc8f0;
+                            font-size: 20px;
+                            text-decoration: none;
+                            text-align: center;
+                        "
+                        href="https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/tree/main/Documentation" target="_blank" data-i18n-key="doc_link_text">
+                        文档
+                    </a>
+                </p>
+                <h2 data-i18n-key="author_title">作者</h2>
+                    <a  style="
+                            display: block;
+                            margin: 10px 0;
+                            color: #7fc8f0;
+                            font-size: 20px;
+                            text-decoration: none;
+                            text-align: center;
+                        "
+                        href="https://space.bilibili.com/3690996850231665?spm_id_from=333.788.0.0" target="_blank" data-i18n-key="author_bilibili">
+                        B站@西瓜汁Code
+                    </a>
+                    <br>
+                    <a  style="
+                            display: block;
+                            margin: 10px 0;
+                            color: #7fc8f0;
+                            font-size: 20px;
+                            text-decoration: none;
+                            text-align: center;
+                        "
+                        href="https://github.com/WatermelonJuiceCode/" target="_blank" data-i18n-key="author_github">
+                        Github@WatermelonJuiceCode
+                    </a>
+            </div>
+        </div>
+
+        <!-- PAGE: DOWNLOAD -->
+        <div id="download" class="page">
+            <div class="content-card">
+                <h2 data-i18n-key="dl_title">版本列表</h2>
+                <!-- 新增外层flex容器 -->
+                <div id="download-wrap" style="display:flex;gap:24px;flex-wrap:wrap;">
+                    <div id="download-latest" style="flex:1;min-width:280px;"></div>
+                    <div id="download-stable" style="flex:1;min-width:280px;"></div>
+                    <div id="download-legacy" style="flex:1;min-width:280px;"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- PAGE: USE -->
+        <div id="use" class="page">
+            <div class="content-card">
+                <h2 data-i18n-key="use_step1_title">首先你要下载Vox编译器（建议是2.0.0）</h2>
+                <h3 data-i18n-key="use_step1_desc">如果下载了，那么使用命令查看是否在环境变量中：</h3>
+                <pre>
+                    <code class="language-bash">
+vox --version
+                    </code>
+                </pre>
+                <h3 data-i18n-key="use_step1_tip">如果输出类似<code>2.0.0</code>这样的文字那么恭喜你！正式踏上Vox之旅了！</h3>
+                <h2 data-i18n-key="use_cli_title">如何使用Vox CLI工具并编译程序？</h2>
+                <h3 data-i18n-key="use_cli_desc">使用<code>run</code>命令来编译并运行程序。如：</h3>
+                <pre><code class="language-bash">
+vox run "hello.v"
+                </code></pre>
+                <h3 data-i18n-key="use_cli_ok">即可</h3>
+                <h3 data-i18n-key="use_cli_help">如果想要更具体的了解<code>run</code>子命令，可以使用<code>vox run --help</code>来查看<code>run</code>的完整功能</h3>
+                <h3 data-i18n-key="use_cli_cache">（注：第一次编译时间会比较久，因为要加载一些东西以及创建缓存，后续就不会了，除非你使用<code>vox clean</code>命令删掉了）</h3>
+                <h2 data-i18n-key="use_build_title">如何打包程序？</h2>
+                <h3 data-i18n-key="use_build_desc">Vox CLI工具提供了<code>build</code>子命令来一键打包！使用示例：</h3>
+                <pre><code class="language-bash">
+vox run "hello.v"
+vox build hello.exe --standalone
+                </code></pre>
+                <h3 data-i18n-key="use_build_help">依旧使用<code>vox build --help</code>来查看<code>build</code>命令的具体功能</h3>
+                <h2 data-i18n-key="use_template_title">一键创建项目——template</h2>
+                <h3 data-i18n-key="use_template_q">你是否还在用单文件来写一整个项目？那么在Vox里，你不用了，你可以直接使用<code>template</code>命令来一键创建Vox官方建议的项目格式！</h3>
+                <h3 data-i18n-key="use_template_ex">比如你要创建GUI程序：</h3>
+                <pre><code class="language-bash">
+vox template gui MyApp
+                </code></pre>
+                <h3 data-i18n-key="use_template_out">执行完后<b>当前路径</b>就会生成一个<code>MyApp</code>的文件夹</h3>
+                <h3 data-i18n-key="use_template_filelist">里面应有以下文件：</h3>
+                <pre><code>
+MyApp\
+    resources\
+        audios\
+        images\
+    
+    scripts\
+        avcodec-63.dll
+        avdevice-63.dll
+        avfilter-12.dll
+        avformat-63.dll
+        avutil-61.dll
+        main.v
+        SDL3.dll
+        swresample-7.dll
+        swscale-10.dll
+    Vox Logo.ico
+    vox.json
+                </code></pre>
+                <h3 data-i18n-key="use_template_run">输入<code>vox run ".\MyApp\scripts\main.v"</code>命令，不一会就弹出一个窗口！</h3>
+            </div>
+        </div>
+
+        <!-- PAGE: EXAMPLE -->
+        <div id="examples" class="page">
+        <div class="content-card">
+            <h2 data-i18n-key="ex_title">示例（V2.0.0）</h2>
+            <details>
+                <summary data-i18n-key="ex_sum1">1. 基础</summary>
+                <p>
+                    <h2 data-i18n-key="ex_hello_title">梦开始的地方——打印Hello World!</h2>
+                    <pre><code class="language-vox">
+using Code;
+Debug.log("Hello World!");
+                    </code></pre>
+                    <h2 data-i18n-key="ex_input_title">第一个用Vox做的“编程语言”</h2>
+                    <pre><code class="language-vox">
+using Code;
+
+void help(*string arg) {
+    if (arg[0] == "") {
+        Debug.log(#"""help                       获取帮助
+exit                       退出
+print <string | $<var>>    输出指定内容
+var <varName> = <val>>     定义一个变量
+        """);
+    } else if (arg[0] == "print") {
+        Debug.log(#"""print <string>   输出指定内容
+示例：
+    print Hello World!
+    print $name
+            """);
+    } else if (arg[0] == "var") {
+        Debug.log(#"""var <varName> = <val>>     定义一个变量
+示例：
+    var name = Alice
+""");
+    } else Debug.error($"Not found command: {arg[0]}");
+}
+
+string? ic;
+// {varName, {type, value}}
+Dict<string, Dict<string, string>> variables;
+bool running = true;
+while (running) {
+    Debug.vin(">>> ", ref ic);
+    List<string> command = ic.split(" ");
+
+    if (command[0] == "") continue;
+    else if (command[0] == "exit") running = false;
+    else if (command[0] == "help") {
+        string arg = "";
+        if (command.size() >= 2) { arg = command[1]; }
+        help(arg);
+    } else if (command[0] == "print") {
+        if (command.size() == 1) {
+            Debug.error("'print' need argument");
+            continue;
+        }
+        string text = command[1:].join(" ");
+        if (text[0] == '$') {
+            if (text[1:] in variables.keys()) Debug.log(variables[text[1:]]["string"]);
+            else Debug.error($"Not found variable: {text[1:]}");
+        } else  Debug.log(text);
+    } else if (command[0] == "var") {
+       if (command.size() >= 4) {
+            variables[command[1]] = {"string": command[3]};
+            Debug.suc($"variable {command[0]} is created! value: {command[3]}");
+        } else Debug.error("variable must has name or val");
+    } else {
+        Debug.log($"Not found command: {command[0]}");
+    }
+}
+
+                    </code></pre>
+                </p>
+            </details>
+        </div>
+        </div>
+    </div>
+
+    <footer data-i18n="footer_text">
+        © VoxlanguageCompiler Project | Powered by WatermelonJuiceCode
+    </footer>
+
+<script>
+// ====== 多语言包 i18n =====
+const i18nData = {
+    "zh-CN":{
+        "hero_desc":"✦ 轻量 · 现代 · 高性能编程语言 ✦",
+        "tab_about":"📖 关于",
+        "tab_download":"🚀 下载",
+        "tab_usage":"❔ 如何使用",
+        "tab_examples":"🎮 示例",
+        "about_title":"什么是Vox？",
+        "about_p1":"Vox是一个现代、高级、不喜欢Shift的一款<b>高性能</b>编程语言",
+        "about_p2":"适合Vox的领域有：<i>游戏、数据、快速开发、高性能快速开发</i>等场景",
+        "about_p3":"Vox原生提供了许多数据处理的库。以及好用的window库来快速开发GUI系统",
+        "feat_perf":"极高的性能",
+        "feat_perf_desc":"用简单的语法编写极高性能的程序",
+        "feat_ui":"现代 UI 系统",
+        "feat_ui_desc":"原生 SDL 开发",
+        "impl_title":"如何实现的？",
+        "impl_p1":"底层完全使用C++实现",
+        "impl_p2":"C++作为中间代码，然后转化成汇编，最后字节码，可执行文件",
+        "doc_title":"文档",
+        "doc_link_text":"文档",
+        "author_title":"作者",
+        "author_bilibili":"B站@西瓜汁Code",
+        "author_github":"Github@WatermelonJuiceCode",
+        "dl_title":"版本列表",
+        "dl_group_stable":"✅ 稳定版本",
+        "dl_group_legacy":"📂 历史旧版本",
+        "dl_group_latest":"🚀 最新的版本",
+        "use_step1_title":"首先你要下载Vox编译器（建议是2.0.0）",
+        "use_step1_desc":"如果下载了，那么使用命令查看是否在环境变量中：",
+        "use_step1_tip":"如果输出类似<code>2.0.0</code>这样的文字那么恭喜你！正式踏上Vox之旅了！",
+        "use_cli_title":"如何使用Vox CLI工具并编译程序？",
+        "use_cli_desc":"使用<code>run</code>命令来编译并运行程序。如：",
+        "use_cli_ok":"即可",
+        "use_cli_help":"如果想要更具体的了解<code>run</code>子命令，可以使用<code>vox run --help</code>来查看<code>run</code>的完整功能",
+        "use_cli_cache":"（注：第一次编译时间会比较久，因为要加载一些东西以及创建缓存，后续就不会了，除非你使用<code>vox clean</code>命令删掉了）",
+        "use_build_title":"如何打包程序？",
+        "use_build_desc":"Vox CLI工具提供了<code>build</code>子命令来一键打包！使用示例：",
+        "use_build_help":"依旧使用<code>vox build --help</code>来查看<code>build</code>命令的具体功能",
+        "use_template_title":"一键创建项目——template",
+        "use_template_q":"你是否还在用单文件来写一整个项目？那么在Vox里，你不用了，你可以直接使用<code>template</code>命令来一键创建Vox官方建议的项目格式！",
+        "use_template_ex":"比如你要创建GUI程序：",
+        "use_template_out":"执行完后<b>当前路径</b>就会生成一个<code>MyApp</code>的文件夹",
+        "use_template_filelist":"里面应有以下文件：",
+        "use_template_run":"输入<code>vox run \".\\MyApp\\scripts\\main.v\"</code>命令，不一会就弹出一个窗口！",
+        "ex_title":"示例（V2.0.0）",
+        "ex_sum1":"1. 基础",
+        "ex_hello_title":"梦开始的地方——打印Hello World!",
+        "ex_input_title":"第一个用Vox做的“编程语言”",
+        "ex_shell_title":"第一个“命令行”",
+        "footer_text":"© VoxlanguageCompiler Project | Powered by WatermelonJuiceCode"
+    },
+    "en":{
+        "hero_desc":"✦ Lightweight · Modern · High‑Performance Programming Language ✦",
+        "tab_about":"📖 About",
+        "tab_download":"🚀 Download",
+        "tab_usage":"❔ Usage",
+        "tab_examples":"🎮 Examples",
+        "about_title":"What is Vox?",
+        "about_p1":"Vox is a modern high‑level <b>high‑performance</b> programming language",
+        "about_p2":"Suitable scenarios: <i>games, data processing, rapid development, high‑performance development</i>",
+        "about_p3":"Vox ships built‑in data libraries and a handy window library for fast GUI development.",
+        "feat_perf":"Great Performance",
+        "feat_perf_desc":"Write high‑performance programs with simple syntax",
+        "feat_ui":"Modern UI System",
+        "feat_ui_desc":"Built on native SDL",
+        "impl_title":"Implementation",
+        "impl_p1":"Entirely implemented in C++",
+        "impl_p2":"C++ as intermediate code → assembly → bytecode → executable",
+        "doc_title":"Documentation",
+        "doc_link_text":"Documentation",
+        "author_title":"Author",
+        "author_bilibili":"Bilibili@西瓜汁Code",
+        "author_github":"Github@WatermelonJuiceCode",
+        "dl_title":"Release List",
+        "dl_group_stable":"✅ Stable Releases",
+        "dl_group_legacy":"📂 Legacy Releases",
+        "dl_group_latest":"🚀 Latext Releases",
+        "use_step1_title":"Download Vox compiler (2.0.0 recommended)",
+        "use_step1_desc":"After install, check environment variable with command:",
+        "use_step1_tip":"If output shows <code>2.0.0</code>, congratulations, you are ready for Vox!",
+        "use_cli_title":"Compile & run with Vox CLI",
+        "use_cli_desc":"Use <code>run</code> command to compile and run:",
+        "use_cli_ok":"Done",
+        "use_cli_help":"For full help of <code>run</code> sub‑command: <code>vox run --help</code>",
+        "use_cli_cache":"Note: First compile will take longer for cache generation. Use <code>vox clean</code> to clear cache.",
+        "use_build_title":"Build executable packages",
+        "use_build_desc":"Use <code>build</code> sub‑command to package your program. Example:",
+        "use_build_help":"Run <code>vox build --help</code> for complete build options.",
+        "use_template_title":"New project with template",
+        "use_template_q":"Stop writing everything in single‑file! Use <code>template</code> to generate official project skeleton.",
+        "use_template_ex":"Example: create a GUI project:",
+        "use_template_out":"A folder named <code>MyApp</code> will be created in current directory.",
+        "use_template_filelist":"Generated file structure:",
+        "use_template_run":"Run <code>vox run \".\\MyApp\\scripts\\main.v\"</code> and GUI window will pop‑up.",
+        "ex_title":"Examples (V2.0.0)",
+        "ex_sum1":"1. Basics",
+        "ex_hello_title":"Hello World — your first Vox program",
+        "ex_input_title":"Simple interactive input",
+        "ex_shell_title":"Mini command‑line interpreter",
+        "footer_text":"© VoxlanguageCompiler Project | Powered by WatermelonJuiceCode"
+    }
+};
+
+let currentLang = "zh-CN";
+const langBtn = document.getElementById("langBtn");
+
+// i18n渲染函数
+function applyI18n(){
+    const dict = i18nData[currentLang];
+    document.querySelectorAll("[data-i18n-key]").forEach(el=>{
+        const k = el.getAttribute("data-i18n-key");
+        if(dict[k]) el.innerHTML = dict[k];
+    })
+    document.querySelectorAll("[data-i18n]").forEach(el=>{
+        const k = el.getAttribute("data-i18n");
+        if(dict[k]) el.innerHTML = dict[k];
+    })
+    langBtn.innerText = currentLang==="zh-CN" ? "English" : "中文";
+    // 切换语言时，重绘下载分组！
+    renderDownloadGroups();
+}
+langBtn.onclick = ()=>{
+    currentLang = currentLang==="zh-CN" ? "en" : "zh-CN";
+    applyI18n();
+}
+
+// 页面切换JS
+const btns = document.querySelectorAll('.nav-button');
+const pages = document.querySelectorAll('.page');
+btns.forEach(btn => {
+    btn.onclick = () => {
+        btns.forEach(b => b.classList.remove('action'));
+        pages.forEach(p => p.classList.remove('action'));
+        btn.classList.add('action');
+        const targetId = btn.dataset.target;
+        document.getElementById(targetId).classList.add('action');
+    }
+})
+
+// 版本数据源
+const releases = [
+    {
+        ver: "v2.2.0", 
+        url: "https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.2.0/VoxCompiler_Setup_2.2.0.exe", 
+        filename: "VoxCompiler_Setup_2.2.0.exe"
+    },
+    {
+        ver: "v2.1.0", 
+        url: "https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.1.0/VoxCompiler_Setup_2.1.0.exe",
+        filename: "VoxCompiler_Setup_2.1.0.exe"
+    },
+    {
+        ver: "v2.0.0", 
+        url: "https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.0.0/VoxCompiler_Setup_2.0.0.exe", 
+        filename: "VoxCompiler_Setup_2.0.0.exe"
+    },
+    {
+        ver: "v1.7.0",
+        url: "https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v1.7.0/VoxCompiler_Setup_1.7.0.exe",
+        filename: "VoxCompiler_Setup_1.7.0.exe"
+    },
+    {
+        ver: "v1.6.0",
+        url: "https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v1.6.0/VoxCompiler_Setup_1.6.0.exe",
+        filename: "VoxCompiler_Setup_1.6.0.exe"
+    }
+];
+
+/**
+ * 渲染下载分区函数
+ * @param {string} groupTitle 分区标题
+ * @param {string[]} filenameList releases数组里面的filename字符串数组，用于过滤
+ * @param {HTMLElement} containerEl 渲染目标DOM容器
+ */
+function renderReleaseGroup(groupTitle, filenameList, containerEl) {
+    const titleEl = document.createElement("h4");
+    titleEl.style.color="#82b9e8";
+    titleEl.style.fontSize="17px";
+    titleEl.style.marginBottom="12px";
+    titleEl.innerText = groupTitle;
+    containerEl.appendChild(titleEl);
+
+    const filterItems = releases.filter(r => filenameList.includes(r.filename));
+
+    filterItems.forEach(item => {
+        const a = document.createElement("a");
+        a.href = item.url;
+        a.download = item.filename;
+        a.style.display = "block";
+        a.style.margin = "10px 0";
+        a.style.color = "#7fc8f0";
+        a.style.fontSize = "16px";
+        a.style.textDecoration = "none";
+        a.innerText = `📥 ${item.ver} - ${item.filename}`;
+        containerEl.appendChild(a);
+    });
+}
+
+// 独立渲染下载栏，切换语言调用这个
+function renderDownloadGroups(){
+    const dict = i18nData[currentLang];
+    const latestWrap = document.getElementById("download-latest");
+    const stableWrap = document.getElementById("download-stable");
+    const legacyWrap = document.getElementById("download-legacy");
+    
+    // 先全部清空
+    latestWrap.innerHTML = "";
+    stableWrap.innerHTML = "";
+    legacyWrap.innerHTML = "";
+
+    // 最新版
+    renderReleaseGroup(dict["dl_group_latest"], ["VoxCompiler_Setup_2.2.0.exe"], latestWrap);
+    
+    // 稳定版
+    renderReleaseGroup(dict["dl_group_stable"], ["VoxCompiler_Setup_1.7.0.exe", "VoxCompiler_Setup_2.0.0.exe", "VoxCompiler_Setup_2.1.0.exe"], stableWrap);
+
+    // 旧版
+    renderReleaseGroup(dict["dl_group_legacy"], ["VoxCompiler_Setup_1.6.0.exe", "VoxCompiler_Setup_1.7.0.exe", "VoxCompiler_Setup_2.0.0.exe", "VoxCompiler_Setup_2.1.0.exe"], legacyWrap);
+}
+
+
+document.addEventListener("DOMContentLoaded", function(){
+    renderDownloadGroups();
+});
+
+
+hljs.registerLanguage('vox', function(hljs) {
+    const KEYWORDS = [
+        'new', 'null', 'if', 'else', 'for', 'foreach', 'while', 'do', 'return', 'break', 'continue',
+        'using', 'try', 'catch', 'finally', 'raise', 'delete', 'with', 'switch', 'case', 'when', 'default', 'in', 'is', 'await'
+    ];
+    const TYPES = [
+        'async', 'namespace', 'extern', 'class', 'struct', 'interface', 'enum', 'signal', 'template', 'typename',
+        'static', 'public', 'private', 'protected', 'self', 'override', 'abstract', 'modify', 'CanAppend', 'Append',
+        'ref', 'const', 'true', 'false', 'void', 'int', 'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64',
+        'float', 'double', 'string', 'bool', 'any', 'char', 'byte', 'tuple', 'List', 'FinalList', 'Dict', 'FinalDict',
+        'other', 'friend', 'weak'
+    ];
+    const EXCEPTIONS = [
+        'Exception', 'NameException', 'IndexException', 'IndexOutException', 'TypeException', 'SyntaxException',
+        'ZeroDivisionException', 'ValueException', 'ArgumentException', 'FileNotFoundException', 'PermissionException',
+        'IOException', 'MemoryException'
+    ];
+    return {
+        name: 'Vox',
+        aliases: ['v'],
+        keywords: {
+            keyword: KEYWORDS.join(' '),
+            type: TYPES.join(' '),
+            built_in: EXCEPTIONS.join(' ')
+        },
+        contains: [
+            hljs.C_LINE_COMMENT_MODE,
+            hljs.C_BLOCK_COMMENT_MODE,
+            hljs.QUOTE_STRING_MODE,
+            hljs.APOS_STRING_MODE,
+            hljs.NUMBER_MODE
+        ]
+    };
+});
+
+hljs.highlightAll();
+
+// 自动给所有 pre>code.language-* 加上左上角语言标识 + 右上角复制按钮
+const langMap = {
+    'vox': 'v',
+    'python': 'py',
+    'javascript': 'js',
+    'html': 'html',
+    'css': 'css',
+    'bash': 'bash'
+};
+document.querySelectorAll('pre > code[class*="language-"]').forEach(codeEl => {
+    const pre = codeEl.parentElement;
+    const langClass = Array.from(codeEl.classList).find(c => c.startsWith('language-'));
+    if (!langClass) return;
+    const langName = langClass.replace('language-', '');
+    const displayText = langMap[langName] ?? langName;
+    pre.style.position = 'relative';
+    pre.style.paddingTop = '32px';
+
+    const badge = document.createElement('span');
+    badge.className = 'code-lang-badge';
+    badge.innerText = displayText;
+    pre.appendChild(badge);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'code-copy-btn';
+    copyBtn.innerText = currentLang==="zh-CN"?"复制":"Copy";
+    copyBtn.style.position = 'absolute';
+    copyBtn.style.top = '4px';
+    copyBtn.style.right = '8px';
+    copyBtn.style.border = 'none';
+    copyBtn.style.background = 'rgba(255,255,255,0.14)';
+    copyBtn.style.color = '#fff';
+    copyBtn.style.padding = '3px 8px';
+    copyBtn.style.borderRadius = '4px';
+    copyBtn.style.cursor = 'pointer';
+    copyBtn.style.fontSize = '12px';
+    copyBtn.onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(codeEl.innerText);
+            copyBtn.innerText = currentLang==="zh-CN"?"已复制!":"Copied!";
+            setTimeout(()=> copyBtn.innerText = currentLang==="zh-CN"?"复制":"Copy", 1200);
+        } catch(e) {
+            copyBtn.innerText = currentLang==="zh-CN"?"失败":"Failed";
+            setTimeout(()=> copyBtn.innerText = currentLang==="zh-CN"?"复制":"Copy", 1200);
+        }
+    }
+    pre.appendChild(copyBtn);
+});
+
+// 初始化多语言
+applyI18n();
+</script>
+</body>
+</html>
