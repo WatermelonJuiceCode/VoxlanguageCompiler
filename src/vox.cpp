@@ -1731,8 +1731,10 @@ static bool compileToExe(const std::string& generated,
         if (mp == std::string::npos) { errOut = "vox run: cannot find generated main"; return false; }
         std::string mainPart = appSrc.substr(mp);
         mainPart.replace(0, needle.size(), repl);
+        std::string fixedApp = appSrc;
+        fixedApp.replace(mp, needle.size(), repl);
         if (fullApp) {
-            std::ofstream o(appDllCpp, std::ios::binary); o << appSrc;
+            std::ofstream o(appDllCpp, std::ios::binary); o << fixedApp;
         } else {
             std::ofstream o(appDllCpp, std::ios::binary); o << "#include \"vox_app_prefix.hpp\"\n" << mainPart;
 
