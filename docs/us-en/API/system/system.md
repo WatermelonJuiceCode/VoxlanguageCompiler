@@ -169,9 +169,9 @@ Debug.log("cost:", string((system.monotonicNanos() - start) / 1000000), "ms");
 | `removeFile(string path)` | `bool` | Deletes a regular file |
 | `removeDir(string path)` | `bool` | Deletes an **empty** directory |
 | `removeAll(string path)` | `bool` | Recursively deletes a file or directory |
-| `renamePath(string from, string to)` | `bool` | Renames or moves an entry |
-| `copyFile(string from, string to, bool overwrite = true)` | `bool` | Copies a file; fails on an existing destination when `overwrite=false` |
-| `copyDir(string from, string to)` | `bool` | Recursively copies a directory |
+| `renamePath(string src, string to)` | `bool` | Renames or moves an entry |
+| `copyFile(string src, string to, bool overwrite = true)` | `bool` | Copies a file; fails on an existing destination when `overwrite=false` |
+| `copyDir(string src, string to)` | `bool` | Recursively copies a directory |
 | `fileSize(string path)` | `int64` | File size in bytes; `-1` on failure |
 | `listDir(string path)` | `List<string>` | Lists a directory as full paths |
 | `listDirRecursive(string path)` | `List<string>` | Recursively lists every entry as full paths |

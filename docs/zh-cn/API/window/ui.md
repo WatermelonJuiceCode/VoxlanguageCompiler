@@ -680,3 +680,119 @@ if (menu.hasSelection()) {
 5. **MessageBox 会阻塞**：弹窗期间主循环暂停；不要在 `draw` 中调用它。
 6. **坐标**：普通组件使用窗口像素坐标；加入 `ui.Panel` 后，子控件使用 Panel 内容区的相对坐标。
 7. **列表项图标**：`ListItem.iconImage` / `iconSvg` 可以只设置一个，两者都设置时优先图片。
+
+---
+
+## 15. 公共基类 `ui.UI` 与 `ui.UIManager`
+
+所有 UI 组件（`Button`、`Input`、`Checkbox`、`Select`、`Label`、`ColorPicker`、`MessageBox`、`SystemMessageBox`、`ProgressBar`、`Slider`、`Switch`、`ListBox`、`Panel`、`ContextMenu`）都继承 `ui.UI`。
+
+`UI` 提供：
+
+| 成员 | 说明 |
+|---|---|
+| `x` / `y` / `w` / `h` | 位置与尺寸 |
+| `visible` / `enabled` | 显隐与启用 |
+| `setPosition(x, y)` / `getX()` / `getY()` | 定位 |
+| `setSize(w, h)` / `getWidth()` / `getHeight()` | 尺寸 |
+| `setVisible(bool)` / `isVisible()` / `show()` / `hide()` | 显隐 |
+| `containsPoint(x, y)` | 命中测试 |
+| `draw(Window)` / `update(Window)` | 子类覆盖的绘制/更新 |
+
+`UIManager` 统一管理一组组件：
+
+```vox
+ui.UIManager manager = new ui.UIManager();
+manager.add(new ui.Button(10, 10, 120, 40, "OK"));
+manager.add(new ui.Slider(...), new ui.Checkbox(...));
+manager.addAll(new ui.Button(...), new ui.Slider(...));
+
+manager.setPosition(0, canvas.getWidth() - 50, 10);
+manager.setVisible(0, true);
+manager.draw(canvas);
+manager.update(canvas);
+
+int n = manager.count();
+ui.UI item = manager.get(0);
+```
+
+| 方法 | 说明 |
+|---|---|
+| `add(*UI)` / `addAll(*UI)` | 添加一个或多个组件 |
+| `get(index)` | 按索引取组件 |
+| `setPosition(index, x, y)` / `setVisible(index, bool)` | 修改已添加组件 |
+| `setVisibleAll(bool)` | 全部显隐 |
+| `draw(Window)` / `update(Window)` | 批量绘制/更新 |
+| `hitTest(x, y)` | 返回最上层命中的组件 |
+| `count()` / `isEmpty()` / `clear()` | 数量与清空 |
+
+> `add` 会保存组件副本；循环中移动组件请用 `manager.setPosition(...)`，或先声明为 `UI` 共享对象再加入。
+
+
+---
+
+## 18. `ui.FileDialog`（文件/文件夹选择器）
+
+系统原生文件或文件夹选择框，和 `ui.SystemMessageBox` 同属系统级 UI。
+
+```vox
+using Code;
+using Code.window.*;
+using Code.window.ui;
+
+ui.FileDialog dialog = new ui.FileDialog(
+    false,
+    ["*.v", "*.vox"],
+    "选择 Vox 文件"
+);
+
+File file = dialog.open();
+if (file.path() != "") {
+    Debug.log(file.path());
+}
+```
+
+选择文件夹：
+
+```vox
+ui.FileDialog dialog = new ui.FileDialog(true, [], "选择项目文件夹");
+File folder = dialog.open();
+```
+
+### 构造
+
+```vox
+new ui.FileDialog(bool isFolder, List<string> extensions, string title="Open")
+```
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `isFolder` | `bool` | `false` 选文件，`true` 选文件夹 |
+| `extensions` | `List<string>` | 文件过滤，如 `["*.v", "*.vox"]`；空列表表示全部 |
+| `title` | `string` | 对话框标题，默认 `Open` |
+
+文件夹模式会忽略 `extensions`。
+
+### 方法
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `open()` | `File` | 打开原生对话框并返回选中的文件或文件夹 |
+
+用户取消时返回：
+
+```vox
+new File("")
+```
+
+可用 `file.path() == ""` 判断取消。
+
+### 字段
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `isFolder` | `bool` | 当前选择模式 |
+| `extensions` | `List<string>` | 当前过滤器 |
+| `title` | `string` | 当前标题 |
+
+注意：`open()` 是阻塞式调用，应放在按钮点击或明确的用户操作里，不要每帧调用。

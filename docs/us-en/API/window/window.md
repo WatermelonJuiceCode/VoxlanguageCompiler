@@ -57,7 +57,32 @@ Drawing order follows invocation order: earlier calls render underneath later on
 
 ### 2.3 Cursor Styles
 
-`CURSOR_ARROW`(0), `CURSOR_IBEAM`(1), `CURSOR_HAND`(2), `CURSOR_CROSS`(3), `CURSOR_SIZE_NWSE`(4), `CURSOR_SIZE_NESW`(5), `CURSOR_SIZE_ALL`(6)
+Prefer the `Cursor` constants:
+
+| Constant | Value | Meaning |
+|---|---:|---|
+| `window.Cursor.ARROW` | 0 | Default arrow |
+| `window.Cursor.IBEAM` | 1 | Text I-beam |
+| `window.Cursor.HAND` | 2 | Hand / clickable |
+| `window.Cursor.CROSS` | 3 | Crosshair |
+| `window.Cursor.SIZE_NWSE` | 4 | NW–SE resize |
+| `window.Cursor.SIZE_NESW` | 5 | NE–SW resize |
+| `window.Cursor.SIZE_ALL` | 6 | Move |
+
+```vox
+window.setCursor(window.Cursor.HAND);
+
+// Convenience helpers
+window.setCursorArrow();
+window.setCursorIBeam();
+window.setCursorHand();
+window.setCursorCross();
+window.setCursorSizeNWSE();
+window.setCursorSizeNESW();
+window.setCursorSizeAll();
+```
+
+The old `CURSOR_ARROW` / `CURSOR_HAND` constants remain available.
 
 ### 2.4 Keyboard Constants
 
@@ -98,7 +123,7 @@ window.Window win4 = new window.Window(width=800, height=600,
 | `width` | 800 | Window width in pixels |
 | `height` | 600 | Window height in pixels |
 | `title` | `"Vox Window Application"` | Title‑bar caption |
-| `iconPath` | `""` | Path for window icon asset |
+| `iconPath` | `""` | Window icon path; `.ico` (native Win32) and `.png`/`.jpg` are supported; relative paths resolve from the source file directory |
 | `resizable` | `true` (some overloads) | Enable drag‑resize |
 
 Module‑level `window.init(...)` is convenience alias for `new window.Window(...)` with identical parameters.
@@ -110,8 +135,15 @@ Module‑level `window.init(...)` is convenience alias for `new window.Window(..
 | `getHandle()` | `int64` | Underlying OS‑window handle; rarely needed manually |
 | `getWidth()` / `getHeight()` | `int` | Current window size; queried live after native resize |
 | `setSize(int width, int height)` | `void` | Resize the window client area |
+| `setMinSize(int width, int height)` | `void` | minimum window size; `0, 0` clears the limit |
+| `setMaxSize(int width, int height)` | `void` | maximum window size; `0, 0` clears the limit |
+| `setSizeLimits(minW, minH, maxW, maxH)` | `void` | set both limits at once |
+| `clearSizeLimits()` | `void` | clear min/max limits |
+| `getMinWidth()` / `getMinHeight()` | `int` | current minimum size |
+| `getMaxWidth()` / `getMaxHeight()` | `int` | current maximum size |
 | `shouldClose()` | `bool` | Whether a quit request was received; pumps one QUIT event |
 | `setTitle(string)` | `void` | Modify title‑bar text |
+| `setIcon(string)` | `void` | Change the window icon at runtime (`.ico` / `.png`, ...) |
 | `setFullscreen(bool)` | `void` | Toggle full‑screen mode |
 | `isFullscreen()` | `bool` | Query full‑screen state |
 | `hide()` / `show()` | `void` | Hide / reveal window |
@@ -282,6 +314,7 @@ window.Font f3 = new window.Font("C:/Windows/Fonts/msyh.ttc", 24);
 | `name` / `size` / `bold` / `italic` | Public font properties |
 | `getHandle()` | Underlying font resource handle |
 | `getSize()` | Font point‑size |
+| `setSize(size)` | change the size and reload the font face |
 | `quit()` | Release font resource |
 
 Global module `window.defaultFont` is used when no font argument is supplied to `Draw.text`.
@@ -399,8 +432,9 @@ icon.angle = 90.0;
 window.draw.svg(canvas, icon, 20, 20, 48, 48);
 ```
 
-> 
-> Supported SVG primitives: `rect`, `circle`, `line`, `path`, plus `fill` / `stroke` / `stroke‑width` and simple inline `style="..."`. `ellipse` / `polygon`, gradients, filters and embedded text are not yet implemented in current parser.
+Supported SVG primitives: `rect`, `circle`, `line`, `path`, plus `fill` / `stroke` / `stroke‑width`, simple inline `style="..."`, and `<g fill="...">` inheritance. `ellipse` / `polygon`, gradients, filters and embedded text are not yet implemented in current parser.
+
+`path` keeps its original `d` data and is **re-tessellated at draw time for the target pixel size**, with the result cached per scale. Fills use 4× vertical supersampling for anti-aliasing, and thick strokes use per-pixel distance coverage. The same SVG stays smooth when drawn at 30px, 120px or 500px instead of showing the fixed-resolution grain of a bitmap.
 
 ## 9. `window.Video`
 
@@ -487,3 +521,136 @@ if (pad.isConnected()) {
 4. **Resource release**: `Image`, `SVG`, `Font` require manual `.quit()`. Types with `_del_` (`Video`, `Joystick`, `Clock`) manage resources via reference‑count auto‑release.
 5. **`_del_` types use `shared_ptr` semantics**: copies point to same underlying resource; destructor triggers when final reference vanishes.
 6. **Image/SVG transforms**: `flipX` / `flipY` / `angle` apply automatically during `draw.image` / `draw.svg` rendering; no extra draw‑call parameters needed.
+---
+
+## 13. Layout: `Layout` and `Rect`
+
+`Layout` is an immediate-mode linear layout helper: it hands out rectangles in order and keeps no widget tree.
+Each `Rect` returned by `next()` can be passed straight to `window.draw.*`.
+`Rect` is also useful for hit-testing (mouse clicks, buttons).
+
+```vox
+using Code;
+using Code.window.*;
+
+window.Window canvas = window.init(width=800, height=600, title="Layout");
+Layout root = new Layout(canvas);
+root.setPadding(12);
+root.setGap(8);
+
+Layout header = root.row(64);
+Rect logo = header.next(64, 64, Layout.ALIGN_CENTER);
+Rect title = header.next(300, 64, Layout.ALIGN_CENTER);
+
+window.draw.image(canvas, logoImage, logo.x, logo.y, logo.width, logo.height);
+window.draw.text(canvas, "Vox Engine", title.x, title.y + 20, window.RGB(230, 230, 230));
+```
+
+### 13.1 `Rect`
+
+```vox
+struct Rect {
+    public int x, y, width, height;
+}
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `right()` | `int` | `x + width` |
+| `bottom()` | `int` | `y + height` |
+| `centerX()` / `centerY()` | `int` | center coordinates |
+| `isEmpty()` | `bool` | width or height <= 0 |
+| `contains(px, py)` | `bool` | point inside the rect |
+| `intersects(rect)` | `bool` | rects overlap |
+| `inset(all)` | `Rect` | inset all sides |
+| `inset(left, top, right, bottom)` | `Rect` | inset per side |
+| `offset(dx, dy)` | `Rect` | translate, returns a new rect |
+
+`Rect` is a value `struct`; `inset` / `offset` return a new object and do not mutate the original.
+
+### 13.2 `Layout`
+
+Construction:
+
+```vox
+Layout layout = new Layout(x, y, width, height);
+Layout layout = new Layout(canvas);      // current window size
+```
+
+| Method | Description |
+|---|---|
+| `setDirection(Layout.VERTICAL / Layout.HORIZONTAL)` | main axis, vertical by default |
+| `setPadding(all)` | padding on all sides |
+| `setPadding(horizontal, vertical)` | horizontal / vertical |
+| `setPadding(left, top, right, bottom)` | per-side padding |
+| `setGap(n)` | space between items |
+| `setAlign(Layout.ALIGN_START / CENTER / END / STRETCH)` | cross-axis alignment |
+| `next(width, height)` | allocate a rect on the main axis |
+| `next(width, height, align)` | allocate with this call's alignment |
+| `nextFill(size)` | fill width for vertical / height for horizontal |
+| `nextRemaining()` | take the rest of the main axis |
+| `spacer(size)` | skip a distance |
+| `sub(width, height)` | reserve an area, return a child layout |
+| `row(height)` | full-width band in a vertical layout (horizontal child) |
+| `column(width)` | full-height band in a horizontal layout (vertical child) |
+| `reset()` | reset the cursor |
+| `bounds()` / `content()` | outer / padded content rect |
+| `contentWidth()` / `contentHeight()` | content size |
+| `remaining()` | remaining main-axis size |
+| `resize(width, height)` | update after a window resize |
+
+Example (two columns):
+
+```vox
+Layout root = new Layout(canvas);
+root.setPadding(10);
+
+Layout header = root.row(56);
+Layout body   = root.row(root.remaining());
+
+Layout left  = body.column(240);
+Layout right = body.column(body.remaining());
+
+Rect panel = left.nextFill(200);
+Rect main  = right.nextFill(200);
+```
+
+> `row()` is "full width" only inside a vertical layout; `column()` is "full height" only inside a horizontal layout.
+
+---
+
+## 14. Color Presets: `Colors`
+
+`Colors` provides 100+ `Color` presets covering basic colors, shades, translucency and UI theme colors.
+
+```vox
+canvas.fill(Colors.DARK_BG);
+window.draw.rect(canvas, x, y, w, h, Colors.PANEL);
+window.draw.text(canvas, "OK", x, y, Colors.SUCCESS);
+window.draw.rect(canvas, x, y, w, h, Colors.BLACK_50);   // translucent overlay
+```
+
+### 14.1 Common presets
+
+| Group | Names |
+|---|---|
+| Basic | `BLACK` `WHITE` `RED` `GREEN` `LIME` `BLUE` `YELLOW` `CYAN` `MAGENTA` `ORANGE` `PURPLE` `PINK` `BROWN` `GRAY` `SILVER` `MAROON` `OLIVE` `NAVY` `TEAL` |
+| Shades | `DARK_RED` `DARK_GREEN` `DARK_BLUE` `DARK_GRAY` `LIGHT_GRAY` `LIGHT_BLUE` `LIGHT_GREEN` `DEEP_SKY_BLUE` `ROYAL_BLUE` `STEEL_BLUE` `MIDNIGHT_BLUE` |
+| Translucent | `CLEAR` `BLACK_25` `BLACK_50` `BLACK_75` `WHITE_50` `RED_50` `GREEN_50` `BLUE_50` `SHADOW` `OVERLAY` `FROST` |
+| UI theme | `BG` `DARK_BG` `BACKGROUND` `SURFACE` `PANEL` `BORDER` `TEXT` `TEXT_MUTED` `TEXT_DISABLED` `PRIMARY` `SECONDARY` `ACCENT` `SUCCESS` `WARNING` `DANGER` `INFO` `LINK` `HOVER` `PRESSED` `DISABLED` |
+
+There are also 10+ names each for greens, orange/red/yellow, purple/pink, cyan/teal and grays; see `Lib/Code/window/_init_.v`.
+
+### 14.2 Helpers
+
+```vox
+Colors.rgb(r, g, b);        // a = 255
+Colors.rgba(r, g, b, a);
+Colors.hex(0x40A0FF);       // 0xRRGGBB
+```
+
+### 14.3 Notes
+
+- `Colors` fields are `static Color` (C++ `constexpr Color` is invalid), so they are mutable; use `Colors.rgb(...)` or `new window.Color(...)` when you need an independent copy.
+- `TRANSPARENT` and `ERROR` are macros in Windows headers, so the transparent color is `CLEAR` and the error color is `DANGER` (`ERROR_COLOR` is kept as an alias).
+- `Colors` is fully compatible with `window.RGB` / `window.RGBA`: `canvas.fill(Colors.PANEL)` takes any `Color`.

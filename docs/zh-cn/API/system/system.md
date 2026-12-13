@@ -169,9 +169,9 @@ Debug.log("cost:", string((system.monotonicNanos() - start) / 1000000), "ms");
 | `removeFile(string path)` | `bool` | 删除普通文件 |
 | `removeDir(string path)` | `bool` | 删除**空**目录 |
 | `removeAll(string path)` | `bool` | 递归删除文件或目录 |
-| `renamePath(string from, string to)` | `bool` | 重命名 / 移动 |
-| `copyFile(string from, string to, bool overwrite = true)` | `bool` | 复制文件；`overwrite=false` 时目标存在则失败 |
-| `copyDir(string from, string to)` | `bool` | 递归复制目录 |
+| `renamePath(string src, string to)` | `bool` | 重命名 / 移动 |
+| `copyFile(string src, string to, bool overwrite = true)` | `bool` | 复制文件；`overwrite=false` 时目标存在则失败 |
+| `copyDir(string src, string to)` | `bool` | 递归复制目录 |
 | `fileSize(string path)` | `int64` | 文件大小（字节）；失败返回 `-1` |
 | `listDir(string path)` | `List<string>` | 列出目录内容，返回完整路径 |
 | `listDirRecursive(string path)` | `List<string>` | 递归列出所有条目，返回完整路径 |

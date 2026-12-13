@@ -19,8 +19,8 @@ class AstNode {
 public:
     virtual ~AstNode() = default;
 
-    // ★ 统一的位置信息。派生类里已有的 `line` 成员保持不动，
-    //   这里用 srcLine/srcCol 避免同名遮蔽；nodeLine() 会优先读这里。
+    //   `line` 
+    //    srcLine/srcCol nodeLine() 
     int srcLine = -1;
     int srcCol  = -1;
     int srcLen = -1;
@@ -36,16 +36,16 @@ public:
     virtual std::string headerIncludeLine() const { return ""; }
     virtual bool isTopLevelDefinition() const { return false; }
 
-    // ★ 告诉调用方这是不是一个 class（用于 NamespaceNode 里的前向声明）
+    //   class NamespaceNode 
     virtual bool isClassLike(std::string& outName) const { return false; }
 
-    // ★ 返回前向声明（含可能的 template 头）
+    //   template 
     virtual std::string forwardDecl() const { return ""; }
 
-    // ★ 顶层 public 导出名（用于 wildcard import 生成 using 声明）
+    //   public  wildcard import  using 
     virtual std::vector<std::string> publicExportedNames() const { return {}; }
 
-    // ★ 顶层声明是否为 private（namespace codegen 用来隔离 C++ 符号）
+    //   privatenamespace codegen  C++ 
     virtual bool isPrivateTopLevel() const { return false; }
 };
 
@@ -81,8 +81,8 @@ inline std::vector<std::string>& vox_codegen_current_template_params() {
     return params;
 }
 
-// ★ 当前是否在函数 / 方法 / lambda 体内（而不是 namespace 顶层）。
-//   顶层声明不能包 `[&](){...}()`（非局部 lambda 不允许 capture-default）。
+//   /  / lambda  namespace 
+//    `[&](){...}()` lambda  capture-default
 inline bool& vox_codegen_external_methods() {
     static thread_local bool v = false;
     return v;
@@ -141,9 +141,9 @@ inline std::string& vox_codegen_source_text() {
     return text;
 }
 
-// ★ ProgramNode::toC() 生成结果里「库模块部分 / 程序主体部分」的分界点。
-//   分界点之前的模块 namespace 代码可以预编译成 PCH 缓存复用，
-//   之后（根文件的类/全局/函数/main）才需要每次重新编译。
+//  ProgramNode::toC()  / 
+//    namespace  PCH 
+//   ///main
 inline std::size_t& vox_codegen_program_split() {
     static thread_local std::size_t split = 0;
     return split;
@@ -226,13 +226,13 @@ inline std::string vox_codegen_wrap_statement(const std::string& code, int line)
         + code + " }";
 }
 
-// ★ 把"表达式求值"包进带 FrameGuard 的立即调用 lambda。
-//   用于变量声明的初始化：`T x = expr;` 不能整条包进 `{ }`（会改变作用域），
-//   但可以只包初始化表达式：`T x = ([&]{ FrameGuard ...; return (expr); }());`
-//   这样初始化表达式抛异常时也能拿到文件/行/源码帧。
+//  "" FrameGuard  lambda
+//   `T x = expr;`  `{ }`
+//   `T x = ([&]{ FrameGuard ...; return (expr); }());`
+//   //
 inline std::string vox_codegen_wrap_expr(const std::string& expr, int line) {
     if (expr.empty() || expr == "{}") {
-        return expr;   // 空值字面量不能在 return 里直接写 {}
+        return expr;   //  return  {}
     }
     if (line <= 0 || vox_codegen_source_file().empty()) {
         return expr;
@@ -264,14 +264,15 @@ inline std::string vox_codegen_wrap_expr(const std::string& expr, int line) {
         + expr + "); }())";
 }
 
-// ★ 是不是内置异常（内置异常都定义在 vox:: 命名空间里；
-//   用户自定义异常是全局类，catch 时不能加 vox:: 前缀）
+//   vox:: 
+//   catch  vox:: 
 inline bool vox_is_builtin_exception_name(const std::string& name) {
     static const std::set<std::string> names = {
         "Exception", "NameException", "IndexException", "IndexOutException",
         "TypeException", "SyntaxException", "ZeroDivisionException",
         "ValueException", "ArgumentException", "FileNotFoundException",
-        "PermissionException", "IOException", "MemoryException"
+        "PermissionException", "IOException", "MemoryException",
+        "NullReferenceException"
     };
     std::string shortName = name;
     auto pos = shortName.rfind("::");
@@ -281,31 +282,37 @@ inline bool vox_is_builtin_exception_name(const std::string& name) {
     return names.count(shortName) > 0;
 }
 
-// ★ 全局记录所有的抽象类和接口
+//  
 inline std::set<std::string>& vox_abstract_classes() {
     static std::set<std::string> s;
     return s;
 }
 
-// ★ 所有被继承过的类（只要类有子类，就自动用 shared_ptr 表示）
+//   shared_ptr 
 inline std::set<std::string>& vox_has_subclasses() {
     static std::set<std::string> s;
     return s;
 }
 
-// ★ 必须由 shared_ptr 持有的类型（被 weak 引用的类由 Parser 登记进来）
+//   shared_ptr  weak  Parser 
 inline std::set<std::string>& vox_shared_types() {
     static std::set<std::string> s;
     return s;
 }
 
-// ★ 统一判定：这个 Vox 类型在 C++ 侧是不是 std::shared_ptr<T>
+//   NoInit  {}  {vox::NoInit()}
+inline std::set<std::string>& vox_enum_type_names() {
+    static std::set<std::string> s;
+    return s;
+}
+
+//   Vox  C++  std::shared_ptr<T>
 inline bool vox_is_shared_owned(const std::string& t) {
     if (t.empty()) return false;
     if (vox_abstract_classes().count(t)) return true;
     if (vox_has_subclasses().count(t))   return true;
     if (vox_shared_types().count(t))     return true;
-    // 短名兜底："vox_mod_x::Node" → "Node"
+    // "vox_mod_x::Node"  "Node"
     auto pos = t.rfind("::");
     if (pos != std::string::npos) {
         std::string s = t.substr(pos + 2);
@@ -316,14 +323,14 @@ inline bool vox_is_shared_owned(const std::string& t) {
     return false;
 }
 
-// ★ weak T 判定与剥离
+//  weak T 
 inline bool vox_is_weak_type(const std::string& t) {
     return t.rfind("weak ", 0) == 0;
 }
 inline std::string vox_strip_weak(const std::string& t) {
     return vox_is_weak_type(t) ? t.substr(5) : t;
 }
-// ★ weak 字段登记表
+//  weak 
 inline std::set<std::string>& vox_weak_fields() {
     static std::set<std::string> s;
     return s;
@@ -333,7 +340,7 @@ inline void vox_register_weak_field(const std::string& cls, const std::string& f
     vox_weak_fields().insert(cls + "::" + field);
     auto p = cls.rfind("::");
     if (p != std::string::npos) {
-        vox_weak_fields().insert(cls.substr(p + 2) + "::" + field);   // 短名兜底
+        vox_weak_fields().insert(cls.substr(p + 2) + "::" + field);   // 
     }
 }
 inline bool vox_is_weak_field(const std::string& cls, const std::string& field) {
@@ -350,7 +357,7 @@ inline bool vox_is_weak_field(const std::string& cls, const std::string& field) 
 inline std::string mapTypeToC(const std::string& typeName){
     if (typeName.empty()) return "vox::Any";
 
-    // ★★★ weak T → std::weak_ptr<T>（必须最先处理）★★★
+    //  weak T  std::weak_ptr<T>
     if (vox_is_weak_type(typeName)){
         std::string inner = vox_strip_weak(typeName);
         while (!inner.empty() && (inner.front() == ' ' || inner.front() == '\t'))
@@ -362,16 +369,16 @@ inline std::string mapTypeToC(const std::string& typeName){
 
         std::string ci = mapTypeToC(inner);
 
-        // ★ weak_ptr 的模板参数必须是裸类型：
-        //   如果 inner 自己已经映射成 shared_ptr<T>，直接摊平成 weak_ptr<T>
+        //  weak_ptr 
+        //    inner  shared_ptr<T> weak_ptr<T>
         if (ci.rfind("std::shared_ptr<", 0) == 0 && ci.back() == '>'){
             return "std::weak_ptr<" + ci.substr(16, ci.size() - 17) + ">";
         }
         return "std::weak_ptr<" + ci + ">";
     }
 
-    // ★★★ 必须放在最前面：asyncio.Task 映射 ★★★
-    //   否则会被后面的 vox_abstract_classes / vox_has_subclasses 抢走
+    //  asyncio.Task  
+    //    vox_abstract_classes / vox_has_subclasses 
     if (typeName.rfind("vox_mod_Code_asyncio::Task<", 0) == 0 && typeName.back() == '>') {
         std::string inner = typeName.substr(27, typeName.size() - 28);
         while (!inner.empty() && inner.front() == ' ') inner.erase(inner.begin());
@@ -391,18 +398,18 @@ inline std::string mapTypeToC(const std::string& typeName){
         return "vox::Task<vox::Any>";
     }
 
-    // ★ T? 解析
+    //  T? 
     if (typeName.back() == '?'){
         std::string inner = typeName.substr(0, typeName.size() - 1);
         return "std::optional<" + mapTypeToC(inner) + ">";
     }
 
-    // ★ 抽象类 / 有子类 / 被 weak 引用过 → shared_ptr
+    //   /  /  weak   shared_ptr
     if (vox_is_shared_owned(typeName)) {
         return "std::shared_ptr<" + typeName + ">";
     }
 
-    // ---- 基础类型：用 C++ 原生类型 ----
+    // ----  C++  ----
     if (typeName == "bool")   return "bool";
     if (typeName == "char")   return "char";
     if (typeName == "int")    return "int";
@@ -411,10 +418,10 @@ inline std::string mapTypeToC(const std::string& typeName){
     if (typeName == "float")  return "float";
     if (typeName == "double") return "double";
 
-    // ---- Vox 自己定义的类型 ----
+    // ---- Vox  ----
     if (typeName == "string") return "vox::String";
 
-    // ---- 定长整型 ----
+    // ----  ----
     if (typeName == "int8")   return "int8_t";
     if (typeName == "int16")  return "int16_t";
     if (typeName == "int32")  return "int32_t";
@@ -425,7 +432,7 @@ inline std::string mapTypeToC(const std::string& typeName){
     if (typeName == "uint64") return "uint64_t";
     if (typeName == "byte")   return "uint8_t";
 
-    // ---- 函数类型：ReturnType(ParamType1, ParamType2, ...) ----
+    // ---- ReturnType(ParamType1, ParamType2, ...) ----
     {
         auto open = typeName.find('(');
         if (open != std::string::npos && typeName.back() == ')'){
@@ -434,7 +441,7 @@ inline std::string mapTypeToC(const std::string& typeName){
 
             std::string cRet = mapTypeToC(retType);
 
-            // 分割顶层逗号
+            // 
             std::vector<std::string> params;
             {
                 int depth = 0;
@@ -490,7 +497,7 @@ inline std::string mapTypeToC(const std::string& typeName){
         return parts;
     };
 
-    // ---- Vox 容器类型 ----
+    // ---- Vox  ----
     if (startsWith(typeName, "tuple<") && typeName.back() == '>'){
         std::string inner = typeName.substr(6, typeName.size() - 7);
         auto parts = splitTop(inner, ',');
@@ -525,12 +532,12 @@ inline std::string mapTypeToC(const std::string& typeName){
                                + mapTypeToC(trim(parts[1])) + ">";
         }
     }
-    // ★ 支持 Reactive 泛型
+    //   Reactive 
     if (startsWith(typeName, "Reactive<") && typeName.back() == '>'){
         std::string inner = typeName.substr(9, typeName.size() - 10);
         return "vox::Reactive<" + mapTypeToC(trim(inner)) + ">";
     }
-    // ★ 通用泛型：Foo<A, B, ...> → Foo<mapTypeToC(A), mapTypeToC(B), ...>
+    //  Foo<A, B, ...>  Foo<mapTypeToC(A), mapTypeToC(B), ...>
     if (typeName.back() == '>'){
         auto open = typeName.find('<');
         if (open != std::string::npos && open > 0){
@@ -549,7 +556,7 @@ inline std::string mapTypeToC(const std::string& typeName){
     return typeName;
 }
 
-// ★ Vox 类型名 → 运行时 tag 字符串（递归，和 vox_type_tag 保持同一套写法）
+//  Vox    tag  vox_type_tag 
 inline std::string voxTagOfTypeName(const std::string& raw){
     auto trim = [](std::string s){
         while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
@@ -573,9 +580,9 @@ inline std::string voxTagOfTypeName(const std::string& raw){
         std::string b = t;
         auto p = b.rfind("::");
         if (p != std::string::npos) b = b.substr(p + 2);
-        if (b == "int32") b = "int";      // ★ 和 C++ 侧 tag 对齐
-        if (b == "byte")  b = "uint8";    // ★ byte 就是 uint8_t
-        if (b == "Tuple") b = "tuple";    // ★ typeof(元组) 返回 "tuple"
+        if (b == "int32") b = "int";      //   C++  tag 
+        if (b == "byte")  b = "uint8";    //  byte  uint8_t
+        if (b == "Tuple") b = "tuple";    //  typeof()  "tuple"
         return b;
     }
 
@@ -618,12 +625,12 @@ inline bool vox_isCheapType(const std::string& t) {
            t == "uint8_t" || t == "uint16_t" || t == "uint32_t" || t == "uint64_t";
 }
 
-// ===================== 叶子节点 =====================
+// =====================  =====================
 
 class NumberNode : public AstNode{
 public:
     int64_t value;
-    std::string rawText;                      // ★ 原始字面量文本
+    std::string rawText;                      //  
 
     explicit NumberNode(int64_t argValue, std::string raw = "")
         : value(argValue), rawText(std::move(raw)) {}
@@ -631,7 +638,7 @@ public:
     std::string toString() const override { return std::to_string(value); }
 
     std::string toC() const override {
-        // 保留原始字面量（十六进制 / 二进制 / 八进制）
+        //  /  / 
         if (!rawText.empty()) return rawText;
         return std::to_string(value);
     }
@@ -645,9 +652,9 @@ public:
     std::string toC() const override { return value ? "true" : "false"; }
 };
 
-// 根据类型生成"空值"的字面量（★ 前移到 NullNode 之前）
+// ""  NullNode 
 inline std::string nullAsType(const std::string& typeName){
-    // ★ T? 的空值是 nullopt
+    //  T?  nullopt
     if (!typeName.empty() && typeName.back() == '?') {
         return "std::nullopt";
     }
@@ -663,21 +670,21 @@ inline std::string nullAsType(const std::string& typeName){
         typeName == "uint32" || typeName == "uint64")
         return "0";
     if (typeName == "byte")   return "0";
-    // 自定义类 / 容器：默认构造
+    //  / 
     return mapTypeToC(typeName) + "()";
 }
 
 class NullNode : public AstNode {
 public:
-    // ★ 由 Parser 在 typeCheck 阶段填充
+    //   Parser  typeCheck 
     std::string explicitType;
 
     std::string toString() const override { return "null"; }
     std::string toC() const override {
         if (!explicitType.empty()){
-            return nullAsType(explicitType);   // 精确空值："" / 0 / false / T()
+            return nullAsType(explicitType);   // "" / 0 / false / T()
         }
-        return "{}";   // 兜底（C++ 空列表初始化）
+        return "{}";   // C++ 
     }
 };
 
@@ -727,7 +734,7 @@ public:
         return isFloat32 ? s + "f" : s;
     }
     std::string toC() const override {
-        // 保证浮点字面量一定带小数点或 e，避免生成 C++ 里的整数
+        //  e C++ 
         std::string s = std::to_string(value);
         if (s.find('.') == std::string::npos && s.find('e') == std::string::npos){
             s += ".0";
@@ -748,7 +755,7 @@ public:
     }
     std::string toC() const override {
         std::string c = target->toC();
-        // ★ optional<T> 不能直接绑到 T&，先拆壳成左值引用
+        //  optional<T>  T&
         if (targetIsOptional){
             return "vox::vox_opt_get_ref(" + c + ")";
         }
@@ -786,8 +793,9 @@ public:
     bool needsDeref = false;
     bool forceNoDeref = false;
     bool isOptionalLoopVar = false;
-    bool isGlobal = false;              // ★ 是否引用全局变量
-    bool isHeapCaptured = false;     // ★ 是否被 ref lambda 捕获（已堆提升）
+    bool isGlobal = false;              //  
+    bool isGlobalTopLevel = false;      //   app ?::vox_g_ 
+    bool isHeapCaptured = false;     //   ref lambda 
     bool isWeak = false;
 
     explicit VariableNode(std::string argName, int srcLine = 0, int srcCol = 0)
@@ -806,7 +814,7 @@ public:
             return "vox::vox_opt_get(" + n + ")";
         }
         if (isHeapCaptured && !isGlobal) {
-            return "(*" + n + ")";   // ★ 堆提升后解引用
+            return "(*" + n + ")";   //  
         }
         return n;
     }
@@ -823,8 +831,8 @@ public:
     std::string toString() const override {
         return name + "=" + (value ? value->toString() : std::string());
     }
-    // 正常情况 CallNode 重排后不会出现 NamedArgNode，
-    // 保留一个兜底实现（仅输出值）
+    //  CallNode  NamedArgNode
+    // 
     std::string toC() const override {
         return value ? value->toC() : std::string();
     }
@@ -851,7 +859,7 @@ public:
 class SuperNode : public AstNode {
 public:
     std::string superClass;
-    bool isAppendSuper = false;   // ★ 是否在 append 里
+    bool isAppendSuper = false;   //   append 
     explicit SuperNode(std::string base = "") : superClass(std::move(base)) {}
     std::string toString() const override { return "Super"; }
     std::string toC() const override { return "(*this)"; }
@@ -861,7 +869,7 @@ class ListLiteralNode : public AstNode {
 public:
     std::vector<AstNodePtr> items;
     explicit ListLiteralNode(std::vector<AstNodePtr> i) : items(std::move(i)) {}
-    std::string targetType;   // ★ 由 Parser 填充预期的目标类型
+    std::string targetType;   //   Parser 
     std::string toString() const override {
         std::string r = "[";
         for (std::size_t i = 0; i < items.size(); ++i){
@@ -872,12 +880,12 @@ public:
         return r;
     }
     std::string toC() const override {
-        // ★ 空字面量 → C++ 空初始化器（C++ 自动推导目标类型）
+        //    C++ C++ 
         if (items.empty()) {
             return "{}";
         }
 
-        // 提取容器类型 / 元素类型
+        //  / 
         std::string container = "vox::List";
         std::string innerVox;
         if (!targetType.empty() && targetType.back() == '>') {
@@ -891,8 +899,8 @@ public:
         }
         std::string inner = innerVox.empty() ? "vox::Any" : mapTypeToC(innerVox);
 
-        // ★ 如果元素类型是 shared_ptr（抽象类多态），用 add 循环构造
-        //   因为 List::add 有 make_shared 特化，而 initializer_list 没有
+        //   shared_ptr add 
+        //    List::add  make_shared  initializer_list 
         if (inner.rfind("std::shared_ptr<", 0) == 0) {
             std::string r = "([]() { " + container + "<" + inner + "> _vox_l;";
             for (const auto& item : items) {
@@ -902,7 +910,7 @@ public:
             return r;
         }
 
-        // 普通情况：initializer_list 直接构造
+        // initializer_list 
         std::string r = container + "<" + inner + ">{";
         for (std::size_t i = 0; i < items.size(); ++i) {
             if (i > 0) r += ", ";
@@ -923,25 +931,25 @@ public:
     AstNodePtr object;
     std::string member;
     bool namespaceAccess;
-    bool isPointerAccess = false; // ★ 是不是智能指针访问
-    bool objectNeedsDeref = false;   // ★ object 本身是 optional，需要解包
-    bool isWeakField = false;        // ★ 本节点产出一个 weak_ptr（由 typeCheck 标记）
+    bool isPointerAccess = false; //  
+    bool objectNeedsDeref = false;   //  object  optional
+    bool isWeakField = false;        //   weak_ptr typeCheck 
     int line = 0;
     int col = 0;
-    std::string objectType;       // ★ typeCheck 时填充，供 toC 判定 -> vs .
+    std::string objectType;       //  typeCheck  toC  -> vs .
 
-    // ★ weak 字段登记表："Container::child" → 存在
-    //   Parser::collectMembers() 负责写入，这里只读
+    //  weak "Container::child"  
+    //   Parser::collectMembers() 
     static bool vox_member_on_weak(const AstNodePtr& obj, const std::string& objType) {
-        // 1) object 本身就是 weak 变量 / weak 表达式
+        // 1) object  weak  / weak 
         if (vox_is_weak_type(objType)) return true;
         if (auto v = std::dynamic_pointer_cast<VariableNode>(obj)) {
             if (v->isWeak) return true;
         }
         if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(obj)) {
             if (m->isWeakField) return true;
-            // 2) ★ 查登记表：obj 形如 `c.child`，
-            //      m->objectType = "Container"（c 的类型），m->member = "child"
+            // 2)  obj  `c.child`
+            //      m->objectType = "Container"c m->member = "child"
             if (vox_is_weak_field(m->objectType, m->member)) return true;
         }
         return false;
@@ -951,6 +959,21 @@ public:
         : object(std::move(obj)), member(std::move(mem)), namespaceAccess(ns), line(srcLine), col(srcCol) {}
 
     std::string toString() const override { return object->toString() + "." + member; }
+
+    //  self.xxx / game / ...
+    std::string derefLabel() const {
+        std::string s = object ? object->toString() : std::string("?");
+        if (s.rfind("Self", 0) == 0) s = "self" + s.substr(4);
+        // 
+        std::string cleaned;
+        for (std::size_t i = 0; i < s.size(); ){
+            if (s.compare(i, 6, "vox_g_") == 0) i += 6;
+            else cleaned += s[i++];
+        }
+        s = cleaned;
+        if (s.size() > 60) s = s.substr(0, 57) + "...";
+        return s;
+    }
 
     std::string toC() const override {
         if (auto sn = std::dynamic_pointer_cast<SuperNode>(object)){
@@ -963,20 +986,21 @@ public:
             return object->toC() + "::" + member;
         }
 
-        // ★ 核心：如果 object 是 optional（item.iconImage 里 item.iconImage 是 Image?）
-        //   且 object 不是已经自解包的 VariableNode，就先包一层 vox_opt_get
+        //   object  optionalitem.iconImage  item.iconImage  Image?
+        //    object  VariableNode vox_opt_get
         std::string objC = object->toC();
         if (objectNeedsDeref) {
             objC = "vox::vox_opt_get(" + objC + ")";
         }
 
-        // ★★★ weak：object 是 std::weak_ptr<T> → 先 lock 成 shared_ptr，再用 -> ★★★
-        //   临时 shared_ptr 活到整条表达式结束，所以 obj.child.method() 这种链式调用安全
+        //  weakobject  std::weak_ptr<T>   lock  shared_ptr -> 
+        //    shared_ptr  obj.child.method() 
         if (vox_member_on_weak(object, objectType)) {
-            return "vox::vox_weak_lock(" + objC + ")->" + member;
+            return "vox::vox_ptr_check(vox::vox_weak_lock(" + objC + "), \""
+                 + escapeCString(derefLabel()) + "\")->" + member;
         }
 
-        // ★ 判定是否用 -> 访问
+        //   -> 
         bool useArrow = isPointerAccess;
         if (!useArrow && !objectType.empty()) {
             std::string shortT = objectType;
@@ -984,21 +1008,31 @@ public:
             if (vox_is_shared_owned(shortT)) useArrow = true;
         }
         if (useArrow) {
+            //   shared_ptr null  NullReferenceException
+            //    traceback
+            //   self / super / other  C++  (*this) / other  shared_ptr
+            bool rawSelf = std::dynamic_pointer_cast<SelfNode>(object) ||
+                           std::dynamic_pointer_cast<SuperNode>(object) ||
+                           std::dynamic_pointer_cast<OtherNode>(object);
+            if (!rawSelf && !objectType.empty()){
+                return "vox::vox_ptr_check(" + objC + ", \""
+                     + escapeCString(derefLabel()) + "\")->" + member;
+            }
             return objC + "->" + member;
         }
 
         if (std::dynamic_pointer_cast<StringNode>(object)){
             return "vox::String(" + objC + ")." + member;
         }
-        return objC + "." + member;        // ★ 用 objC
+        return objC + "." + member;        //   objC
     }
     bool needsStringInclude() const override { return object->needsStringInclude(); }
 };
 
 // ============================================================
-// ★ optional 自动降级节点：vox::vox_opt_get(inner)
-//   由 Parser 在 "目标非可空 / 源可空" 时自动插入，用户无感
-//   语义：空 → T{}（空串 / 0 / false），运行时不会抛
+//  optional vox::vox_opt_get(inner)
+//    Parser  " / " 
+//     T{} / 0 / false
 // ============================================================
 class OptUnwrapNode : public AstNode {
 public:
@@ -1012,7 +1046,7 @@ public:
         return "vox::vox_opt_get(" + inner->toC() + ")";
     }
 
-    // ★ AstNode 里 toString() 是纯虚的，不实现就是抽象类，make_shared 直接报错
+    //  AstNode  toString() make_shared 
     std::string toString() const override {
         return "OptUnwrap(" + (inner ? inner->toString() : "null") + ")";
     }
@@ -1025,13 +1059,15 @@ public:
     AstNodePtr object;
     AstNodePtr index;
 
-    // 保存下标表达式的位置，运行时异常需要用它定位 Vox 源码。
+    //  Vox 
     int line = 0;
     int col = 0;
 
-    // 保存运行时异常需要的 Vox 源码信息。
+    //  Vox 
     std::string traceFile;
     std::string traceSource;
+    int indexCol = 0;
+    int indexLen = 0;
 
     bool isTupleIndex = false;
     bool isAssignmentTarget = false;
@@ -1042,13 +1078,17 @@ public:
           int srcLine = 0,
           int srcCol = 0,
           std::string srcFile = "",
-          std::string srcText = "")
+          std::string srcText = "",
+          int idxCol = 0,
+          int idxLen = 0)
     : object(std::move(o)),
       index(std::move(i)),
       line(srcLine),
       col(srcCol),
       traceFile(std::move(srcFile)),
-      traceSource(std::move(srcText)) {}
+      traceSource(std::move(srcText)),
+      indexCol(idxCol),
+      indexLen(idxLen) {}
 
     std::string toString() const override {
         return object->toString() + "["
@@ -1061,7 +1101,7 @@ public:
                 + object->toC() + ")";
         }
 
-        // 读取使用 vox_index；赋值目标使用 vox_index_assign。
+        //  vox_index vox_index_assign
         const std::string accessFunction =
             isAssignmentTarget
                 ? "vox::vox_index_assign"
@@ -1080,7 +1120,7 @@ public:
     }
 };
 
-// ===================== 赋值表达式 =====================
+// =====================  =====================
 struct AssignPair {
     AstNodePtr target;
     std::string op = "=";         // "=" / "+=" / "-="
@@ -1107,7 +1147,7 @@ public:
     }
 
     std::string toC() const override {
-        // 逗号表达式 —— 任何"单表达式"上下文都能用
+        //   ""
         if (assigns.empty()){
             return finalExpr ? finalExpr->toC() : "0";
         }
@@ -1167,11 +1207,11 @@ public:
     }
 };
 
-// ★ 后置自增 / 自减：i++ / i--，返回旧值
+//   / i++ / i--
 class PostIncrementNode : public AstNode {
 public:
-    AstNodePtr target;      // 被自增/自减的表达式（通常是变量）
-    bool isDecrement;       // false = ++，true = --
+    AstNodePtr target;      // /
+    bool isDecrement;       // false = ++true = --
     int line = 0;
 
     PostIncrementNode(AstNodePtr t, bool dec, int srcLine = 0)
@@ -1183,7 +1223,7 @@ public:
     }
 
     std::string toC() const override {
-        // C++ 后置 ++ / -- 天生返回旧值
+        // C++  ++ / -- 
         return "(" + (target ? target->toC() : "") + (isDecrement ? "--" : "++") + ")";
     }
 
@@ -1200,17 +1240,17 @@ public:
     std::vector<bool> byRefArgs;
     int line = 0;
     int col = 0;
-    bool userInvoke = false;   // 是否走 _call_
-    bool expandSingleListAsVariadic = false;   // ★ 单 List 字面量展开成 variadic
-    bool isSignalCall = false;   // ★ 信号触发：e(args) → e.emit(args)
-    bool isInstanceSignalCall = false;   // character.e() → character.e.emit()
-    std::vector<bool> autoBoxArgs;       // ★ 记录哪些参数需要 make_shared
-    bool resolvedParams = false;   // ★ 记录是否已经处理过参数重排
-    bool isAppendCall = false;       // ★ 是追加方法调用 → 生成自由函数调用
-    std::string appendOwnerClass;    // ★ 宿主类短名
-    std::string appendMethodName;    // ★ 追加方法名
-    bool isClosureCall = false;      // ★ 新增：是否是调用闭包变量（需要安全判空）
-    bool isTupleSizeCall = false; // ★ 是否是 tuple.size()
+    bool userInvoke = false;   //  _call_
+    bool expandSingleListAsVariadic = false;   //   List  variadic
+    bool isSignalCall = false;   //  e(args)  e.emit(args)
+    bool isInstanceSignalCall = false;   // character.e()  character.e.emit()
+    std::vector<bool> autoBoxArgs;       //   make_shared
+    bool resolvedParams = false;   //  
+    bool isAppendCall = false;       //    
+    std::string appendOwnerClass;    //  
+    std::string appendMethodName;    //  
+    bool isClosureCall = false;      //  
+    bool isTupleSizeCall = false; //   tuple.size()
 
     CallNode(AstNodePtr c, std::vector<AstNodePtr> a, int srcLine = 0, int srcCol = 0,
              std::vector<std::string> tArgs = {})
@@ -1229,19 +1269,19 @@ public:
     }
 
     std::string toC() const override {
-        // ★ 拦截 tuple.size()
+        //   tuple.size()
         if (isTupleSizeCall) {
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(callee)) {
                 return "vox::vox_tuple_size(" + m->object->toC() + ")";
             }
         }
-        // ★ 追加方法调用 → 改写成自由函数 Player_heal(other, args...)
+        //     Player_heal(other, args...)
         if (isAppendCall){
             std::string hostExpr;
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(callee)){
-                hostExpr = m->object->toC();    // self → "other"（isAppendSelf），player → "vox_g_player"
+                hostExpr = m->object->toC();    // self  "other"isAppendSelfplayer  "vox_g_player"
             } else {
-                hostExpr = "other";             // 裸调用 heal()，隐式用 other
+                hostExpr = "other";             //  heal() other
             }
             std::string call = appendOwnerClass + "_" + appendMethodName + "(" + hostExpr;
             for (const auto& a : args) call += ", " + a->toC();
@@ -1270,9 +1310,9 @@ public:
 
         std::string calleeStr = callee->toC();
 
-        // vox_task_run 的模板参数只出现在返回值中，
-        // C++ 无法从 Task<T> 的返回值反向推导 T。
-        // 只有当前函数确实声明了模板参数时，才注入对应参数。
+        // vox_task_run 
+        // C++  Task<T>  T
+        // 
         if (calleeStr == "vox_task_run" && templateArgs.empty()){
             const auto& currentParams = vox_codegen_current_template_params();
 
@@ -1285,7 +1325,7 @@ public:
         }
 
         if (!templateArgs.empty()){
-            // 检查是否所有模板参数都为空（空 = Parser 推断不出来）
+            //  = Parser 
             bool allEmpty = true;
             for (const auto& ta : templateArgs) {
                 if (!ta.empty()) { allEmpty = false; break; }
@@ -1294,14 +1334,14 @@ public:
                 calleeStr += "<";
                 bool first = true;
                 for (std::size_t i = 0; i < templateArgs.size(); ++i){
-                    if (templateArgs[i].empty()) continue;   // ★ 跳过空的
+                    if (templateArgs[i].empty()) continue;   //  
                     if (!first) calleeStr += ", ";
                     first = false;
                     calleeStr += mapTypeToC(templateArgs[i]);
                 }
                 calleeStr += ">";
             }
-            // allEmpty → 不写 <...>，让 C++ 从 lambda 的 return 类型推导 T
+            // allEmpty   <...> C++  lambda  return  T
         }
 
         if (userInvoke){
@@ -1309,7 +1349,7 @@ public:
             for (const auto& a : realArgs) call += ", " + a;
             call += ")";
         } else if (isClosureCall) {
-            // ★ 核心修复：只有真正的闭包变量，才加安全判空保护
+            //  
             call = "(" + calleeStr + " ? (" + calleeStr + "(";
             for (std::size_t i = 0; i < realArgs.size(); ++i){
                 if (i > 0) call += ", ";
@@ -1378,7 +1418,7 @@ public:
 };
 
 
-// ===================== 类型检测节点 =====================
+// =====================  =====================
 
 class TypeofNode : public AstNode {
 public:
@@ -1394,8 +1434,8 @@ public:
         if (std::dynamic_pointer_cast<TupleNode>(expr)) {
             return "\"tuple\"";
         }
-        // ★ 如果 expr 是裸类名（含 ::，比如 vox_mod_Code_edit::Range），
-        //   说明用户在 typeof 里写的是"类名"而不是"值" → 直接返回短名
+        //   expr  :: vox_mod_Code_edit::Range
+        //    typeof """"  
         if (auto v = std::dynamic_pointer_cast<VariableNode>(expr)){
             const std::string& nm = v->name;
             if (nm.find("::") != std::string::npos){
@@ -1448,17 +1488,17 @@ public:
         return "Is(" + expr->toString() + ", " + targetType + ")";
     }
     std::string toC() const override {
-        // ★ 字面量实体化："" 的 C++ 类型是 const char[1]
+        //  ""  C++  const char[1]
         std::string exprC = expr ? expr->toC() : "vox::Any()";
         if (std::dynamic_pointer_cast<StringNode>(expr)){
             exprC = "vox::String(" + exprC + ")";
         }
 
-        // ★ 保留泛型参数，归一化成运行时可比的 tag
-        //    List<int>          → "List<int>"
-        //    int[]              → "List<int>"
-        //    Dict<string, int>  → "Dict<string, int>"
-        //    vox_mod_x::Rect    → "Rect"
+        //   tag
+        //    List<int>           "List<int>"
+        //    int[]               "List<int>"
+        //    Dict<string, int>   "Dict<string, int>"
+        //    vox_mod_x::Rect     "Rect"
         std::string tag = voxTagOfTypeName(targetType);
         return "vox::vox_is_type_ex(" + exprC + ", \"" + tag + "\")";
     }
@@ -1494,7 +1534,7 @@ public:
     }
 
     std::string forwardDecl() const override {
-        // C++ 里枚举前向声明必须指定底层类型
+        // C++ 
         return "enum class " + name + " : int;";
     }
 
@@ -1502,7 +1542,7 @@ public:
         std::string r = "enum class " + name + " : int {\n";
         for (std::size_t i = 0; i < members.size(); ++i){
             r += "    " + members[i].name;
-            // 显式值才写 = N，否则让 C++ 自动递增
+            //  = N C++ 
             if (members[i].hasExplicitValue){
                 r += " = " + std::to_string(members[i].value);
             }
@@ -1510,7 +1550,7 @@ public:
         }
         r += "};\n";
 
-        // 类型名 + 字符串名查询
+        //  + 
         r += "inline vox::String vox_type_name_of(const " + name + "&) { return \"" + name + "\"; }\n";
         r += "inline vox::String vox_to_string(const " + name + "& v) {\n";
         r += "    switch (v) {\n";
@@ -1550,13 +1590,13 @@ public:
         return r;
     }
     std::string toC() const override {
-        // ★ 动态判定：abstract / interface / 有子类 → make_shared
+        //  abstract / interface /   make_shared
         bool makeShared = isMakeShared;
         if (!makeShared) {
             std::string shortCls = className;
             auto ltPos = shortCls.find('<');
             if (ltPos != std::string::npos) shortCls = shortCls.substr(0, ltPos);
-            if (vox_is_shared_owned(shortCls)) {   // ★ 兼容短名 / 全名
+            if (vox_is_shared_owned(shortCls)) {   //   / 
                 makeShared = true;
             }
         }
@@ -1570,6 +1610,26 @@ public:
         r += ")";
         return r;
     }
+};
+
+class UnwrapNode : public AstNode {
+public:
+    AstNodePtr expr;
+    int line = 0;
+    int col = 0;
+    int len = 1;
+
+    explicit UnwrapNode(AstNodePtr e, int srcLine = 0, int srcCol = 0, int srcLen = 1)
+        : expr(std::move(e)), line(srcLine), col(srcCol), len(srcLen) {}
+
+    std::string toString() const override { return "Unwrap(" + expr->toString() + ")"; }
+
+    std::string toC() const override {
+        // null 0
+        return "vox::vox_opt_get(" + expr->toC() + ")";
+    }
+
+    bool needsStringInclude() const override { return expr && expr->needsStringInclude(); }
 };
 
 class CastNode : public AstNode {
@@ -1592,32 +1652,46 @@ public:
     }
 
     std::string toC() const override {
-        // ★ tuple 转 List
+        //  tuple  List
         if (isTupleToList) {
             return "vox::vox_cast_tuple_to_list<" + mapTypeToC(targetType) + ">(" + expr->toC() + ")";
         }
 
-        // ★ 无参容器构造：List<int>() / Dict<K,V>() / 用户类()
+        //  List<int>() / Dict<K,V>() / ()
         if (!expr) {
             return mapTypeToC(targetType) + "()";
         }
 
-        // string(count, char) 特例
+        // string(count, char) 
         if (targetType == "string" && extraArg){
             return "vox::String(" + expr->toC() + ", " + extraArg->toC() + ")";
         }
 
-        // ★ tuple 转换，如 std::tuple<int>(10)
+        //  tuple  std::tuple<int>(10)
         if (targetType.rfind("tuple<", 0) == 0) {
             return mapTypeToC(targetType) + "(" + expr->toC() + ")";
         }
 
-        // ★ 可空类型：用直接构造 std::optional，避免 static_cast 碰到 {} 语法错误
+        //   std::optional static_cast  {} 
         if (!targetType.empty() && targetType.back() == '?') {
             if (std::dynamic_pointer_cast<NullNode>(expr)) {
-                return mapTypeToC(targetType) + "{}";  // 例如 std::optional<int>{}
+                return mapTypeToC(targetType) + "{}";  //  std::optional<int>{}
             }
             return mapTypeToC(targetType) + "(" + expr->toC() + ")";
+        }
+
+        //  _list_ / _finalList_ / _dict_ / _finalDict_
+        if (targetType.rfind("List<", 0) == 0) {
+            return "vox::vox_cast_list<" + mapTypeToC(targetType) + ">(" + expr->toC() + ")";
+        }
+        if (targetType.rfind("FinalList<", 0) == 0) {
+            return "vox::vox_cast_final_list<" + mapTypeToC(targetType) + ">(" + expr->toC() + ")";
+        }
+        if (targetType.rfind("Dict<", 0) == 0) {
+            return "vox::vox_cast_dict<" + mapTypeToC(targetType) + ">(" + expr->toC() + ")";
+        }
+        if (targetType.rfind("FinalDict<", 0) == 0) {
+            return "vox::vox_cast_final_dict<" + mapTypeToC(targetType) + ">(" + expr->toC() + ")";
         }
 
         if (targetType == "string") return "vox::vox_str(" + expr->toC() + ")";
@@ -1631,13 +1705,13 @@ public:
         if (targetType == "uint32") return "static_cast<uint32_t>(vox::vox_cast_int(" + expr->toC() + "))";
         if (targetType == "uint64") return "static_cast<uint64_t>(vox::vox_cast_int64(" + expr->toC() + "))";
         if (targetType == "bool")   return "vox::vox_cast_bool(" + expr->toC() + ")";
-        // ★ 字符串字面量 → 首字符：编译期直接定值，不依赖运行时重载
-        //   (char)"ab"   →  'a'
-        //   (char)""     →  '\0'
+        //    
+        //   (char)"ab"     'a'
+        //   (char)""       '\0'
         if (targetType == "char"){
             if (auto sn = std::dynamic_pointer_cast<StringNode>(expr)){
                 if (sn->value.empty()) return "'\\0'";
-                return CharNode(sn->value[0]).toC();   // 复用 CharNode 的转义
+                return CharNode(sn->value[0]).toC();   //  CharNode 
             }
             return "vox::vox_cast_char(" + expr->toC() + ")";
         }
@@ -1674,7 +1748,7 @@ public:
         if (!expr) return ";";
         std::string code = expr->toC();
         if (!code.empty() && code.back() == ';'){
-            // 已有分号（不常见），直接返回
+            // 
             if (!hasTrace) return code;
         }
         if (hasTrace){
@@ -1698,8 +1772,8 @@ public:
 };
     
 struct Attribute {
-    std::string name;                        // 例："test"
-    std::vector<AstNodePtr> args;            // 例：{NumberNode(10)}
+    std::string name;                        // "test"
+    std::vector<AstNodePtr> args;            // {NumberNode(10)}
     int line = 0;
 };
 
@@ -1709,9 +1783,9 @@ class BinaryNode : public AstNode {
     TokenType op;
     AstNodePtr right;
     int line = 0;
-    int col = 0;  // ★ 新增：记录操作符列号
-    bool useAnyOps = false;   // ★ 任一侧是 any → 走 vox_any_* 函数
-    bool isStringConcat = false;   // ★ Parser 语义分析阶段设置
+    int col = 0;  //  
+    bool useAnyOps = false;   //   any   vox_any_* 
+    bool isStringConcat = false;   //  Parser 
     
     BinaryNode(AstNodePtr argLeft, TokenType argOp, AstNodePtr argRight,
                int srcLine = 0, int srcCol = 0)
@@ -1725,7 +1799,7 @@ class BinaryNode : public AstNode {
         if (op == TokenType::KwIn) {
             return "vox::vox_in(" + left->toC() + ", " + right->toC() + ")";
         }
-        // ★ == null 特判
+        //  == null 
         if (op == TokenType::EqualEqual && std::dynamic_pointer_cast<NullNode>(right)) {
             return "vox::vox_is_null(" + left->toC() + ")";
         }
@@ -1738,7 +1812,7 @@ class BinaryNode : public AstNode {
         if (op == TokenType::NotEqual && std::dynamic_pointer_cast<NullNode>(left)) {
             return "(!vox::vox_is_null(" + right->toC() + "))";
         }
-        // ---- 除零检查 ----
+        // ----  ----
         if (op == TokenType::Div){
             return "vox::vox_div(" + left->toC() + ", " + right->toC() + ")";
         }
@@ -1746,7 +1820,7 @@ class BinaryNode : public AstNode {
             return "vox::vox_mod(" + left->toC() + ", " + right->toC() + ")";
         }
 
-        // ★ Any 运算：走运行时函数
+        //  Any 
         if (useAnyOps){
             std::string fn;
             switch (op){
@@ -1761,7 +1835,7 @@ class BinaryNode : public AstNode {
                 return fn + "(" + left->toC() + ", " + right->toC() + ")";
             }
         }
-        // ---- 字符串拼接：字面量自动包装成 vox::String ----
+        // ----  vox::String ----
         if (op == TokenType::Plus){
             bool lStr = std::dynamic_pointer_cast<StringNode>(left)  != nullptr;
             bool rStr = std::dynamic_pointer_cast<StringNode>(right) != nullptr;
@@ -1771,13 +1845,13 @@ class BinaryNode : public AstNode {
                 return "vox::String(" + l + ") + " + r;
             }
             if (lStr){
-                // ★ 右侧显式 vox_str()，避免 C++ 隐式转换（如 Rect 的 operator bool）引发歧义
+                //   vox_str() C++  Rect  operator bool
                 return "vox::String(" + l + ") + vox::vox_str(" + r + ")";
             }
             if (rStr){
                 return "vox::vox_str(" + l + ") + vox::String(" + r + ")";
             }
-            // ---- 字符串拼接：字面量自动包装成 vox::String ----
+            // ----  vox::String ----
             if (op == TokenType::Plus){
                 bool lStr = std::dynamic_pointer_cast<StringNode>(left)  != nullptr;
                 bool rStr = std::dynamic_pointer_cast<StringNode>(right) != nullptr;
@@ -1787,20 +1861,20 @@ class BinaryNode : public AstNode {
                     return "vox::String(" + l + ") + " + r;
                 }
                 if (lStr){
-                    // ★ 右侧显式 vox_str()，避免 C++ 隐式转换（如 Rect 的 operator bool）引发歧义
+                    //   vox_str() C++  Rect  operator bool
                     return "vox::String(" + l + ") + vox::vox_str(" + r + ")";
                 }
                 if (rStr){
                     return "vox::vox_str(" + l + ") + vox::String(" + r + ")";
                 }
-                // ★ 两侧都不是字面量，但 Parser 标记了"这是字符串拼接"
-                //   必须两侧都显式 vox_str，避免 String + int 歧义
+                //   Parser ""
+                //    vox_str String + int 
                 if (isStringConcat){
                     return "vox::vox_str(" + l + ") + vox::vox_str(" + r + ")";
                 }
             }
         }
-        // ★ && / || 两侧用 vox_truthy 包裹，兼容 optional / Any / 自定义 _bool_
+        //  && / ||  vox_truthy  optional / Any /  _bool_
         if (op == TokenType::AmpAmp){
             return "(vox::vox_truthy(" + left->toC() + ") && "
                  + "vox::vox_truthy(" + right->toC() + "))";
@@ -1840,7 +1914,7 @@ class DictLiteralNode : public AstNode {
 public:
     std::vector<AstNodePtr> keys;
     std::vector<AstNodePtr> values;
-    std::string targetType;   // ★ 目标类型
+    std::string targetType;   //  
 
     std::vector<int> keyLines;
     std::vector<int> keyCols;
@@ -1852,7 +1926,7 @@ public:
     DictLiteralNode(std::vector<AstNodePtr> k, std::vector<AstNodePtr> v)
         : keys(std::move(k)), values(std::move(v)) {}
 
-    // ★ 必须实现 toString，否则是抽象类
+    //   toString
     std::string toString() const override {
         std::string r = "{";
         for (std::size_t i = 0; i < keys.size(); ++i){
@@ -1864,12 +1938,12 @@ public:
     }
 
     std::string toC() const override {
-        // ★ 空字面量 → C++ 空初始化
+        //    C++ 
         if (keys.empty() && values.empty()) {
             return "{}";
         }
 
-        // ★ 根据 targetType 决定容器类型（Dict / FinalDict）
+        //   targetType Dict / FinalDict
         std::string container = "vox::Dict";
         std::string ktVox = "vox::Any", vtVox = "vox::Any";
 
@@ -1884,7 +1958,7 @@ public:
             }
 
             if (!innerVox.empty()) {
-                // 按顶层逗号分割两个类型参数
+                // 
                 std::vector<std::string> parts;
                 int depth = 0;
                 std::size_t start = 0;
@@ -1912,7 +1986,7 @@ public:
         std::string kt = mapTypeToC(ktVox);
         std::string vt = mapTypeToC(vtVox);
 
-        // ★ 如果 Value 类型是 shared_ptr（抽象类多态），用 add 循环构造
+        //   Value  shared_ptr add 
         if (vt.rfind("std::shared_ptr<", 0) == 0) {
             std::string r = "([]() { " + container + "<" + kt + ", " + vt + "> _vox_d;";
             for (std::size_t i = 0; i < keys.size() && i < values.size(); ++i) {
@@ -1923,7 +1997,7 @@ public:
             return r;
         }
 
-        // 普通情况：initializer_list 直接构造
+        // initializer_list 
         std::string r = container + "<" + kt + ", " + vt + ">{";
         for (std::size_t i = 0; i < keys.size() && i < values.size(); ++i) {
             if (i > 0) r += ", ";
@@ -1958,11 +2032,16 @@ public:
     std::vector<AstNodePtr> values;
     bool isConst;
     bool isPrivate = false;
-    bool isGlobal = false;      // ← 顶层声明
-    bool isHeapCaptured = false;   // ★ 被 ref lambda 捕获，需堆分配
-    bool isReactive = false;    // ★ 是否是响应式变量
+    bool isGlobal = false;      //  
+    bool isTopLevelApp = false; // ??::vox_g_
+    bool isHeapCaptured = false;   //   ref lambda 
+    bool isReactive = false;    //  
     int line = 0;
     int col = 0;
+    std::string sourceFile;     //  .v  guard 
+    std::string sourceLine;     // 
+    int initCol = 0;            // 
+    int initLen = 0;
 
 
     VariableDeclNode(std::string argType,
@@ -2021,14 +2100,14 @@ public:
         std::string pre;                 
         std::string result;
 
-        // ★ 核心：如果是响应式变量，自动包一层 Reactive 模板
+        //   Reactive 
         if (isReactive) {
             baseType = "vox::Reactive<" + baseType + ">";
         }
 
         if (isConst) result += "const ";
 
-        // ★ 新增堆提升类型
+        //  
         if (isHeapCaptured && !isGlobal){
             result += "std::shared_ptr<" + baseType + ">";
         } else {
@@ -2056,18 +2135,52 @@ public:
                     }
                 } else {
                     std::string valC = values[i]->toC();
-                    // ★ 初始化表达式也套 FrameGuard：表达式内部抛异常（除零、越界、
-                    //   文件不存在…）时能定位到这一行。
-                    //   不能对整个声明加花括号（会改变作用域），所以用立即调用 lambda。
-                    //   只在函数体内这么做：namespace 顶层的声明用 `[&]` 是非法的。
+                    //   FrameGuard
+                    //   
+                    //    lambda
+                    //   namespace  `[&]` 
                     if (vox_codegen_in_function_body() && !isGlobal && !isHeapCaptured) {
-                        // ★ await 不能进 lambda：协程的 co_await 只能出现在
-                        //   直接所属的协程函数体里，放进 `([&]{...}())` 会变成
+                        //  await  lambda co_await 
+                        //    `([&]{...}())` 
                         //   "co_await cannot be used in a function with a deduced
-                        //   return type"。这里跳过表达式级 FrameGuard。
+                        //   return type" FrameGuard
                         if (valC.find("co_await") == std::string::npos) {
                             valC = vox_codegen_wrap_expr(valC, line);
                         }
+                    }
+                    // namespace  Vox 
+                    //  guard DLL  traceback
+                    if (!vox_codegen_in_function_body() && valC != "{}" &&
+                        valC.find("vox_global_init") == std::string::npos) {
+                        std::string guardFile = sourceFile.empty()
+                            ? vox_codegen_source_file() : sourceFile;
+                        std::string guardLine = sourceLine.empty()
+                            ? vox_codegen_source_line(line) : sourceLine;
+                        int guardCol = initCol;
+                        int guardLen = initLen;
+                        if (guardCol <= 0 && !guardLine.empty()) {
+                            auto eq = guardLine.find('=');
+                            if (eq != std::string::npos) {
+                                std::size_t b = eq + 1;
+                                while (b < guardLine.size() &&
+                                       (guardLine[b] == ' ' || guardLine[b] == '\t')) ++b;
+                                std::size_t e = guardLine.size();
+                                while (e > b && (guardLine[e - 1] == ';' ||
+                                       guardLine[e - 1] == ' ' || guardLine[e - 1] == '\t')) --e;
+                                if (e > b) {
+                                    guardCol = (int)b;
+                                    guardLen = (int)(e - b);
+                                }
+                            }
+                        }
+                        if (guardCol <= 0) guardCol = 0;
+                        if (guardLen <= 0) guardLen = (int)guardLine.size();
+                        valC = "vox::vox_global_init([]() { return (" + valC + "); }, \"" +
+                               escapeCString(guardFile) + "\", " +
+                               std::to_string(line) + ", " +
+                               std::to_string(guardCol) + ", " +
+                               std::to_string(guardLen) + ", \"" +
+                               escapeCString(guardLine) + "\")";
                     }
                     if (isHeapCaptured && !isGlobal) {
                         result += " = std::make_shared<" + baseType + ">(" + valC + ")";
@@ -2090,7 +2203,7 @@ public:
         return false;
     }
 
-    // 告诉 ProgramNode 这个节点应该放在 main 外面
+    //  ProgramNode  main 
     bool isTopLevelDefinition() const override { return isGlobal; }
 
 private:
@@ -2101,10 +2214,10 @@ private:
 };
 
 // ============================================================
-// ★ 表达式内联声明： `(Pipe p = new Pipe(...), p)`
-//   语义：在表达式内部临时声明变量，作用域只到这个括号表达式结束；
-//   整个表达式的值 = 最后一个逗号后的 result 表达式。
-//   代码生成成立即调用 lambda：
+//   `(Pipe p = new Pipe(...), p)`
+//   
+//    =  result 
+//    lambda
 //       ([&]() { Pipe p = ...; return (result); }())
 // ============================================================
 class DeclExprNode : public AstNode {
@@ -2112,7 +2225,7 @@ public:
     std::vector<std::shared_ptr<VariableDeclNode>> decls;
     AstNodePtr result;
     int line = 0;
-    std::string resultType;   // typeCheck 阶段填充
+    std::string resultType;   // typeCheck 
 
     DeclExprNode(std::vector<std::shared_ptr<VariableDeclNode>> d,
                  AstNodePtr r, int srcLine = 0)
@@ -2131,7 +2244,7 @@ public:
     }
 
     std::string toC() const override {
-        // 顶层（namespace scope）的 const 全局初始化不能用 [&]
+        // namespace scope const  [&]
         const char* capture = vox_codegen_in_function_body() ? "[&]" : "[]";
 
         std::string r = "(";
@@ -2155,14 +2268,14 @@ public:
     }
 };
 
-// ============ 参数约束 ============
+// ============  ============
 struct Constraint {
     std::string className;              // "vox_mod_Code_edit::Range"
     std::vector<AstNodePtr> args;       // [-10, 10]
 
     std::string toCCheck(const std::string& varName) const {
-        // ★ 用 () 而非 {}：GCC 对"花括号 + 变参模板构造"有误判聚合体的怪癖，
-        //   圆括号会强制走构造函数重载，避开 most vexing parse 用 (void) 前缀解决
+        //   ()  {}GCC " + "
+        //    most vexing parse  (void) 
         std::string r = "(void)" + className + "(" + varName;
         for (const auto& a : args) r += ", " + a->toC();
         r += ");";
@@ -2174,7 +2287,7 @@ struct Constraint {
     }
 };
 
-// ★ 组合限定：多个 Constraint 按 & 连接
+//   Constraint  & 
 struct ConstraintSet {
     std::vector<Constraint> items;
 
@@ -2211,11 +2324,11 @@ public:
 
     bool isCompound = false;
     std::string compoundOp;
-    std::optional<ConstraintSet> constraint;    // ★
-    bool isAnyTarget = false;   // ★ LHS 是 any 类型
-    bool isHeapCaptured = false;   // ★ 被 ref lambda 捕获并堆提升
-    bool isWeakLhs = false; // ★ LHS 是 weak 变量
-    bool expandCompound = false;   // ★ 是否把 += 降级为 = +
+    std::optional<ConstraintSet> constraint;    // 
+    bool isAnyTarget = false;   //  LHS  any 
+    bool isHeapCaptured = false;   //   ref lambda 
+    bool isWeakLhs = false; //  LHS  weak 
+    bool expandCompound = false;   //   +=  = +
 
     AssignmentNode(std::string argName, AstNodePtr argValue, int srcLine = 0, int srcCol = 0)
         : name(std::move(argName)), target(nullptr),
@@ -2251,7 +2364,7 @@ public:
     std::string toC() const override {
         std::string lhs = target ? target->toC() : name;
         
-        // ★ 如果这个是堆提升的变量，要解引用
+        //  
         if (!target && isHeapCaptured) {
             lhs = "(*" + lhs + ")";
         }
@@ -2266,7 +2379,7 @@ public:
                 }
                 rhsC = ae->finalExpr ? ae->finalExpr->toC() : "0";
             } else {
-                // ★ 直接取值，不需要任何额外包装
+                //  
                 rhsC = value->toC();
             }
         }
@@ -2286,15 +2399,15 @@ public:
             }
             return wrapTrace(pre + body);
         }
-        // ★ 核心：如果是 weak 赋值，使用 vox_weak_assign 辅助函数
+        //   weak  vox_weak_assign 
         if (isWeakLhs && !isCompound){
             return wrapTrace(pre + "vox::vox_weak_assign(" + lhs + ", " + rhsC + ");");
         }
         
         if (isCompound && !compoundOp.empty()){
-            // ★ 核心：用户类没有 operator+=，降级为 a = a + b
+            //   operator+= a = a + b
             if (expandCompound){
-                // compoundOp 是 "+="，取出基础运算符 "+"
+                // compoundOp  "+=" "+"
                 std::string baseOp = compoundOp.substr(0, compoundOp.size() - 1);
                 return wrapTrace(pre + lhs + " = " + lhs + " " + baseOp + " " + rhsC + ";");
             }
@@ -2384,7 +2497,7 @@ struct Param {
     bool isConst = false;
     int line = 0;
     AstNodePtr defaultValue;
-    std::optional<ConstraintSet> constraint;    // ★
+    std::optional<ConstraintSet> constraint;    // 
 };
 
 inline std::string vox_gen_param(const Param& p, bool includeDefault) {
@@ -2392,7 +2505,7 @@ inline std::string vox_gen_param(const Param& p, bool includeDefault) {
     std::string res;
     if (p.isConst) res += "const ";
     
-    // ★ 核心：如果类型是 Reactive，强制用引用（哪怕用户没写 ref）
+    //   Reactive ref
     bool forceRef = (p.type.rfind("Reactive<", 0) == 0);
     
     if (p.isRef || forceRef) {
@@ -2400,7 +2513,7 @@ inline std::string vox_gen_param(const Param& p, bool includeDefault) {
     } else {
         bool isUserClass = (ct.find("::") != std::string::npos && ct.rfind("vox::", 0) != 0 && ct.rfind("std::", 0) != 0);
         bool isUpper = (!ct.empty() && std::isupper((unsigned char)ct[0]));
-        // ★ 核心：改回 const T&，允许绑定右值（临时对象）
+        //   const T&
         if (isUserClass || isUpper) {
             res += "const " + ct + "& " + p.name; 
         } else {
@@ -2421,7 +2534,7 @@ inline std::string vox_gen_param(const Param& p, bool includeDefault) {
 // ===================== signal =====================
 class SignalDeclNode : public AstNode {
 public:
-    std::string name;              // 短名（不含 namespace）
+    std::string name;              //  namespace
     std::vector<Param> params;
     int line = 0;
 
@@ -2445,7 +2558,7 @@ public:
             sigType += mapTypeToC(params[i].type);
         }
         sigType += ">";
-        return "inline " + sigType + " " + name + ";";
+        return "[[gnu::init_priority(101)]] inline " + sigType + " " + name + ";";
     }
 
     bool isTopLevelDefinition() const override { return true; }
@@ -2493,7 +2606,16 @@ public:
     std::string toC() const override {
         std::string r = "([&]() -> decltype(auto) {\n";
         if (stmts) r += stmts->toC();
-        r += "return " + (last ? last->toC() : std::string("vox::Any{}")) + ";\n";
+        //   `(int x; x = 5)`AssignmentNode::toC() 
+        //    FrameGuard return 
+        if (auto as = std::dynamic_pointer_cast<AssignmentNode>(last)){
+            r += as->toC();
+            std::string lhs = as->target ? as->target->toC() : as->name;
+            if (!as->target && as->isHeapCaptured) lhs = "(*" + lhs + ")";
+            r += "return " + lhs + ";\n";
+        } else {
+            r += "return " + (last ? last->toC() : std::string("vox::Any{}")) + ";\n";
+        }
         r += "}())";
         return r;
     }
@@ -2507,7 +2629,7 @@ struct LambdaParam {
     std::string type;
     std::string name;
     bool isConst = false;
-    std::optional<ConstraintSet> constraint;   // ★
+    std::optional<ConstraintSet> constraint;   // 
 };
 
 class LambdaNode : public AstNode {
@@ -2515,7 +2637,7 @@ public:
     std::string returnType;
     std::vector<LambdaParam> params;
     std::shared_ptr<BlockNode> body;
-    bool hasHeapCapture = false;   // ★ 是否包含被堆提升的捕获
+    bool hasHeapCapture = false;   //  
     bool byRef;
     int line = 0;
 
@@ -2537,7 +2659,7 @@ public:
     }
 
     std::string toC() const override {
-        // ★ 如果有堆捕获，必须用 [=] 按值拷贝 shared_ptr
+        //   [=]  shared_ptr
         std::string captureStr = byRef ? "&" : "=";
         if (byRef && hasHeapCapture) {
             captureStr = "=";
@@ -2585,7 +2707,7 @@ public:
     }
 
     std::string toC() const override {
-        // 生成：std::function<Ret(Params)> name = [=](Params) -> Ret { body };
+        // std::function<Ret(Params)> name = [=](Params) -> Ret { body };
         std::string retC = mapTypeToC(returnType);
         std::string fnType = "std::function<" + retC + "(";
         for (std::size_t i = 0; i < params.size(); ++i){
@@ -2616,13 +2738,15 @@ public:
     bool needsStringInclude() const override { return true; }
 };
 
+inline bool& vox_codegen_void_return() { static thread_local bool v = false; return v; }
+
 class ReturnNode : public AstNode {
 public:
     AstNodePtr expression;
     int line = 0;
     int col = 0;
     bool inMain = false;
-    bool isCoroutine = false; // ★ 标记
+    bool isCoroutine = false; //  
 
     explicit ReturnNode(AstNodePtr expr, int srcLine = 0, int srcCol = 0)
         : expression(std::move(expr)), line(srcLine), col(srcCol) {}
@@ -2632,11 +2756,18 @@ public:
     }
     std::string toC() const override {
         std::string prefix = isCoroutine ? "co_return" : "return";
-        std::string code = expression
+        const std::string fn = vox_codegen_current_function();
+        bool constructorLike = fn.find("_init_") != std::string::npos ||
+                               fn.find("_del_") != std::string::npos;
+        //  "C.C".
+        auto dotPos = fn.find('.');
+        if (dotPos != std::string::npos && fn.substr(0, dotPos) == fn.substr(dotPos + 1))
+            constructorLike = true;
+        std::string code = (expression && !vox_codegen_void_return() && !constructorLike)
             ? (prefix + " " + expression->toC() + ";")
             : (prefix + ";");
-        // ★ return 表达式求值期间的异常也要能定位（expr 抛错时只会看到调用者的帧）。
-        //   `{ FrameGuard ...; return expr; }` 不会影响作用域，异常展开时 RAII 正常弹栈。
+        //  return expr 
+        //   `{ FrameGuard ...; return expr; }`  RAII 
         return vox_codegen_wrap_statement(code, line);
     }
     bool needsStringInclude() const override {
@@ -2650,7 +2781,7 @@ public:
     std::shared_ptr<BlockNode> thenBody;
     AstNodePtr elseBranch;
 
-    // 保存 if 条件所在的 Vox 源码位置。
+    //  if  Vox 
     std::string traceFile;
     std::string traceSource;
     int line = 0;
@@ -2687,8 +2818,8 @@ public:
     std::string toC() const override {
         std::string cond = condition ? condition->toC() : "false";
 
-        // 条件表达式求值期间保持 FrameGuard 有效，
-        // 这样 condition 内部抛出的 IndexOutException 才能获得源码位置。
+        //  FrameGuard 
+        //  condition  IndexOutException 
         if (line > 0 && !traceFile.empty()) {
             cond = "([&]() { vox::FrameGuard _vfg(\""
                 + escapeCString(traceFile) + "\", "
@@ -2744,7 +2875,7 @@ public:
         bool elseIsString = std::dynamic_pointer_cast<StringNode>(elseExpr) != nullptr;
 
         if (thenIsString && !elseIsString){
-            // 两分支都转成 String
+            //  String
             return "(vox::vox_truthy(" + condition->toC() + ") ? vox::String(" + thenExpr->toC() + ")"
                 + " : vox::vox_str(" + elseExpr->toC() + "))";
         }
@@ -2752,7 +2883,7 @@ public:
             return "(vox::vox_truthy(" + condition->toC() + ") ? vox::vox_str(" + thenExpr->toC() + ")"
                 + " : vox::String(" + elseExpr->toC() + "))";
         }
-        // 都不是 / 都是字符串 → 原逻辑
+        //  /   
         return "(" + condition->toC() + " ? " + thenExpr->toC() + " : " + elseExpr->toC() + ")";
     }
 
@@ -2776,8 +2907,8 @@ public:
              + (body ? body->toString() : "") + " }";
     }
     std::string toC() const override {
-        // ★ 如果 condition 是 AssignExprNode → 翻译成 for 循环
-        //   让 init 只执行一次
+        //   condition  AssignExprNode   for 
+        //    init 
         if (auto ae = std::dynamic_pointer_cast<AssignExprNode>(condition)){
             std::string init;
             for (const auto& p : ae->assigns){
@@ -2816,7 +2947,7 @@ public:
              + " } While(" + (condition ? condition->toString() : "") + ")";
     }
     std::string toC() const override {
-        // ★ 如果 condition 是 AssignExprNode → init 提到循环外，只执行一次
+        //   condition  AssignExprNode  init 
         if (auto ae = std::dynamic_pointer_cast<AssignExprNode>(condition)){
             std::string r = "{\n";
             for (const auto& p : ae->assigns){
@@ -2832,7 +2963,7 @@ public:
             return r;
         }
 
-        // 原逻辑
+        // 
         std::string r = "do {\n";
         if (body) r += body->toC();
         r += "} while (" + (condition ? condition->toC() : "false") + ");";
@@ -2916,21 +3047,21 @@ private:
     }
 
     /*
-     * step 的普通 toC() 可能生成：
+     * step  toC() 
 
          {
              vox::FrameGuard ...;
              i = (i - 1);
          }
 
-     * 把它变成 for 更新表达式中的立即调用 lambda：
+     *  for  lambda
 
          ([&]() {
              vox::FrameGuard ...;
              i = (i - 1);
          }())
 
-     * lambda 每次循环迭代执行一次，因此 FrameGuard 不会丢失。
+     * lambda  FrameGuard 
      */
     static std::string emitForStep(const AstNodePtr& node) {
         if (!node) {
@@ -2944,7 +3075,7 @@ private:
             return {};
         }
 
-        // 普通表达式节点，例如 i++，补成表达式 lambda。
+        //  i++ lambda
         if (!hasOuterBlock(code)) {
             while (!code.empty() && code.back() == ';') {
                 code.pop_back();
@@ -2954,7 +3085,7 @@ private:
             return "([&]() { " + code + "; }())";
         }
 
-        // 保留原有代码块中的 FrameGuard 和语句。
+        //  FrameGuard 
         return "([&]() " + code + "())";
     }
 
@@ -2974,7 +3105,7 @@ public:
 
         std::string r = "for (";
 
-        // init 仍然需要保留变量声明作用域：
+        // init 
         // for (int i = 0; ...)
         if (init) {
             r += stripTrailingSemicolon(init->toC());
@@ -3007,11 +3138,14 @@ struct ForeachVar {
     std::string type;
     std::string name;
     AstNodePtr iterable;
-    // ★ 声明类型是用户自己定义的 class / struct：
-    //   foreach 变量按引用绑定，循环体里修改元素才能写回容器。
-    //   （v1.7.0 对所有单变量循环都用 auto&&；后来为数值类型加了带转换的
-    //     类型化拷贝，用户 class 也跟着被复制了，导致
-    //     `foreach (Pipe p; p in pipes) p.move();` 改的是副本。）
+    int line = 0;
+    int col = 0;
+    int len = 1;
+    //   class / struct
+    //   foreach 
+    //   v1.7.0  auto&&
+    //      class 
+    //     `foreach (Pipe p; p in pipes) p.move();` 
     bool isUserClass = false;
 };
 
@@ -3101,8 +3235,8 @@ private:
         }
 
         /*
-         * 如果 iterable 的 toC() 没有生成 FrameGuard，
-         * 它通常已经是一个正常表达式，例如：
+         *  iterable  toC()  FrameGuard
+         * 
          *
          *     numbers
          *     makeList()
@@ -3113,21 +3247,21 @@ private:
         }
 
         /*
-         * 如果 iterable 的 toC() 生成：
+         *  iterable  toC() 
          *
          *     {
          *         vox::FrameGuard ...;
          *         return expression;
          *     }
          *
-         * 则转换为立即调用 lambda，保留 traceback。
+         *  lambda traceback
          */
         if (isWrappedBlock(code)) {
             return "([&]() -> decltype(auto) " + code + "())";
         }
 
         /*
-         * 兼容带 FrameGuard 但没有外围花括号的情况。
+         *  FrameGuard 
          */
         removeTrailingSemicolon(code);
 
@@ -3146,7 +3280,7 @@ public:
             return r;
         }
 
-        // 1. 绑定可迭代对象并创建迭代器
+        // 1. 
         for (std::size_t i = 0; i < n; ++i) {
             const std::string idx = std::to_string(i);
 
@@ -3158,7 +3292,7 @@ public:
             r += " = __vox_coll_" + idx + "._begin_();\n";
         }
 
-        // 2. 循环到最长的 iterable
+        // 2.  iterable
         r += "    for (; ";
 
         for (std::size_t i = 0; i < n; ++i) {
@@ -3171,16 +3305,16 @@ public:
 
         r += "; ) {\n";
 
-        // 3. 绑定循环变量
+        // 3. 
         if (n == 1) {
             const std::string vt = vars[0].type;
             if (!vt.empty() && vt != "any" && vt != "auto" && vt.back() != '?') {
                 const std::string ct = mapTypeToC(vt);
                 std::string cur = "__vox_it_0._current_()";
 
-                // ★ 用户 class / struct：按引用绑定。
-                //   否则 `foreach (Pipe p; p in pipes) p.move();` 改的是副本，
-                //   容器里的元素永远不动（v1.7.0 用 auto&&，没有这个问题）。
+                //   class / struct
+                //    `foreach (Pipe p; p in pipes) p.move();` 
+                //   v1.7.0  auto&&
                 if (vars[0].isUserClass) {
                     r += "        auto&& " + vars[0].name + " = " + cur + ";\n";
                 } else {
@@ -3264,12 +3398,12 @@ public:
             }
         }
 
-        // 4. 循环体
+        // 4. 
         if (body) {
             r += body->toC();
         }
 
-        // 5. 结束
+        // 5. 
         r += "    }\n";
         r += "}";
         return r;
@@ -3288,11 +3422,11 @@ public:
 
 class ListCompNode : public AstNode {
 public:
-    AstNodePtr expr;                       // 结果表达式
-    std::vector<ForeachVar> vars;          // 变量与迭代器
-    AstNodePtr condition;                  // when 条件（可选）
-    AstNodePtr whileCond;                  // ★ while 条件（可选，满足则继续，不满足则 break）
-    std::string targetType;                // ★ 核心：存放 Parser 推断出来的类型
+    AstNodePtr expr;                       // 
+    std::vector<ForeachVar> vars;          // 
+    AstNodePtr condition;                  // when 
+    AstNodePtr whileCond;                  //  while  break
+    std::string targetType;                //   Parser 
 
     ListCompNode(AstNodePtr e, std::vector<ForeachVar> v, AstNodePtr c, AstNodePtr wc = nullptr)
         : expr(std::move(e)), vars(std::move(v)), condition(std::move(c)), whileCond(std::move(wc)) {}
@@ -3466,7 +3600,7 @@ private:
             return "{}";
         }
 
-        // 普通表达式保持原样，避免不必要的 lambda 和类型变化。
+        //  lambda 
         if (code.find("FrameGuard") == std::string::npos) {
             while (!code.empty() && code.back() == ';') {
                 code.pop_back();
@@ -3475,13 +3609,13 @@ private:
             return code;
         }
 
-        // 保留 toC() 生成的 FrameGuard 和块作用域。
-        // 返回值使用 decltype(auto)，保留原表达式的引用类别。
+        //  toC()  FrameGuard 
+        //  decltype(auto)
         if (code.front() == '{' && code.back() == '}') {
             return "([&]() -> decltype(auto) " + code + "())";
         }
 
-        // 有 FrameGuard 但没有外围块时，作为语句放进 lambda。
+        //  FrameGuard  lambda
         while (!code.empty() && code.back() == ';') {
             code.pop_back();
             trim(code);
@@ -3548,7 +3682,7 @@ public:
     AstNodePtr left;
     AstNodePtr right;
 
-    // 保存 ?? 运算符的位置，便于语义错误准确指向 ??。
+    //  ??  ??
     int line = 0;
     int col  = 0;
 
@@ -3570,7 +3704,7 @@ public:
     }
 
     std::string toC() const override {
-        // 左右表达式正常生成，空节点只作为异常情况下的兜底。
+        // 
         return "vox::vox_coalesce("
              + (left ? left->toC() : "{}")
              + ", "
@@ -3622,12 +3756,12 @@ public:
             msgArg = "((" + msgC + ").raw())";
         }
 
-        // ★ 生成 locals map
+        //   locals map
         std::string localsArg = "std::map<std::string, std::string>{";
         for (std::size_t i = 0; i < locals.size(); ++i){
             if (i > 0) localsArg += ", ";
             localsArg += "{\"" + escapeCString(locals[i]) + "\", "
-                       + "(vox::vox_str(" + locals[i] + ")).raw()}";
+                       + "vox::vox_local_repr(" + locals[i] + ")}";
         }
         localsArg += "}";
 
@@ -3653,28 +3787,30 @@ public:
 
 class FunctionDeclNode : public AstNode {
 public:
-    std::vector<Attribute> attributes;    // ★ 装饰器
+    std::vector<Attribute> attributes;    //  
     std::string returnType;
     std::string name;
-    std::vector<std::string> subscribesTo;     // ★ 订阅的信号全名（可能含 "::"）
-    std::vector<std::string> resolvedTargets;   // Parser 填好的 C++ 表达式
+    std::vector<std::string> subscribesTo;     //   "::"
+    std::vector<int> subscribesToOrders;
+    std::vector<std::string> resolvedTargets;   // Parser  C++
+    std::vector<int> resolvedOrders; 
     std::vector<Param> params;
     std::shared_ptr<BlockNode> body;
     bool isExtern;
     bool isPrivate = false;
-    bool isModuleInline = false;   // imported module free function → C++ inline
-    bool isModify = false;   // ★ 标记是否被 modify 修饰
+    bool isModuleInline = false;   // imported module free function  C++ inline
+    bool isModify = false;   //   modify 
     bool isConst = false;
     int line = 0;
-    std::vector<std::string> templateParams;   // ★ 模板参数名列表（空表示非模板）
+    std::vector<std::string> templateParams;   //  
 
-    // ★ 装饰器适配信息（Parser 在 typeCheckStmt 阶段填充）
+    //  Parser  typeCheckStmt 
     struct DecoratorAdapt {
-        bool decParamIsAny = false;    // 首参是 any（vox::Any 装箱）
-        std::string decParamRet;       // 首参是零参函数时的返回类型
-        std::string decoratorRet;      // 装饰器本身返回类型
-        bool castReturn = false;       // wrapper 需要拆装饰器返回的 Any
-        std::string castTo;            // cast 的目标类型（= wrapper returnType）
+        bool decParamIsAny = false;    //  anyvox::Any 
+        std::string decParamRet;       // 
+        std::string decoratorRet;      // 
+        bool castReturn = false;       // wrapper  Any
+        std::string castTo;            // cast = wrapper returnType
     };
     DecoratorAdapt decoratorAdapt;
 
@@ -3731,12 +3867,12 @@ public:
         return result;
     }
 
-    // 生成指定名字的完整函数代码
+    // 
     std::string generateFuncCode(const std::string& funcName) const {
         VoxCodegenFunctionScope codegenScope(name);
         VoxCodegenTemplateScope templateScope(templateParams);
 
-    // ============ extern：只生成声明 ============
+    // ============ extern ============
         if (isExtern){
             std::string templateHeader;
             if (!templateParams.empty()){
@@ -3758,19 +3894,19 @@ public:
             return result;
         }
 
-        // ★ 纯声明（只有签名、没有 body）：前向声明里已生成 `retType name(params);`，
-        //   避免和 ProgramNode 的前向声明重复，这里返回空字符串
+        //   body `retType name(params);`
+        //    ProgramNode 
         if (!body){
             return "";
         }
 
-        // ============ 普通函数：生成定义 ============
+        // ============  ============
         bool hasVariadic = false;
         for (const auto& p : params){
             if (p.isVariadic){ hasVariadic = true; break; }
         }
 
-        // 组装 template 头
+        //  template 
         std::string templateHeader;
         if (!templateParams.empty() || hasVariadic){
             templateHeader = "template <";
@@ -3789,7 +3925,7 @@ public:
 
         std::string result = templateHeader;
 
-        // ---------- 变参 ----------
+        // ----------  ----------
         if (hasVariadic){
             result += mapTypeToC(returnType) + " " + funcName + "(";
 
@@ -3802,7 +3938,7 @@ public:
                 if (p.isRef)   result += mapTypeToC(p.type) + "& ";
                 else           result += mapTypeToC(p.type) + " ";
                 result += p.name;
-                // ★ 补上默认值
+                //  
                 if (p.defaultValue){
                     if (std::dynamic_pointer_cast<NullNode>(p.defaultValue)){
                         result += " = " + nullAsType(p.type);
@@ -3833,9 +3969,23 @@ public:
                     result += "    " + p.constraint->toCCheck(p.name) + "\n";
                 }
             }
-            result += body->toC();
+            {
+                bool oldVoidRet = vox_codegen_void_return();
+                if (name == "_init_" || name == "_del_") vox_codegen_void_return() = true;
+                std::string bodyCode = body->toC();
+                if (name == "_init_" || name == "_del_") {
+                    const std::string selfRet = "return (*this);";
+                    std::size_t pp = 0;
+                    while ((pp = bodyCode.find(selfRet, pp)) != std::string::npos) {
+                        bodyCode.replace(pp, selfRet.size(), "return;");
+                        pp += 7;
+                    }
+                }
+                result += bodyCode;
+                vox_codegen_void_return() = oldVoidRet;
+            }
 
-            // ★ Task<void> 协程末尾自动补 co_return;
+            //  Task<void>  co_return;
             bool isVoidTask = (returnType.rfind("Task<void>", 0) == 0
                             || returnType == "vox::Task<void>");
             if (isVoidTask){
@@ -3844,7 +3994,7 @@ public:
 
             result += "}";
         }
-        // ---------- 普通 ----------
+        // ----------  ----------
         else {
             result += mapTypeToC(returnType) + " " + funcName + "(";
             for (std::size_t i = 0; i < params.size(); ++i){
@@ -3857,10 +4007,24 @@ public:
                     result += "    " + p.constraint->toCCheck(p.name) + "\n";
                 }
             }
-            result += body->toC();
+            {
+                bool oldVoidRet = vox_codegen_void_return();
+                if (name == "_init_" || name == "_del_") vox_codegen_void_return() = true;
+                std::string bodyCode = body->toC();
+                if (name == "_init_" || name == "_del_") {
+                    const std::string selfRet = "return (*this);";
+                    std::size_t pp = 0;
+                    while ((pp = bodyCode.find(selfRet, pp)) != std::string::npos) {
+                        bodyCode.replace(pp, selfRet.size(), "return;");
+                        pp += 7;
+                    }
+                }
+                result += bodyCode;
+                vox_codegen_void_return() = oldVoidRet;
+            }
 
-            // ★ 核心：Task<void> 协程末尾自动补 co_return;
-            //   避免 C++ 报 "no return statement in function returning non-void" 警告
+            //  Task<void>  co_return;
+            //    C++  "no return statement in function returning non-void" 
             bool isVoidTask = (returnType.rfind("Task<void>", 0) == 0
                             || returnType == "vox::Task<void>");
             if (isVoidTask){
@@ -3872,26 +4036,34 @@ public:
         return result;
     }
 
-    // 生成参数字符串（如 "int a, string b"）
+    //  "int a, string b"
     std::string generateParamString() const {
         std::string res;
         for (size_t i = 0; i < params.size(); ++i) {
             if (i > 0) res += ", ";
-            res += vox_gen_param(params[i], false); // ★ 不包含默认值
+            res += vox_gen_param(params[i], false); //  
         }
         return res;
     }
 
     std::string toC() const override {
         if (isExtern || attributes.empty()) {
-            return generateFuncCode(vox_safe_cpp_name(name));
+            std::string code = generateFuncCode(vox_safe_cpp_name(name));
+            for (std::size_t i = 0; i < resolvedTargets.size(); ++i) {
+                int order = (i < resolvedOrders.size()) ? resolvedOrders[i] : 0;
+                code += "\n[[gnu::constructor]] static void vox_signal_connect_" + std::to_string(line) + "_" +
+                        std::to_string(i) + "() { " + resolvedTargets[i] +
+                        ".connect(&" + std::string(isModuleInline ? "" : "::") + vox_safe_cpp_name(name) +
+                        ", " + std::to_string(order) + "); }";
+            }
+            return code;
         }
 
         std::string implName = vox_safe_cpp_name(name) + "_vox_impl_" + std::to_string(line);
         std::string implCode = generateFuncCode(implName);
         std::string decName  = attributes[0].name;
 
-        // ============ 生成捕获 wrapper 参数的零参 thunk ============
+        // ============  wrapper  thunk ============
         std::string capture, callArgs;
         for (std::size_t i = 0; i < params.size(); ++i) {
             if (i > 0) { capture += ", "; callArgs += ", "; }
@@ -3900,9 +4072,9 @@ public:
         }
         std::string implCall = implName + "(" + callArgs + ")";
 
-        // lambda 的返回类型：
-        //   - 首参是 any → 保留原返回类型（后续包成 std::function）
-        //   - 首参是零参函数类型 → 用首参声明的返回类型
+        // lambda 
+        //   -  any   std::function
+        //   -   
         std::string lambdaRet;
         if (decoratorAdapt.decParamIsAny) {
             lambdaRet = mapTypeToC(returnType);
@@ -3910,36 +4082,36 @@ public:
             lambdaRet = mapTypeToC(decoratorAdapt.decParamRet);
         }
 
-        // lambda 的 body：根据"首参返回类型"和"impl 返回类型"决定
+        // lambda  body"""impl "
         std::string body;
         if (returnType == "void") {
-            body = implCall + ";";                                    // impl 无返回值
+            body = implCall + ";";                                    // impl 
         } else if (!decoratorAdapt.decParamIsAny &&
                 decoratorAdapt.decParamRet == "void") {
-            body = implCall + ";";                                    // 丢弃返回值
+            body = implCall + ";";                                    // 
         } else if (!decoratorAdapt.decParamIsAny &&
                 decoratorAdapt.decParamRet == "any") {
-            body = "return vox::Any(" + implCall + ");";              // 装箱
+            body = "return vox::Any(" + implCall + ");";              // 
         } else {
-            body = "return " + implCall + ";";                        // 直接返回（含隐式转换）
+            body = "return " + implCall + ";";                        // 
         }
 
         std::string lambda = "[" + capture + "]() -> " + lambdaRet +
                             " { " + body + " }";
 
-        // ============ 组装装饰器实参 ============
+        // ============  ============
         std::string adaptedArg;
         if (decoratorAdapt.decParamIsAny) {
-            // 首参是 any → 包成 std::function 再装箱 Any
-            // （Any 里 IsStdFunction 特判会自动生成 _caller）
+            //  any   std::function  Any
+            // Any  IsStdFunction  _caller
             std::string fnType = "std::function<" + mapTypeToC(returnType) + "()>";
             adaptedArg = "vox::Any(" + fnType + "(" + lambda + "))";
         } else {
-            // 首参是具体零参函数类型 → 直接传 lambda（隐式转 std::function）
+            //    lambda std::function
             adaptedArg = lambda;
         }
 
-        // ============ 生成 wrapper ============
+        // ============  wrapper ============
         std::string wrapper = mapTypeToC(returnType) + " " + vox_safe_cpp_name(name) +
                             "(" + generateParamString() + ") {\n";
 
@@ -3961,7 +4133,7 @@ public:
         return implCode + "\n" + wrapper;
     }
 
-    // Any → 具体类型的 cast（与 CastNode::toC 保持一致）
+    // Any   cast CastNode::toC 
     static std::string anyCastExpr(const std::string& t, const std::string& expr) {
         if (t == "string") return "vox::vox_str(" + expr + ")";
         if (t == "int")    return "vox::vox_cast_int(" + expr + ")";
@@ -4015,7 +4187,7 @@ public:
         }
         return r;
     }
-    bool isTopLevelDefinition() const override { return false; }  // ★ ProgramNode 已单独输出
+    bool isTopLevelDefinition() const override { return false; }  //  ProgramNode 
 };
 
 class NamespaceNode : public AstNode {
@@ -4023,8 +4195,19 @@ public:
     std::string name;
     bool isPrivate = false;
     bool importAll;
-    bool isPlaceholder = false;                // ★
+    bool isPlaceholder = false;                // 
+    bool alreadyTypeChecked = false;           //  
+    //   header  using namespace 
+    bool parentNsPresent = false;
+    //  from X using a, b;   public  using 
+    //  from / using /
+    std::string importDisplay;
+    std::string sourceFile;
+    int importLine = 0;
+    std::vector<std::string> importNames;
     std::vector<std::string> internalUsings;
+    //   `from X using a;`  using X::a;
+    std::vector<std::pair<std::string, std::string>> internalUsingNames;
     std::vector<AstNodePtr> statements;
 
     NamespaceNode(std::string n, bool all)
@@ -4036,30 +4219,58 @@ public:
         if (isPrivate) return {};
         return {name};
     }
+    //  main 
+    // //
+    static bool isDeferredModuleVar(const VariableDeclNode& var) {
+        std::string t = var.typeName;
+        auto cut = t.find_first_of("<?[ ");
+        if (cut != std::string::npos) t = t.substr(0, cut);
+        auto p = t.rfind("::");
+        if (p != std::string::npos) t = t.substr(p + 2);
+        auto d = t.rfind('.');
+        if (d != std::string::npos) t = t.substr(d + 1);
+        //  namespace /
+        if (t == "int" || t == "int8_t" || t == "int16_t" || t == "int32_t" ||
+            t == "int64_t" || t == "uint8_t" || t == "uint16_t" || t == "uint32_t" ||
+            t == "uint64_t" || t == "bool" || t == "char" || t == "float" ||
+            t == "double" || t == "string" || t == "void") return false;
+        if (vox_enum_type_names().count(t) > 0) return false;
+        return true;
+    }
+    static std::string deferredModuleType(const VariableDeclNode& var) {
+        std::string t = mapTypeToC(var.typeName);
+        if (var.typeName == "any") t = "vox::Any";
+        if (var.isReactive) t = "vox::Reactive<" + t + ">";
+        return t;
+    }
     bool isPrivateTopLevel() const override { return isPrivate; }
 
     std::string toString() const override {
         return "Namespace(" + name + (importAll ? ".*" : "") + ")";
     }
 
-    // 递归收集所有 header include
+    //  header include
     void collectIncludes(std::string& out) const {
         for (const auto& s : statements){
             if (s->isHeaderInclude()){
                 out += s->headerIncludeLine() + "\n";
             } else if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(s)){
-                ns->collectIncludes(out);   // <-- 递归
+                ns->collectIncludes(out);   // <-- 
             }
         }
     }
 
     std::string toCHeader() const {
         std::string r = "namespace " + name + " {\n";
+        r += "void __vox_init_ns_" + name + "();\n";
         if (name.rfind("vox_mod_", 0) == 0) {
             auto pos = name.rfind('_');
-            if (pos != std::string::npos && pos > 8) {
+            if (pos != std::string::npos && pos > 8 && parentNsPresent) {
                 r += "using namespace " + name.substr(0, pos) + ";\n";
             }
+        }
+        for (const auto& un : internalUsingNames){
+            r += "using " + un.first + "::" + un.second + ";\n";
         }
         VoxExternalMethodsScope scope(true);
         for (const auto& s : statements){
@@ -4078,8 +4289,17 @@ public:
                     if (!fn->templateParams.empty()) r += fn->toC() + "\n";
                     else r += "    " + fn->toCDecl() + "\n";
                 }
-            } else if (std::dynamic_pointer_cast<VariableDeclNode>(s)){
-                r += "    " + s->toCExtern();
+            } else if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(s)){
+                if (isDeferredModuleVar(*var)) {
+                    std::string t = deferredModuleType(*var);
+                    std::string cq = var->isConst ? "const " : "";
+                    for (const auto& n : var->names){
+                        r += "    extern " + cq + t + "& vox_g_" + n + ";\n";
+                        r += "    extern " + cq + t + "& " + n + ";\n";
+                    }
+                } else {
+                    r += "    " + s->toCExtern();
+                }
             } else if (std::dynamic_pointer_cast<SignalDeclNode>(s)){
                 r += s->toC() + "\n";
             }
@@ -4090,6 +4310,10 @@ public:
 
     std::string toCImpl() const override {
         std::string r = "namespace " + name + " {\n";
+        for (const auto& un : internalUsingNames){
+            r += "using " + un.first + "::" + un.second + ";\n";
+        }
+        std::string initBody;
         for (const auto& s : statements){
             if (s->isHeaderInclude()) continue;
             std::string cn;
@@ -4101,15 +4325,37 @@ public:
             } else if (auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(s)){
                 if (!fn->isExtern && fn->body && fn->templateParams.empty()) r += fn->toC() + "\n";
             } else if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(s)){
-                r += var->toC() + "\n";
+                if (isDeferredModuleVar(*var)) {
+                    std::string t = deferredModuleType(*var);
+                    std::string cq = var->isConst ? "const " : "";
+                    for (std::size_t i = 0; i < var->names.size(); ++i){
+                        const std::string& n = var->names[i];
+                        std::string st = "__vox_storage_" + n;
+                        r += "alignas(" + t + ") static unsigned char " + st +
+                             "[sizeof(" + t + ")];\n";
+                        r += cq + t + "& vox_g_" + n +
+                             " = *reinterpret_cast<" + t + "*>(" + st + ");\n";
+                        r += cq + t + "& " + n + " = vox_g_" + n + ";\n";
+                        std::string val = (i < var->values.size() && var->values[i])
+                            ? var->values[i]->toC() : (t + "{}");
+                        initBody += "    new (" + st + ") " + t + "(" + val + ");\n";
+                    }
+                } else {
+                    r += var->toC() + "\n";
+                }
+            } else if (!s->isTopLevelDefinition() &&
+                       !std::dynamic_pointer_cast<ExternBlockNode>(s)) {
+                initBody += s->toC() + "\n";
             }
         }
+        r += "void __vox_init_ns_" + name + "() {\n" + initBody + "}\n";
         r += "}\n";
         return r;
     }
 
     std::string toC(bool skipIncludes) const override {
-        // ★ placeholder：只生成 using namespace，绝不生成 namespace X { }
+        VoxCodegenSourceScope sourceScope(sourceFile, "");
+        //  placeholder using namespace namespace X { }
         if (isPlaceholder){
             return "using namespace " + name + ";\n";
         }
@@ -4129,8 +4375,11 @@ public:
         for (const auto& u : internalUsings){
             r += "using namespace " + u + ";\n";
         }
+        for (const auto& un : internalUsingNames){
+            r += "using " + un.first + "::" + un.second + ";\n";
+        }
 
-        // ★ 私有顶层声明隔离到模块专用 C++ 命名空间，避免 ABI / using 泄漏
+        //   C++  ABI / using 
         std::string privNs = "vox_priv_";
         for (char c : name) privNs += (std::isalnum((unsigned char)c) || c == '_') ? c : '_';
 
@@ -4186,7 +4435,7 @@ public:
             r += "using namespace " + privNs + ";\n";
         }
 
-        // ★ 先输出所有 public class 的前向声明
+        //   public class 
         for (const auto& s : statements){
             if (s->isPrivateTopLevel()) continue;
             std::string decl = s->forwardDecl();
@@ -4195,7 +4444,7 @@ public:
             }
         }
 
-        // ★ 输出所有 public 自由函数的前向声明
+        //   public 
         for (const auto& s : statements){
             auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(s);
             if (!fn) continue;
@@ -4205,38 +4454,69 @@ public:
 
         r += "\n";
 
-        // ★ 收集过程性语句（如 Debug.log），包装成初始化函数
+        //   Debug.log
         std::string initBody;
         for (const auto& s : statements){
             if (s->isHeaderInclude()) continue;
             if (s->isPrivateTopLevel()){
+                if (auto pv = std::dynamic_pointer_cast<VariableDeclNode>(s)){
+                    if (isDeferredModuleVar(*pv)) {
+                        std::string t = deferredModuleType(*pv);
+                        std::string cq = pv->isConst ? "const " : "";
+                        r += "namespace " + privNs + " {\nnamespace {\n";
+                        for (std::size_t i = 0; i < pv->names.size(); ++i){
+                            const std::string& n = pv->names[i];
+                            std::string st = "__vox_storage_" + n;
+                            r += "alignas(" + t + ") static unsigned char " + st +
+                                 "[sizeof(" + t + ")];\n";
+                            r += cq + t + "& vox_g_" + n +
+                                 " = *reinterpret_cast<" + t + "*>(" + st + ");\n";
+                            r += cq + t + "& " + n + " = vox_g_" + n + ";\n";
+                            std::string val = (i < pv->values.size() && pv->values[i])
+                                ? pv->values[i]->toC() : (t + "{}");
+                            initBody += "    new (" + st + ") " + t + "(" + val + ");\n";
+                        }
+                        r += "} // anonymous\n}\n";
+                        continue;
+                    }
+                }
                 r += "namespace " + privNs + " {\nnamespace {\n";
                 r += s->toC();
                 r += "\n} // anonymous\n}\n";
                 continue;
             }
             if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(s)){
-                r += ns->toC(true) + "\n";   // <-- 嵌套时跳过 include
-            } else {
-                // 如果不是定义（如类、函数、全局变量、extern），则是可执行语句
-                if (s->isTopLevelDefinition() || 
-                    std::dynamic_pointer_cast<VariableDeclNode>(s) || 
-                    std::dynamic_pointer_cast<ExternBlockNode>(s)) {
-                    r += s->toC() + "\n";
+                r += ns->toC(true) + "\n";   // <--  include
+            } else if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(s)){
+                if (isDeferredModuleVar(*var)) {
+                    std::string t = deferredModuleType(*var);
+                    std::string cq = var->isConst ? "const " : "";
+                    for (std::size_t i = 0; i < var->names.size(); ++i){
+                        const std::string& n = var->names[i];
+                        std::string st = "__vox_storage_" + n;
+                        r += "alignas(" + t + ") static unsigned char " + st +
+                             "[sizeof(" + t + ")];\n";
+                        r += cq + t + "& vox_g_" + n +
+                             " = *reinterpret_cast<" + t + "*>(" + st + ");\n";
+                        r += cq + t + "& " + n + " = vox_g_" + n + ";\n";
+                        std::string val = (i < var->values.size() && var->values[i])
+                            ? var->values[i]->toC() : (t + "{}");
+                        initBody += "    new (" + st + ") " + t + "(" + val + ");\n";
+                    }
                 } else {
-                    initBody += s->toC() + "\n";
+                    r += s->toC() + "\n";
                 }
+            } else if (s->isTopLevelDefinition() ||
+                       std::dynamic_pointer_cast<ExternBlockNode>(s)) {
+                r += s->toC() + "\n";
+            } else {
+                initBody += s->toC() + "\n";
             }
         }
 
-        // ★ 如果存在顶层可执行代码，生成初始化函数并使用静态变量触发
-        if (!initBody.empty()) {
-            std::string initFunc = "__vox_init_ns_" + name;
-            r += "inline void " + initFunc + "() {\n";
-            r += initBody;
-            r += "}\n";
-            r += "static bool __vox_run_init_ns_" + name + " = ([]() { " + initFunc + "(); return true; })();\n";
-        }
+        r += "void __vox_init_ns_" + name + "() {\n";
+        r += initBody;
+        r += "}\n";
         r += "}\n";
 
         if (importAll){
@@ -4246,12 +4526,17 @@ public:
             // top-level declarations one by one instead.
             std::set<std::string> publicNames;
             for (const auto& s : statements){
-                // C++ using-declaration 不能引入 namespace；嵌套 namespace
-                // 继续通过模块限定名访问即可。
+                // C++ using-declaration  namespace namespace
+                // 
                 if (std::dynamic_pointer_cast<NamespaceNode>(s)) continue;
                 for (const auto& n : s->publicExportedNames()) publicNames.insert(n);
             }
             for (const auto& n : publicNames){
+                r += "using " + name + "::" + n + ";\n";
+            }
+        } else if (!importNames.empty()){
+            //  from X using a, b;  
+            for (const auto& n : importNames){
                 r += "using " + name + "::" + n + ";\n";
             }
         }
@@ -4274,9 +4559,9 @@ public:
 
 // ===================== try / catch / finally / break / continue / switch =====================
 struct CatchClause {
-    std::string exceptionType;              // 异常类型名（如 "ValueException"）
-    std::string variableName;               // 绑定变量名（可为空）
-    std::shared_ptr<BlockNode> body;        // catch 体
+    std::string exceptionType;              //  "ValueException"
+    std::string variableName;               // 
+    std::shared_ptr<BlockNode> body;        // catch 
 };
 
 class TryNode : public AstNode {
@@ -4310,7 +4595,7 @@ public:
         if (tryBody) tryPart += tryBody->toC();
         tryPart += "}";
         for (const auto& c : catches){
-            // ★ 内置异常在 vox:: 里；用户自定义异常是普通类，不能加 vox:: 前缀
+            //   vox::  vox:: 
             std::string catchType = c.exceptionType;
             if (vox_is_builtin_exception_name(catchType)){
                 std::string shortName = catchType;
@@ -4331,10 +4616,10 @@ public:
             return tryPart;
         }
 
-        // ★ 用 {} 包一层，让 finally 里的局部变量不泄漏到外层
+        //   {}  finally 
         std::string fb = "{\n" + finallyBody->toC() + "}\n";
 
-        // ★ 无 catch：内层不套 try，直接把 tryBody 展开到外层 try
+        //   catch try tryBody  try
         if (catches.empty()){
             std::string r;
             r += "try {\n";
@@ -4347,7 +4632,7 @@ public:
             return r;
         }
 
-        // ★ 有 catch：双层 try
+        //   catch try
         std::string r;
         r += "try {\n";
         r += "    " + tryPart + "\n";
@@ -4385,8 +4670,8 @@ public:
 };
 
 struct SwitchCase {
-    AstNodePtr value;                       // case 的值（nullptr = default）
-    AstNodePtr whenCond;                    // ★ when 条件
+    AstNodePtr value;                       // case nullptr = default
+    AstNodePtr whenCond;                    //  when 
     std::shared_ptr<BlockNode> body;
 };
 
@@ -4420,10 +4705,10 @@ public:
                 r += first ? "    if (" : "    else if (";
                 first = false;
                 
-                // 生成值比较
+                // 
                 r += "vox::vox_truthy(_vox_switch_val == " + c.value->toC() + ")";
                 
-                // 生成 when 条件
+                //  when 
                 if (c.whenCond) {
                     r += " && vox::vox_truthy(" + c.whenCond->toC() + ")";
                 }
@@ -4464,15 +4749,15 @@ public:
 // ===================== with =====================
 class WithNode : public AstNode {
 public:
-    std::string typeName;                 // 可选类型名（空 = auto）
-    std::string varName;                  // 绑定变量名
-    AstNodePtr init;                      // 初始化表达式
+    std::string typeName;                 //  = auto
+    std::string varName;                  // 
+    AstNodePtr init;                      // 
     std::shared_ptr<BlockNode> body;
-    int line = 0;                         // ★ 行号记录
+    int line = 0;                         //  
 
     WithNode(std::string t, std::string v, AstNodePtr i, std::shared_ptr<BlockNode> b, int ln = 0)
         : typeName(std::move(t)), varName(std::move(v)),
-          init(std::move(i)), body(std::move(b)), line(ln) {}  // ★ 初始化
+          init(std::move(i)), body(std::move(b)), line(ln) {}  //  
 
     std::string toString() const override {
         return "With(" + varName + ") { "
@@ -4485,7 +4770,7 @@ public:
         
         std::string r = "{\n";
         if (!v.empty()) {
-            // ★ 显式声明了变量：新建对象
+            //  
             guard = "_VoxWithGuard_" + v;
             std::string declType = typeName.empty() ? "auto" : mapTypeToC(typeName);
             r += "    " + declType + " " + v + " = " + (init ? init->toC() : "{}") + ";\n";
@@ -4495,8 +4780,8 @@ public:
             r += "        ~" + guard + "() { vox::vox_with_object(_obj)._endWith_(); }\n";
             r += "    } _wg_" + v + "{" + v + "};\n";
         } else {
-            // ★ 没有显式变量名，用 auto&& 引用绑定
-            //   如果是 lvalue (如 draw)，不拷贝；如果是 rvalue (如 new Draw())，延长生命周期
+            //   auto&& 
+            //    lvalue ( draw) rvalue ( new Draw())
             v = "_vox_with_obj";
             guard = "_VoxWithGuard_" + v;
             r += "    auto&& " + v + " = " + (init ? init->toC() : "{}") + ";\n";
@@ -4536,7 +4821,7 @@ public:
     }
 };
 
-// ===================== 类系统 =====================
+// =====================  =====================
 struct ClassField {
     std::string access;
     bool isStatic;
@@ -4553,8 +4838,8 @@ struct ClassMethod {
     bool isStatic;
     bool isOverride;
     bool isCtor;
-    bool isDtor = false;              // ★ _del_
-    bool isAbstract = false;         // ★ 纯虚方法
+    bool isDtor = false;              //  _del_
+    bool isAbstract = false;         //  
     bool isConst = false;
     bool hasBody = false;
     std::string returnType;
@@ -4562,7 +4847,7 @@ struct ClassMethod {
     std::vector<Param> params;
     std::shared_ptr<BlockNode> body;
     std::vector<std::string> subscribesTo;         // "self.e" / "super.e" / "e"
-    std::vector<std::string> subscribesToShort;    // 剥前缀后的短名 "e"
+    std::vector<std::string> subscribesToShort;    //  "e"
     std::vector<std::vector<Param>> subscribesToParams;
     int line = 0;
 };
@@ -4579,23 +4864,23 @@ public:
     std::vector<Attribute> attributes;
     std::string name;
     std::vector<std::string> bases;
-    std::vector<bool> baseIsInterface;      // ← 和 bases 一一对应
+    std::vector<bool> baseIsInterface;      //   bases 
     std::vector<ClassField> fields;
     std::vector<ClassSignal> signals;
     std::vector<ClassMethod> methods;
     std::map<std::string, std::pair<int, int>> appendFriendLocations;
     bool isStruct = false;
     bool isInterface = false;
-    bool isAbstract = false;         // ★
+    bool isAbstract = false;         // 
     bool isPrivate = false;
-    bool isCanAppend = false;   // ★ 声明：允许被追加
-    bool isAppend = false;      // ★ 声明：这是一个 append 追加块
-    int line = 0;                    // ★
-    std::vector<std::string> templateParams;   // ★
+    bool isCanAppend = false;   //  
+    bool isAppend = false;      //   append 
+    int line = 0;                    // 
+    std::vector<std::string> templateParams;   // 
 
     bool allowAppendFriend = false;                // friend append;
     std::set<std::string> appendFriendMethods;      // friend heal, restoreMp;
-    std::vector<std::string> friendDecls;           // 生成的 C++ friend 声明
+    std::vector<std::string> friendDecls;           //  C++ friend 
 
     ClassNode() = default;
     ClassNode(std::string n, std::vector<std::string> b, int srcLine = 0)
@@ -4626,13 +4911,13 @@ public:
     }
 
     std::string toC() const override {
-        // ★ 是否任意字段带约束 —— 必须在所有分支之前声明
+        //    
         bool anyFieldConstraint = false;
         for (const auto& f : fields){
             if (f.constraint.has_value()){ anyFieldConstraint = true; break; }
         }
 
-        // ========== interface：纯虚类 ==========
+        // ========== interface ==========
         if (isInterface) {
             std::string r;
             if (!templateParams.empty()){
@@ -4665,7 +4950,7 @@ public:
                         r += " = " + m.params[i].defaultValue->toC();
                     }
                 }
-                r += ") const = 0;\n"; // ★ 加上 const
+                r += ") const = 0;\n"; //   const
             }
             r += "\n    virtual vox::String vox_type_name() const { return \"" + name + "\"; }\n";
             r += "    virtual bool vox_is_type(const vox::String& t) const {\n";
@@ -4677,7 +4962,7 @@ public:
             }
             r += "        return false;\n    }\n";
 
-            // ★★★ 如果是自定义异常类，强行补全所有构造函数 ★★★
+            //   
             bool isExceptionClass = false;
             for (const auto& b : bases){
                 if (b == "Exception" || b == "vox::Exception") {
@@ -4692,10 +4977,10 @@ public:
                 r += "    " + name + "(vox::NoInit) : vox::Exception(vox::NoInit()) {}\n";
                 r += "    " + name + "(std::string t, std::string m) : vox::Exception(std::move(t), std::move(m)) {}\n";
                 r += "    " + name + "(std::string t, std::string m, std::string p, std::string c, int l) : vox::Exception(std::move(t), std::move(m), std::move(p), std::move(c), l) {}\n";
-                // ★ 给 raise 使用的 11 参数构造
+                //   raise  11 
                 r += "    " + name + "(std::string t, std::string m, std::string p, std::string sl, int l, int c1, int l1, int c2, int l2, std::map<std::string, std::string> loc, std::string fn) : vox::Exception(std::move(t), std::move(m), std::move(p), std::move(sl), l, c1, l1, c2, l2, std::move(loc), std::move(fn)) {}\n\n";
                 
-                // 顺便覆盖基类的类型检查
+                // 
                 r += "    virtual bool vox_is_type(const std::string& t) const { return t == \"" + name + "\" || vox::Exception::vox_is_type(t); }\n\n";
             }
 
@@ -4704,7 +4989,7 @@ public:
             return r;
         }
 
-        // ★ append 类 → 生成自由函数（宿主参数名就叫 other）
+        //  append    other
         if (isAppend) {
             std::string r;
             auto emitSignature = [&](const ClassMethod& m, bool withDefaults){
@@ -4732,8 +5017,22 @@ public:
                 if (m.isCtor || m.isDtor || m.isOverride) continue;
                 r += emitSignature(m, true) + " {\n";
                 if (m.body) {
-                    VoxCodegenFunctionScope codegenScope(m.name);
-                    r += m.body->toC();
+                    VoxCodegenFunctionScope codegenScope(name + "." + m.name);
+                    bool oldVoidRet = vox_codegen_void_return();
+                    if (m.name == "_init_" || m.name == "_del_") vox_codegen_void_return() = true;
+                    {
+                        std::string bodyCode = m.body->toC();
+                        if (m.name == "_init_" || m.name == "_del_") {
+                            const std::string selfRet = "return (*this);";
+                            std::size_t p = 0;
+                            while ((p = bodyCode.find(selfRet, p)) != std::string::npos) {
+                                bodyCode.replace(p, selfRet.size(), "return;");
+                                p += 7;
+                            }
+                        }
+                        r += bodyCode;
+                    }
+                    vox_codegen_void_return() = oldVoidRet;
                 }
                 r += "}\n\n";
             }
@@ -4741,7 +5040,7 @@ public:
         }
 
         std::string r;
-        // ★ 模板头
+        //  
         if (!templateParams.empty()){
             r += "template <";
             for (std::size_t i = 0; i < templateParams.size(); ++i){
@@ -4765,10 +5064,10 @@ public:
         }
         r += " {\n";
 
-        // ========== public 区域 ==========
+        // ========== public  ==========
         r += "public:\n";
 
-        // ★ 查有没有 _del_
+        //   _del_
         bool hasDtor = false;
         for (const auto& m : methods){
             if (m.isDtor){ hasDtor = true; break; }
@@ -4783,15 +5082,15 @@ public:
             r += "    virtual ~" + name + "() = default;\n\n";
         }
 
-        // ==================== 拷贝与移动语义 ====================
+        // ====================  ====================
         if (hasDtor) {
-            // 独占资源类：禁用拷贝，生成移动
+            // 
             r += "    " + name + "(const " + name + "&) = delete;\n\n";
             r += "    " + name + "(" + name + "&& other) noexcept {\n";
             for (const auto& f : fields){
                 if (f.isStatic) continue;
                 r += "        this->" + f.name + " = std::move(other." + f.name + ");\n";
-                // ★★★ 用 decltype 默认构造，避免对 List 等非 int 类型赋 -1 ★★★
+                //   decltype  List  int  -1 
                 r += "        other." + f.name + " = decltype(other." + f.name + "){};\n"; 
             }
             for (const auto& s : signals){
@@ -4805,11 +5104,11 @@ public:
             r += "    " + name + "& operator=(const " + name + "&) = delete;\n\n";
             r += "    " + name + "& operator=(" + name + "&& other) noexcept {\n";
             r += "        if (this != &other) {\n";
-            r += "            _del_();\n"; // 先释放自己的资源
+            r += "            _del_();\n"; // 
             for (const auto& f : fields){
                 if (f.isStatic) continue;
                 r += "            this->" + f.name + " = std::move(other." + f.name + ");\n";
-                // ★★★ 核心修复：强制将源对象置空 ★★★
+                //   
                 r += "            other." + f.name + " = decltype(other." + f.name + "){};\n"; 
             }
             for (const auto& s : signals){
@@ -4822,7 +5121,7 @@ public:
             r += "        return *this;\n";
             r += "    }\n\n";
         } else {
-            // 普通类：生成深拷贝
+            // 
             r += "    " + name + "(const " + name + "& other)";
             std::vector<std::string> initList;
             for (const auto& f : fields){
@@ -4917,10 +5216,10 @@ public:
         }
         // ==========================================================
 
-        // ★ 查找 _new_ 方法，生成转换构造函数
+        //   _new_ 
         for (const auto& m : methods) {
             if (m.name == "_new_" && m.params.size() == 1) {
-                // 检查是否已存在同参数的 _init_ 构造函数
+                //  _init_ 
                 bool hasSameInit = false;
                 for (const auto& m2 : methods) {
                     if (m2.isCtor && m2.params.size() == 1 && m2.params[0].type == m.params[0].type) {
@@ -4955,8 +5254,12 @@ public:
                         ctorInitList.push_back(f.name + "()");
                         continue;
                     }
-                    if (!isBasic(f.typeName)) {
-                        ctorInitList.push_back(f.name + "(vox::NoInit())");
+                    if (!isBasic(f.typeName)){
+                        std::string _c = mapTypeToC(f.typeName);
+                        bool _smart = _c.rfind("std::shared_ptr<", 0) == 0 ||
+                                      _c.rfind("std::weak_ptr<", 0) == 0 ||
+                                      _c.rfind("std::optional<", 0) == 0;
+                        if (!_smart) ctorInitList.push_back(f.name + "(vox::NoInit())");
                     }
                 }
                 for (const auto& b : bases) {
@@ -4976,7 +5279,7 @@ public:
                 r += "        _new_(" + pName + ");\n";
                 r += "    }\n\n";
 
-                // ★ 如果 _new_ 接收 string，额外生成一个 const char* 的构造，解决 C++ 两次转换报错
+                //   _new_  string const char*  C++ 
                 if (m.params[0].type == "string") {
                     r += "    " + name + "(const char* " + pName + ")";
                     if (!ctorInitList.empty()) {
@@ -4994,7 +5297,7 @@ public:
             }
         }
 
-        // ★ 默认构造（用户没定义"能被无参调用"的 _init_ 时才生成）
+        //  "" _init_ 
         bool hasDefaultCtor = false;
         for (const auto& m : methods){
             if (!m.isCtor) continue;
@@ -5015,7 +5318,7 @@ public:
             }
         }
 
-        // ★ 无副作用构造（专用于全局变量声明，避免触发用户 _init_）
+        //   _init_
         auto isTemplateParam = [&](const std::string& t) {
             for (const auto& tp : templateParams) if (t == tp) return true;
             return false;
@@ -5028,10 +5331,19 @@ public:
                 t == "uint8" || t == "uint16" || t == "uint32" || t == "uint64" ||
                 t.rfind("List<", 0) == 0 || t.rfind("FinalList<", 0) == 0 ||
                 t.rfind("Dict<", 0) == 0 || t.rfind("FinalDict<", 0) == 0) return true;
-            // ★ 智能指针（由 shared_ptr / weak_ptr 映射而来）不要 NoInit
+            //   shared_ptr / weak_ptr  NoInit
             if (t.rfind("weak ", 0) == 0) return true;
             if (t.find("(") != std::string::npos) return true;
             return false;
+        };
+        
+        //   / optional  vox::NoInit()
+        //   std::shared_ptr<Clock>  NoInit 
+        auto skipNoInit = [&](const std::string& t) {
+            std::string c = mapTypeToC(t);
+            return c.rfind("std::shared_ptr<", 0) == 0 ||
+                   c.rfind("std::weak_ptr<", 0) == 0 ||
+                   c.rfind("std::optional<", 0) == 0;
         };
         
         std::vector<std::string> noInits;
@@ -5041,8 +5353,8 @@ public:
                 noInits.push_back(f.name + "()");
                 continue;
             }
-            if (!isBasicType(f.typeName)) {
-                // ★ 核心：如果是 weak 类型，不需要 NoInit()，走默认构造即可
+            if (!isBasicType(f.typeName) && !skipNoInit(f.typeName)) {
+                //   weak  NoInit()
                 if (f.typeName.rfind("weak ", 0) == 0) continue;
                 noInits.push_back(f.name + "(vox::NoInit())");
             }
@@ -5065,7 +5377,7 @@ public:
         }
         r += " {}\n\n";
 
-        // ========== struct：自动生成构造 / 运算符 / toString ==========
+        // ========== struct /  / toString ==========
         if (isStruct){
             bool hasCtor = false;
             for (const auto& m : methods){
@@ -5119,10 +5431,10 @@ public:
             r += "    }\n\n";
         }
 
-        // ★ 类型名（typeof 用）
+        //  typeof 
         r += "    virtual vox::String vox_type_name() const { return \"" + name + "\"; }\n\n";
 
-        // ★ 类型检查（is 用，支持继承）
+        //  is 
         if (bases.empty()){
             r += "    bool vox_is_type(const vox::String& t) const {\n";
             r += "        return t == \"" + name + "\";\n";
@@ -5137,7 +5449,7 @@ public:
             r += "    }\n\n";
         }
 
-        // ★ 提前收集魔法方法，用于生成 friend 声明
+        //   friend 
         std::set<std::string> magic;
         for (const auto& m : methods){
             if (m.isStatic || m.isCtor) continue;
@@ -5145,7 +5457,7 @@ public:
             magic.insert(m.name);
         }
 
-        // ========== 原有的 fields / methods 输出 ==========
+        // ==========  fields / methods  ==========
 
         auto emitFields = [&](const std::string& access){
             for (const auto& f : fields){
@@ -5159,10 +5471,20 @@ public:
                 } else if (f.isConst){
                     r += "const ";
                 } else {
-                    r += "mutable "; // ★ 核心修复：加上 mutable 允许 const 方法修改
+                    r += "mutable "; //   mutable  const 
                 }
                 r += mapTypeToC(f.typeName) + " " + f.name;
                 if (f.init) r += " = " + f.init->toC();
+                else {
+                    //  bool  true/false
+                    const std::string& t = f.typeName;
+                    if (t == "bool") r += " = false";
+                    else if (t == "char") r += " = 0";
+                    else if (t == "float" || t == "double") r += " = 0.0";
+                    else if (t == "int" || t == "int8" || t == "int16" || t == "int32" ||
+                             t == "int64" || t == "uint8" || t == "uint16" || t == "uint32" ||
+                             t == "uint64") r += " = 0";
+                }
                 r += ";\n";
             }
         };
@@ -5219,8 +5541,12 @@ public:
                     };
                     for (const auto& f : fields) {
                         if (f.isStatic) continue;
-                        if (!isBasic(f.typeName)) {
-                            ctorInitList.push_back(f.name + "(vox::NoInit())");
+                        if (!isBasic(f.typeName)){
+                            std::string _c = mapTypeToC(f.typeName);
+                            bool _smart = _c.rfind("std::shared_ptr<", 0) == 0 ||
+                                          _c.rfind("std::weak_ptr<", 0) == 0 ||
+                                          _c.rfind("std::optional<", 0) == 0;
+                            if (!_smart) ctorInitList.push_back(f.name + "(vox::NoInit())");
                         }
                     }
                     for (const auto& b : bases) {
@@ -5274,7 +5600,7 @@ public:
                         }
                         r += ");\n";
                     } else {
-                        VoxCodegenFunctionScope codegenScope(m.name);
+                        VoxCodegenFunctionScope codegenScope(name + "." + m.name);
                         r += m.body->toC();
                     }
                     
@@ -5319,7 +5645,9 @@ public:
                             r += "__VoxVariadic... __vox_var_" + p.name;
                         }
                     }
-                    r += ") {\n";
+                    r += ")";
+                    if (!m.isStatic) r += " const";
+                    r += " {\n";
                     for (const auto& p : m.params){
                         if (p.isVariadic){
                             r += "        vox::List<" + mapTypeToC(p.type) + "> " + p.name + ";\n";
@@ -5335,8 +5663,22 @@ public:
                             r += "        " + p.constraint->toCCheck(p.name) + "\n";
                         }
                     }
-                    VoxCodegenFunctionScope codegenScope(m.name);
-                    r += m.body->toC();
+                    VoxCodegenFunctionScope codegenScope(name + "." + m.name);
+                    bool oldVoidRet = vox_codegen_void_return();
+                    if (m.name == "_init_" || m.name == "_del_") vox_codegen_void_return() = true;
+                    {
+                        std::string bodyCode = m.body->toC();
+                        if (m.name == "_init_" || m.name == "_del_") {
+                            const std::string selfRet = "return (*this);";
+                            std::size_t pp = 0;
+                            while ((pp = bodyCode.find(selfRet, pp)) != std::string::npos) {
+                                bodyCode.replace(pp, selfRet.size(), "return;");
+                                pp += 7;
+                            }
+                        }
+                        r += bodyCode;
+                    }
+                    vox_codegen_void_return() = oldVoidRet;
                     r += "    }\n";
                     continue;
                 }
@@ -5374,7 +5716,9 @@ public:
                         first = false;
                         r += "__VoxVariadic... __vox_var_" + p.name;
                     }
-                    r += ") {\n";
+                    r += ")";
+                    if (!m.isStatic) r += " const";
+                    r += " {\n";
                     for (const auto& p : m.params){
                         if (p.isVariadic){
                             r += "        vox::List<" + mapTypeToC(p.type) + "> " + p.name + ";\n";
@@ -5390,20 +5734,34 @@ public:
                             r += "        " + p.constraint->toCCheck(p.name) + "\n";
                         }
                     }
-                    VoxCodegenFunctionScope codegenScope(m.name);
-                    r += m.body->toC();
+                    VoxCodegenFunctionScope codegenScope(name + "." + m.name);
+                    bool oldVoidRet = vox_codegen_void_return();
+                    if (m.name == "_init_" || m.name == "_del_") vox_codegen_void_return() = true;
+                    {
+                        std::string bodyCode = m.body->toC();
+                        if (m.name == "_init_" || m.name == "_del_") {
+                            const std::string selfRet = "return (*this);";
+                            std::size_t pp = 0;
+                            while ((pp = bodyCode.find(selfRet, pp)) != std::string::npos) {
+                                bodyCode.replace(pp, selfRet.size(), "return;");
+                                pp += 7;
+                            }
+                        }
+                        r += bodyCode;
+                    }
+                    vox_codegen_void_return() = oldVoidRet;
                     r += "    }\n";
                 } else {
                     r += "    " + prefix + rt + " " + m.name + "(";
                     for (std::size_t i = 0; i < m.params.size(); ++i){
                         if (i > 0) r += ", ";
-                        r += vox_gen_param(m.params[i], true); // 使用辅助函数
+                        r += vox_gen_param(m.params[i], true); // 
                     }
                     r += ")";
 
                     if (m.isAbstract){
-                        // ★ 与普通方法保持一致：非 static 一律加 const
-                        //   否则 abstract 基类方法不带 const，子类 override 带 const，签不匹配
+                        //   static  const
+                        //    abstract  const override  const
                         if (!m.isStatic) r += " const";
                         r += " = 0;\n";
                         continue;
@@ -5424,8 +5782,22 @@ public:
                             r += "        " + p.constraint->toCCheck(p.name) + "\n";
                         }
                     }
-                    VoxCodegenFunctionScope codegenScope(m.name);
-                    r += m.body->toC();
+                    VoxCodegenFunctionScope codegenScope(name + "." + m.name);
+                    bool oldVoidRet = vox_codegen_void_return();
+                    if (m.name == "_init_" || m.name == "_del_") vox_codegen_void_return() = true;
+                    {
+                        std::string bodyCode = m.body->toC();
+                        if (m.name == "_init_" || m.name == "_del_") {
+                            const std::string selfRet = "return (*this);";
+                            std::size_t pp = 0;
+                            while ((pp = bodyCode.find(selfRet, pp)) != std::string::npos) {
+                                bodyCode.replace(pp, selfRet.size(), "return;");
+                                pp += 7;
+                            }
+                        }
+                        r += bodyCode;
+                    }
+                    vox_codegen_void_return() = oldVoidRet;
                     r += "    }\n";
                 }
             }
@@ -5451,7 +5823,7 @@ public:
         r += "private:\n";
         emitFields("private"); emitSignals("private"); emitMethods("private");
 
-        // ★ 有 _bool_ 魔法方法时，生成 operator bool（供 if / && / check 等使用）
+        //   _bool_  operator bool if / && / check 
         for (const auto& m : methods){
             if (m.name == "_bool_" && !m.isStatic && !m.isCtor && m.params.empty()){
                 r += "public:\n";
@@ -5460,7 +5832,7 @@ public:
             }
         }
 
-        // ★ 生成字段约束 helper
+        //   helper
         if (anyFieldConstraint){
             r += "private:\n";
             r += "    void _vox_check_fields_() {\n";
@@ -5472,12 +5844,12 @@ public:
             r += "    }\n";
         }
 
-        // ★★★ 核心：输出 friend 声明 ★★★
+        //   friend  
         for (const auto& fd : friendDecls) {
             r += "    friend " + fd + ";\n";
         }
 
-        // ★ 生成字段约束 helper
+        //   helper
         if (anyFieldConstraint){
             r += "private:\n";
             r += "    void _vox_check_fields_() {\n";
@@ -5489,8 +5861,8 @@ public:
             r += "    }\n";
         }
 
-        // ★★★ 修复编译器 Bug：为魔法方法生成 friend 声明 ★★★
-        // 这样类内部的方法（如 _div_）在使用 a < b / a * b 时才能找到全局重载
+        //   Bug friend  
+        //  _div_ a < b / a * b 
         auto emitFriendDecl = [&](const std::string& magicName, const std::string& op){
             if (magic.count(magicName) == 0) return;
             for (const auto& m : methods){
@@ -5517,7 +5889,7 @@ public:
         emitFriendDecl("_gt_",  ">");
         emitFriendDecl("_ge_",  ">=");
 
-        // ★★★ 检查是否是自定义异常类 ★★★
+        //   
         bool isExceptionClass = false;
         for (const auto& b : bases){
             if (b == "Exception" || b == "vox::Exception") {
@@ -5527,13 +5899,15 @@ public:
         }
         
         if (isExceptionClass) {
-            // 如果继承自 Exception，补全 raise 需要的 11 参数构造
+            //  Exception raise  11 
             r += "public:\n";
             r += "    " + name + "(std::string t, std::string m, std::string p, std::string sl, int l, int c1, int l1, int c2, int l2, std::map<std::string, std::string> loc, std::string fn) : vox::Exception(std::move(t), std::move(m), std::move(p), std::move(sl), l, c1, l1, c2, l2, std::move(loc), std::move(fn)) {}\n\n";
         }
 
         r += "};";
 
+        bool sharedCls = vox_is_shared_owned(name);
+        std::string selfType = sharedCls ? ("std::shared_ptr<" + name + ">") : name;
         auto emitBinOp = [&](const std::string& magicName, const std::string& op){
             if (magic.count(magicName) == 0) return;
             for (const auto& m : methods){
@@ -5545,8 +5919,9 @@ public:
                 std::string paramC = mapTypeToC(m.params[0].type);
 
                 r += "inline " + retC + " operator" + op
-                   + "(const " + name + "& _a, const " + paramC + "& _b) {\n";
-                r += "    return const_cast<" + name + "&>(_a)." + magicName + "(_b);\n";
+                   + "(const " + selfType + "& _a, const " + paramC + "& _b) {\n";
+                if (sharedCls) r += "    return _a->" + magicName + "(_b);\n";
+                else           r += "    return const_cast<" + name + "&>(_a)." + magicName + "(_b);\n";
                 r += "}\n\n";
             }
         };
@@ -5562,7 +5937,7 @@ public:
         emitBinOp("_gt_",  ">");
         emitBinOp("_ge_",  ">=");
 
-        // struct 自动 == （用户没定义 _eq_ 时）
+        // struct  ==  _eq_ 
         if (isStruct && magic.count("_eq_") == 0){
             r += "inline bool operator==(const " + name + "& _a, const " + name + "& _b) {\n";
             std::string cmp;
@@ -5576,16 +5951,16 @@ public:
             r += "}\n\n";
         }
 
-        // 自动 != （用户没定义 _ne_，但 == 可用时）
+        //  !=  _ne_ == 
         if (magic.count("_ne_") == 0){
             if (isStruct || magic.count("_eq_")){
-                r += "inline bool operator!=(const " + name + "& _a, const " + name + "& _b) {\n";
+                r += "inline bool operator!=(const " + selfType + "& _a, const " + selfType + "& _b) {\n";
                 r += "    return !(_a == _b);\n";
                 r += "}\n\n";
             }
         }
 
-        // 自动 > <= >= （用户定义了 _lt_ 时）
+        //  > <= >=  _lt_ 
         if (magic.count("_lt_")){
             if (magic.count("_gt_") == 0){
                 r += "inline bool operator>(const " + name + "& _a, const " + name + "& _b) {\n";
@@ -5622,7 +5997,7 @@ public:
     }
 
     std::string forwardDecl() const override {
-        if (isAppend) return "";   // ★ append 不生成 class Player;
+        if (isAppend) return "";   //  append  class Player;
         std::string r;
         if (!templateParams.empty()){
             r += "template <";
@@ -5642,7 +6017,7 @@ public:
         for (const auto& m : methods){
             if (m.isDtor && m.body){
                 r += name + "::~" + name + "() {\n";
-                VoxCodegenFunctionScope codegenScope(m.name);
+                VoxCodegenFunctionScope codegenScope(name + "." + m.name);
                 r += m.body->toC();
                 r += "}\n";
                 break;
@@ -5667,7 +6042,7 @@ public:
                     r += "    " + p.constraint->toCCheck(p.name) + "\n";
                 }
             }
-            VoxCodegenFunctionScope codegenScope(m.name);
+            VoxCodegenFunctionScope codegenScope(name + "." + m.name);
             r += m.body->toC();
             r += "}\n";
         }
@@ -5692,7 +6067,7 @@ public:
 // ===================== ProgramNode =====================
 class ProgramNode : public AstNode {
 public:
-    std::string sourceFile;   // ★
+    std::string sourceFile;   // 
     std::string sourceText;
     std::vector<AstNodePtr> statements;
     ProgramNode() = default;
@@ -5736,9 +6111,9 @@ public:
         return r;
     }
 
-    // ★ 收集「含 const 字段」的顶层类名。
-    //   这类全局变量必须在声明处初始化（const 字段之后不能再赋值），
-    //   所以 main 里不会给它生成赋值语句。
+    //   const 
+    //   const 
+    //    main 
     std::set<std::string> constFieldClassNames() const {
         std::set<std::string> r;
         for (const auto& stmt : statements){
@@ -5751,20 +6126,20 @@ public:
         return r;
     }
 
-    // ★ 顶层全局变量的「存储定义」（namespace 作用域，不执行初始化表达式）。
-    //   非 const 变量的初始化统一放在 main 里按源码顺序赋值，与单 TU 生成一致。
-    //   关键：这些定义也会被放进 vox_app_unit_*.cpp 编译成 vox run 的 DLL，
-    //   若在这里写初始化表达式（如 `Window c = init();`），它会在 DllMain
-    //   持有 loader lock 时执行；SDL 的 init/WASAPI 线程会因等 loader lock
-    //   而死锁，表现为「窗口一直弹不出来」。
-    //   prefix：单 TU 里传 "inline "，模块单元（独立 TU）里传空串。
+    //  namespace 
+    //    const  main  TU 
+    //    vox_app_unit_*.cpp  vox run  DLL
+    //    `Window c = init();` DllMain
+    //    loader lock SDL  init/WASAPI  loader lock
+    //   
+    //   prefix TU  "inline " TU
     std::string globalStorageToC(const VariableDeclNode& var,
                                  const std::set<std::string>& constFieldClasses,
                                  const std::string& prefix) const {
         std::string result;
         std::string rawType = mapTypeToC(var.typeName);
         std::string baseType = rawType;
-        // ★ 核心修复：如果是响应式变量，包裹一层
+        //  
         if (var.isReactive) baseType = "vox::Reactive<" + rawType + ">";
 
         std::set<std::string> enumNames;
@@ -5774,13 +6149,17 @@ public:
             }
         }
         auto isBuiltinCType = [&](const std::string& t){
+            std::string tShort = t;
+            auto sp = tShort.rfind("::");
+            if (sp != std::string::npos) tShort = tShort.substr(sp + 2);
             return t == "int" || t == "int8_t" || t == "int16_t" || t == "int32_t" || t == "int64_t"
                 || t == "uint8_t" || t == "uint16_t" || t == "uint32_t" || t == "uint64_t"
                 || t == "bool" || t == "char" || t == "float" || t == "double"
                 || t == "void"
                 || t.compare(0, 5, "vox::") == 0
-                || t.compare(0, 14, "std::function<") == 0   // ★ 函数类型
-                || enumNames.count(t) > 0;
+                || t.compare(0, 14, "std::function<") == 0   //  
+                || enumNames.count(t) > 0
+                || vox_enum_type_names().count(tShort) > 0;  //   NoInit 
         };
 
         if (var.typeName == "any"){
@@ -5796,7 +6175,7 @@ public:
             return result;
         }
 
-        // ★ 如果是 T? 类型，直接用默认初始化 {}
+        //   T?  {}
         if (!var.typeName.empty() && var.typeName.back() == '?'){
             for (std::size_t i = 0; i < var.names.size(); ++i){
                 std::string cppName = "vox_g_" + var.names[i];
@@ -5820,7 +6199,7 @@ public:
         for (std::size_t i = 0; i < var.names.size(); ++i){
             std::string cppName = "vox_g_" + var.names[i];
 
-            // ★ 核心：Reactive 变量直接 {} 或使用初始值构造，不走 NoInit
+            //  Reactive  {}  NoInit
             if (var.isReactive){
                 if (i < var.values.size() && var.values[i]){
                     result += prefix + baseType + " " + cppName + "{" + var.values[i]->toC() + "};\n";
@@ -5847,7 +6226,7 @@ public:
                 } else if (baseType.rfind("std::tuple<", 0) == 0 ||
                            baseType.rfind("std::shared_ptr<", 0) == 0 ||
                            baseType.rfind("std::weak_ptr<", 0) == 0){
-                    // ★ 智能指针和 tuple 没有 NoInit 构造，直接 {} 即可
+                    //   tuple  NoInit  {} 
                     result += prefix + baseType + " " + cppName + "{};\n";
                 } else {
                     result += prefix + baseType + " " + cppName + "{vox::NoInit()};\n";
@@ -5886,6 +6265,17 @@ public:
         r += toCRootForwardDecls();
         r += toCRootSignals();
         r += toCRootUsings();
+        //  
+        //   
+        for (const auto& stmt : statements){
+            auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(stmt);
+            if (!fn || fn->isExtern || fn->isPrivate) continue;
+            if (!fn->templateParams.empty()) continue;
+            bool variadicFn = false;
+            for (const auto& p : fn->params) if (p.isVariadic) variadicFn = true;
+            if (variadicFn) continue;
+            r += fn->toCDecl() + "\n";
+        }
         std::string cn;
         for (const auto& stmt : statements){
             if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(stmt)){
@@ -5928,11 +6318,29 @@ public:
     }
 
     std::string toCRootUsings() const {
+        // 
+        std::set<std::string> appGlobals;
+        for (const auto& stmt : statements) {
+            if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(stmt)) {
+                for (const auto& n : var->names) appGlobals.insert(n);
+            }
+        }
         std::string r;
         for (const auto& stmt : statements){
             if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(stmt)){
-                if (ns->name.rfind("vox_mod_", 0) == 0)
-                    r += "using namespace " + ns->name + ";\n";
+                if (ns->name.rfind("vox_mod_", 0) != 0) continue;
+                //  using namespace
+                //  private 
+                bool collides = false;
+                for (const auto& s2 : ns->statements) {
+                    if (auto v = std::dynamic_pointer_cast<VariableDeclNode>(s2)) {
+                        for (const auto& n : v->names) {
+                            if (appGlobals.count(n)) { collides = true; break; }
+                        }
+                    }
+                    if (collides) break;
+                }
+                if (!collides) r += "using namespace " + ns->name + ";\n";
             }
         }
         return r;
@@ -5970,14 +6378,14 @@ public:
         vox_codegen_program_split() = 0;
 
         std::string result;
-        // ★ PCH 优化：vox_runtime.h 必须是第一条 include，
-        //   这样 g++ 才能把它当预编译头加载。
-        //   它内部已经 include 了 <iostream> / <string> / <vector> / <map>
+        //  PCH vox_runtime.h  include
+        //    g++ 
+        //    include  <iostream> / <string> / <vector> / <map>
         //   / <functional> / <tuple> / <cstdint> / <initializer_list> / <utility>
-        //   等所有需要的标准库，不再重复列出。
+        //   
         result += "#include \"vox_runtime.h\"\n\n";
 
-        // ---- 顶层 ImportNode（#include "xxx.h"） ----
+        // ----  ImportNode#include "xxx.h" ----
         std::string topIncludes;
         for (const auto& stmt : statements){
             if (stmt->isHeaderInclude()){
@@ -5988,7 +6396,7 @@ public:
             result += topIncludes + "\n";
         }
 
-        // ---- 用户自定义异常 ----
+        // ----  ----
         for (const auto& stmt : statements){
             if (auto c = std::dynamic_pointer_cast<ClassNode>(stmt)){
                 bool isExc = false;
@@ -5999,20 +6407,20 @@ public:
                     }
                 }
                 if (isExc) {
-                    // ★ 直接在全局生成自定义异常，并将基类指定为 vox::Exception
+                    //   vox::Exception
                     result += c->toC() + "\n";
                 }
             }
         }
 
-        // ---- 先输出顶层 ExternBlockNode ----
+        // ----  ExternBlockNode ----
         for (const auto& stmt : statements){
             if (std::dynamic_pointer_cast<ExternBlockNode>(stmt)){
                 result += stmt->toC() + "\n";
             }
         }
 
-        // ★ 顶层 class / enum 前向声明
+        //   class / enum 
         for (const auto& stmt : statements){
             if (auto cls = std::dynamic_pointer_cast<ClassNode>(stmt)){
                 result += cls->forwardDecl() + "\n";
@@ -6022,8 +6430,8 @@ public:
             }
         }
 
-        // ★ 为每个类生成编译期 tag（让 is List<Alpha> 精确区分）
-        //   自带前向声明 —— 不依赖前面有没有 namespace X {} 提前出现
+        //   tag is List<Alpha> 
+        //      namespace X {} 
         {
             std::function<void(const AstNodePtr&, const std::string&)> emitTags =
                 [&](const AstNodePtr& n, const std::string& prefix){
@@ -6032,14 +6440,14 @@ public:
                     if (auto cls = std::dynamic_pointer_cast<ClassNode>(n)){
                         if (cls->isPrivate) return;
                         if (cls->isAppend || cls->isInterface) return;
-                        if (!cls->templateParams.empty())      return;  // 模板类不能特化
+                        if (!cls->templateParams.empty())      return;  // 
 
                         std::string fullName = prefix.empty()
                                              ? cls->name
                                              : (prefix + "::" + cls->name);
                         const char* kw = cls->isStruct ? "struct " : "class ";
 
-                        // 1) 拆 "a::b::C" → {"a","b","C"}
+                        // 1)  "a::b::C"  {"a","b","C"}
                         std::vector<std::string> segs;
                         {
                             std::size_t start = 0;
@@ -6054,7 +6462,7 @@ public:
                             }
                         }
 
-                        // 2) 逐级打开命名空间，把类名前向声明一次
+                        // 2) 
                         //    namespace a { namespace b { class C; } }
                         for (std::size_t i = 0; i + 1 < segs.size(); ++i){
                             result += "namespace " + segs[i] + " { ";
@@ -6065,7 +6473,7 @@ public:
                         }
                         result += "\n";
 
-                        // 3) 特化
+                        // 3) 
                         result += "namespace vox { template <> struct VoxTagOf<"
                                 + fullName + "> { static std::string get(){ return \""
                                 + cls->name + "\"; } }; }\n";
@@ -6083,7 +6491,7 @@ public:
             result += "\n";
         }
 
-        // ★ namespace 内的 class 前向声明（含嵌套 namespace）
+        //  namespace  class  namespace
         std::function<void(const std::shared_ptr<NamespaceNode>&, const std::string&)> emitNsForward =
             [&](const std::shared_ptr<NamespaceNode>& ns, const std::string& indent){
                 std::string inner;
@@ -6099,7 +6507,7 @@ public:
                     else if (auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(s)){
                         if (fn->isPrivate || fn->isExtern) continue;
 
-                        // ★ 只前向声明"签名全是基础类型/容器"的函数
+                        //  "/"
                         auto isSimpleType = [](const std::string& t) {
                             if (t == "void" || t == "bool" || t == "char" ||
                                 t == "int"  || t == "float" || t == "double" ||
@@ -6113,7 +6521,7 @@ public:
                             if (t.compare(0, 5, "Dict<") == 0) return true;
                             if (t.compare(0, 10, "FinalList<") == 0) return true;
                             if (t.compare(0, 10, "FinalDict<") == 0) return true;
-                            // ★ 允许已知类名 / 泛型类
+                            //   / 
                             if (!t.empty() && std::isupper(static_cast<unsigned char>(t[0]))) return true;
                             return false;
                         };
@@ -6150,7 +6558,7 @@ public:
                             if (p.isVariadic){
                                 sig += "__VoxVariadic...";
                             } else {
-                                sig += vox_gen_param(p, false); // ★ 统一使用辅助函数
+                                sig += vox_gen_param(p, false); //  
                             }
                         }
                         sig += ");";
@@ -6191,7 +6599,7 @@ public:
         }
         result += "\n";
 
-        // ★ 收集"有 const 字段"的类名
+        //  " const "
         std::set<std::string> classesWithConstField;
         for (const auto& stmt : statements){
             if (auto cls = std::dynamic_pointer_cast<ClassNode>(stmt)){
@@ -6204,7 +6612,7 @@ public:
             }
         }
 
-        // ---- 输出 namespace / enum 等非类定义（跳过全局变量、函数、类） ----
+        // ----  namespace / enum  ----
         for (const auto& stmt : statements){
             if (!stmt->isTopLevelDefinition()) continue;
             if (std::dynamic_pointer_cast<ClassNode>(stmt)) continue;
@@ -6215,15 +6623,27 @@ public:
             result += "\n\n";
         }
 
-        // ★★ 分界点：上面的内容包括 #include、模块 namespace、前向声明/tag，
-        //     全部只依赖 Lib，可以预编译成 PCH 复用；下面的根文件类/全局/函数/main
-        //     才需要每次编译。compileToExe 会用这个 offset 拆成两部分。
+        //   #include namespace/tag
+        //      Lib PCH ///main
+        //     compileToExe  offset 
         vox_codegen_program_split() = result.size();
 
-        // ---- ★ 顶层全局变量的 extern 声明（提前到类定义之前） ----
-        //   类方法体里可能引用「在类之后才声明」的全局变量，而 C++ 要求先声明后用。
-        //   extern 声明不要求类型完整，所以只要映射后的 C++ 类型不是
-        //   模板 / 可空 / 数组，就可以提前声明；其余仍然留在类定义之后。
+        //  
+        //   C++ 
+        for (const auto& stmt : statements){
+            auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(stmt);
+            if (!fn || fn->isExtern || fn->isPrivate) continue;
+            if (!fn->templateParams.empty()) continue;
+            bool variadicFn = false;
+            for (const auto& p : fn->params) if (p.isVariadic) variadicFn = true;
+            if (variadicFn) continue;
+            result += fn->toCDecl() + "\n";
+        }
+
+        // ----   extern  ----
+        //    C++ 
+        //   extern  C++ 
+        //    /  / 
         std::set<std::string> earlyDeclaredGlobals;
 
         for (const auto& stmt : statements){
@@ -6238,7 +6658,7 @@ public:
                 baseType = "vox::Reactive<" + baseType + ">";
             }
 
-            // 这些类型在「类还没完整定义」时不能实例化，必须等类定义之后再声明
+            // 
             if (baseType.find('<') != std::string::npos) continue;
             if (baseType.find('?') != std::string::npos) continue;
             if (baseType.find('[') != std::string::npos) continue;
@@ -6251,11 +6671,11 @@ public:
         }
         result += "\n";
 
-        // ---- ★ 顶层类定义按依赖排序输出 ----
-        //   类体是内联生成的，所以「类方法体里用到的类型 / 全局变量的类型」
-        //   必须在它之前已经完整定义。这里按依赖做稳定拓扑排序：
-        //   依赖 = 类文本里出现的其它顶层类名 + 被引用全局变量的类型名。
-        //   出现环时退回源码顺序，保持原有行为。
+        // ----   ----
+        //    / 
+        //   
+        //    =  + 
+        //   
         std::vector<std::shared_ptr<ClassNode>> classDefs;
         std::vector<std::string> classText;
         std::map<std::string, int> classPos;
@@ -6264,17 +6684,17 @@ public:
             auto cls = std::dynamic_pointer_cast<ClassNode>(stmt);
             if (!cls) continue;
 
-            // ★ 自定义异常在前面的分支已经单独输出过
+            //  
             bool isExc = false;
             for (const auto& b : cls->bases){
                 if (b == "Exception" || b == "vox::Exception"){ isExc = true; break; }
             }
             if (isExc) continue;
 
-            // ★ 同名类（CanAppend 宿主 + Append 扩展块）保持「先出现的位置」：
-            //   否则 classPos["AppendClass"] 会指向后面的 Append 节点，
-            //   宿主类反而被判定为依赖 Append 自由函数而排到它后面，
-            //   生成 `AppendClass_setName` 定义时宿主还是 incomplete type。
+            //  CanAppend  + Append 
+            //    classPos["AppendClass"]  Append 
+            //    Append 
+            //    `AppendClass_setName`  incomplete type
             if (!classPos.count(cls->name)){
                 classPos[cls->name] = static_cast<int>(classDefs.size());
             }
@@ -6282,7 +6702,7 @@ public:
             classText.push_back(cls->toC());
         }
 
-        // 全局变量的 C++ 名（vox_g_xxx）→ 类型的短名
+        //  C++ vox_g_xxx 
         std::map<std::string, std::string> globalVarClassName;
         for (const auto& stmt : statements){
             auto var = std::dynamic_pointer_cast<VariableDeclNode>(stmt);
@@ -6308,10 +6728,10 @@ public:
             std::set<std::string> ids;
             std::string cur;
 
-            // ★ 只统计"代码"里的标识符，必须跳过字符串 / 字符字面量。
-            //   生成代码里到处是 FrameGuard("源文件路径", 行号, "源码行", ...)，
-            //   路径或源码行里完全可能出现类名（例如 E:\...\Flappy Bird\... 里的 Bird），
-            //   不跳过会伪造出依赖环，把排序退回源码顺序。
+            //  "" / 
+            //    FrameGuard("", , "", ...)
+            //    E:\...\Flappy Bird\...  Bird
+            //   
             const std::string& text = classText[i];
             for (std::size_t k = 0; k < text.size(); ++k){
                 char ch = text[k];
@@ -6368,11 +6788,11 @@ public:
 
         for (std::size_t k = 0; k < classCount; ++k){
             int pick = -1;
-            // 优先源码顺序里最靠前的「依赖已满足」类
+            // 
             for (std::size_t i = 0; i < classCount; ++i){
                 if (!classPlaced[i] && classIndeg[i] == 0){ pick = static_cast<int>(i); break; }
             }
-            // 有环：退回源码顺序
+            // 
             if (pick < 0){
                 for (std::size_t i = 0; i < classCount; ++i){
                     if (!classPlaced[i]){ pick = static_cast<int>(i); break; }
@@ -6391,31 +6811,31 @@ public:
             result += "\n\n";
         }
 
-        // ★ 全局变量 extern 声明 —— 类定义之后，只补前面没能提前声明的
-        //   （optional / List / Reactive 等需要完整类型的那些）
+        //   extern   
+        //   optional / List / Reactive 
         for (const auto& stmt : statements){
             if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(stmt)){
                 if (var->isGlobal){
                     std::string rawType = mapTypeToC(var->typeName);
                     std::string baseType = rawType;
 
-                    // ★ 核心：实际定义也套上 Reactive
+                    //   Reactive
                     if (var->isReactive) {
                         baseType = "vox::Reactive<" + rawType + ">";
                     }
 
-                    // ★ any → vox::Any
+                    //  any  vox::Any
                     if (var->typeName == "any"){
                         baseType = "vox::Any";
                     } else {
                         baseType = mapTypeToC(var->typeName);
                     }
-                    // ★ 核心：前向声明也要套上 Reactive
+                    //   Reactive
                     if (var->isReactive) {
                         baseType = "vox::Reactive<" + baseType + ">";
                     }
                     for (const auto& n : var->names){
-                        if (earlyDeclaredGlobals.count(n)) continue;   // ★ 已提前声明
+                        if (earlyDeclaredGlobals.count(n)) continue;   //  
                         if (var->isConst){
                             result += "extern const " + baseType + " vox_g_" + n + ";\n";
                         } else {
@@ -6427,7 +6847,7 @@ public:
         }
         result += "\n";
 
-        // ---- ★ 收集所有顶层枚举名（用于全局变量声明判断） ----
+        // ----   ----
         std::set<std::string> enumNames;
         for (const auto& stmt : statements){
             if (auto en = std::dynamic_pointer_cast<EnumNode>(stmt)){
@@ -6435,28 +6855,32 @@ public:
             }
         }
 
-        // ---- 输出全局变量的"声明"（不初始化） ----
+        // ---- "" ----
         auto isBuiltinCType = [&](const std::string& t){
+            std::string tShort = t;
+            auto sp = tShort.rfind("::");
+            if (sp != std::string::npos) tShort = tShort.substr(sp + 2);
             return t == "int" || t == "int8_t" || t == "int16_t" || t == "int32_t" || t == "int64_t"
                 || t == "uint8_t" || t == "uint16_t" || t == "uint32_t" || t == "uint64_t"
                 || t == "bool" || t == "char" || t == "float" || t == "double"
                 || t == "void"
                 || t.compare(0, 5, "vox::") == 0
-                || t.compare(0, 14, "std::function<") == 0   // ★ 函数类型
-                || enumNames.count(t) > 0;
+                || t.compare(0, 14, "std::function<") == 0   //  
+                || enumNames.count(t) > 0
+                || vox_enum_type_names().count(tShort) > 0;  //   NoInit 
         };
 
         for (const auto& stmt : statements){
             if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(stmt)){
                 if (var->isGlobal){
-                    // ★ 只输出存储定义，初始化表达式由 main 里的赋值语句执行。
+                    //   main 
                     result += globalStorageToC(*var, classesWithConstField, "inline ");
                 }
             }
         }
         result += "\n";
 
-        // ---- ★ 输出所有顶层函数的前向声明（解决前向引用）----
+        // ----  ----
         for (const auto& stmt : statements){
             if (auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(stmt)){
                 if (fn->isExtern) continue;
@@ -6466,7 +6890,7 @@ public:
                     if (p.isVariadic){ hasVariadic = true; break; }
                 }
 
-                // ★ 合并模板参数 + variadic
+                //   + variadic
                 if (!fn->templateParams.empty() || hasVariadic){
                     result += "template <";
                     bool first = true;
@@ -6488,7 +6912,7 @@ public:
                     if (p.isVariadic){
                         result += "__VoxVariadic...";
                     } else {
-                        result += vox_gen_param(p, false); // ★ 统一使用辅助函数
+                        result += vox_gen_param(p, false); //  
                     }
                 }
                 result += ");\n";
@@ -6496,72 +6920,46 @@ public:
         }
         result += "\n";
 
-        // ---- 最后输出所有顶层函数定义 ----
+        // ----  ----
         for (const auto& stmt : statements){
             if (auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(stmt)){
                 std::string code = fn->toC();
-                if (code.empty()) continue;    // ★ 纯声明 / extern 已在前向声明 / 模块里输出
+                if (code.empty()) continue;    //   / extern  / 
                 result += code;
                 result += "\n\n";
             }
         }
 
+        result += "// VOX_GEN_MARK_8\n";
         // ---- main ----
         result += "int main(int argc, char** argv) {\n";
         result += "    vox::vox_init_console();\n";
         result += "    vox_set_main_source(\""
                 + escapeCString(sourceFile) + "\");\n";
-        result += "    vox_cli_init(argc, argv);\n";   // ★
-        // ★ 顶层函数的信号订阅
-        for (const auto& stmt : statements){
-            auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(stmt);
-            if (!fn) continue;
-            if (fn->isExtern) continue;
-            if (fn->subscribesTo.empty()) continue;
-
-            for (const auto& sigName : fn->subscribesTo){
-                // 判断是实例信号还是全局信号
-                bool isInstance = false;
-                std::string target = sigName;
-                auto dotPos = sigName.find('.');
-                if (dotPos != std::string::npos){
-                    // "character.e" → "vox_g_character.e"
-                    std::string var = sigName.substr(0, dotPos);
-                    std::string member = sigName.substr(dotPos + 1);
-                    // 如果 var 是 namespace 别名，就不是实例
-                    // 简化处理：名字不以大写开头 且 不是 namespace 别名 → 实例
-                    // 更简单：先试 namespace 别名展开
-                    // 这里简化为：只要不是已注册的全局信号短名，就当实例处理
-                    // （因为顶层 `signal e()` 声明的短名后面会被用）
-                    target = "vox_g_" + var + "." + member;
-                    isInstance = true;
-                }
-
-                if (!isInstance){
-                    // 全局信号：直接用名字（同 namespace 或 alias 展开）
-                    // 简单情况下，短名直接可用（顶层声明的 signal 或 namespace 里的）
-                    target = sigName;
-                }
-
-                std::string lambdaArgs, callArgs;
-                for (std::size_t k = 0; k < fn->params.size(); ++k){
-                    if (k > 0){ lambdaArgs += ", "; callArgs += ", "; }
-                    lambdaArgs += mapTypeToC(fn->params[k].type) + " " + fn->params[k].name;
-                    callArgs += fn->params[k].name;
-                }
-
-                result += "        " + target + ".connect([](" + lambdaArgs + ") {\n";
-                result += "            " + vox_safe_cpp_name(fn->name) + "(" + callArgs + ");\n";
-                result += "        });\n";
-            }
-        }
-        // ★ main 函数体内部：允许给局部变量初始化套 FrameGuard
+        result += "    vox_cli_init(argc, argv);\n";   // 
+        //  main  FrameGuard
         VoxCodegenFunctionScope mainBodyScope("");
         result += "    try {\n";
         for (const auto& stmt : statements){
+            if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(stmt)){
+                if (ns->isPlaceholder) continue;
+                result += "        " + ns->name + "::__vox_init_ns_" + ns->name + "();\n";
+            }
+        }
+        {
+            bool hasWindowModule = false;
+            for (const auto& stmt : statements){
+                if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(stmt)){
+                    if (ns->name == "vox_mod_Code_window") { hasWindowModule = true; break; }
+                }
+            }
+            if (hasWindowModule)
+                result += "        ::vox_window_reset_quit_state();\n";
+        }
+        for (const auto& stmt : statements){
             if (stmt->isHeaderInclude()) continue;
 
-            // 跳过所有"定义类"节点
+            // ""
             if (std::dynamic_pointer_cast<FunctionDeclNode>(stmt)) continue;
             if (std::dynamic_pointer_cast<ClassNode>(stmt)) continue;
             if (std::dynamic_pointer_cast<NamespaceNode>(stmt)) continue;
@@ -6570,15 +6968,15 @@ public:
             if (std::dynamic_pointer_cast<SemicolonNode>(stmt)) continue;
             if (std::dynamic_pointer_cast<EndNode>(stmt)) continue;
             if (std::dynamic_pointer_cast<EnumNode>(stmt)) continue;
-            if (std::dynamic_pointer_cast<SignalDeclNode>(stmt)) continue;   // ★
+            if (std::dynamic_pointer_cast<SignalDeclNode>(stmt)) continue;   // 
 
-            // 全局变量：在 main 里手动生成"赋值"
+            //  main ""
             if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(stmt)){
                 if (var->isGlobal){
-                    if (var->isConst) continue;   // ★ const 已在顶层初始化，跳过
+                    if (var->isConst) continue;   //  const 
 
-                    // ★ 全局变量的初始化是在 main 里做的，也要套 FrameGuard，
-                    //   否则 `int x = risky();` 抛异常时没有任何文件/行信息。
+                    //   main  FrameGuard
+                    //    `int x = risky();` /
                     auto emitGlobalInit = [&](const std::string& cppName,
                                               const std::string* valueC){
                         std::string stmtCode = cppName;
@@ -6589,8 +6987,8 @@ public:
                                 + "\n";
                     };
 
-                    // ★ any 类型：main 里赋值
-                    //   注意：const any 已经在声明处初始化，上面 isConst 已跳过
+                    //  any main 
+                    //   const any  isConst 
                     if (var->typeName == "any"){
                         for (std::size_t i = 0; i < var->names.size(); ++i){
                             std::string cppName = "vox_g_" + var->names[i];
@@ -6604,7 +7002,7 @@ public:
                         }
                         continue;
                     }
-                    // ★ 只有"含 const 字段的类"跳过赋值（声明处已初始化）
+                    //  " const "
                     std::string baseType = mapTypeToC(var->typeName);
                     if (!isBuiltinCType(baseType)){
                         std::string clsName = var->typeName;
@@ -6612,13 +7010,13 @@ public:
                         if (pos != std::string::npos) clsName = clsName.substr(pos + 2);
 
                         if (classesWithConstField.count(clsName) > 0){
-                            continue;   // 已直接初始化，跳过
+                            continue;   // 
                         }
-                        // 其他：保持原逻辑，在 main 里赋值
+                        //  main 
                     }
-                    // builtin：在 main 里赋值
+                    // builtin main 
                     for (std::size_t i = 0; i < var->names.size(); ++i){
-                        std::string cppName = "vox_g_" + var->names[i];   // ★
+                        std::string cppName = "vox_g_" + var->names[i];   // 
                         std::string valueC;
                         const std::string* pValue = nullptr;
                         if (i < var->values.size() && var->values[i]){
@@ -6634,8 +7032,8 @@ public:
             std::string code = stmt->toC();
             if (code.empty()) continue;
 
-            // ★ 顶层代码在生成的 int main 里，裸 "return;" 必须变成 "return 0;"
-            //   只对"完整 token 边界"的 return; 做替换，避免破坏 "returned;" 之类
+            //   int main  "return;"  "return 0;"
+            //   " token " return;  "returned;" 
             {
                 std::size_t p = 0;
                 while ((p = code.find("return;", p)) != std::string::npos){
@@ -6651,7 +7049,7 @@ public:
                 }
             }
 
-            // ★ 加 FrameGuard —— 让异常能回溯到这条语句
+            //   FrameGuard  
             int ln = 0;
             if (auto a = std::dynamic_pointer_cast<AssignmentNode>(stmt))    ln = a->line;
             else if (auto v = std::dynamic_pointer_cast<VariableDeclNode>(stmt)) ln = v->line;
@@ -6664,7 +7062,7 @@ public:
             else if (auto b = std::dynamic_pointer_cast<BreakNode>(stmt))    ln = b->line;
             else if (auto cc = std::dynamic_pointer_cast<ContinueNode>(stmt))ln = cc->line;
 
-            // ExpressionStatementNode / AssignmentNode / ReturnNode 自己已经带 FrameGuard。
+            // ExpressionStatementNode / AssignmentNode / ReturnNode  FrameGuard
             bool alreadyHasGuard = (code.find("FrameGuard") != std::string::npos);
 
             if (auto es = std::dynamic_pointer_cast<ExpressionStatementNode>(stmt)){
@@ -6680,7 +7078,7 @@ public:
             }
 
             if (ln > 0 && !sourceText.empty() && !alreadyHasGuard){
-                // 读源码行...
+                // ...
                 std::string srcLine;
                 {
                     std::size_t start = 0;
@@ -6715,7 +7113,7 @@ public:
         result += "    } catch (const vox::Exception& e) {\n";
         result += "        std::cout << e.exception() << std::endl;\n";
         result += "        return 1;\n";
-        result += "    } catch (const std::exception& e) {\n";      // ★
+        result += "    } catch (const std::exception& e) {\n";      // 
         result += "        std::cerr << \"std::exception: \" << e.what() << std::endl;\n";
         result += "        return 2;\n";
         result += "    }\n";

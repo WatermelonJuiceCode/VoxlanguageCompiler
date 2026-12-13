@@ -157,3 +157,21 @@ d["a"] = 9;      // ❌ Vox compile-time error
 ```
 
 `test-104.v` passes: `ALL PASS: 208 tests`.
+
+## Converting containers to strings
+
+`List` / `FinalList` / `Dict` / `FinalDict` all implement `_string_()`:
+
+```vox
+List<int> a = [1, 2, 3];
+FinalList<string> b = ["x", "y"];
+Dict<string, int> c = {};
+FinalDict<string, int> d = {};
+
+Debug.log((string)a);   // [1, 2, 3]
+Debug.log((string)b);   // [x, y]
+Debug.log((string)c);   // {key: value, ...}
+Debug.log((string)d);
+```
+
+Nested containers expand recursively, and elements with their own `_string_()` are used when present.

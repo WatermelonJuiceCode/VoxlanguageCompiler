@@ -635,3 +635,119 @@ Returning `true` from a leaf callback accepts the selection and closes the menu;
 5. **MessageBox blocks execution**: main loop pauses during popup; never invoke from `draw()` paths.
 6. **Coordinate system**: normal widgets use window‑pixel coordinates; children added to `ui.Panel` use coordinates relative to the panel content area.
 7. **List‑item icons**: either `ListItem.iconImage` or `iconSvg` may be populated; `iconImage` takes priority if both assigned.
+
+---
+
+## 15. Common Base Class `ui.UI` and `ui.UIManager`
+
+Every UI component (`Button`, `Input`, `Checkbox`, `Select`, `Label`, `ColorPicker`, `MessageBox`, `SystemMessageBox`, `ProgressBar`, `Slider`, `Switch`, `ListBox`, `Panel`, `ContextMenu`) inherits `ui.UI`.
+
+`UI` provides:
+
+| Member | Description |
+|---|---|
+| `x` / `y` / `w` / `h` | Position and size |
+| `visible` / `enabled` | Visibility and enabled state |
+| `setPosition(x, y)` / `getX()` / `getY()` | Position helpers |
+| `setSize(w, h)` / `getWidth()` / `getHeight()` | Size helpers |
+| `setVisible(bool)` / `isVisible()` / `show()` / `hide()` | Visibility helpers |
+| `containsPoint(x, y)` | Hit testing |
+| `draw(Window)` / `update(Window)` | Overridden by subclasses |
+
+`UIManager` manages a group of widgets:
+
+```vox
+ui.UIManager manager = new ui.UIManager();
+manager.add(new ui.Button(10, 10, 120, 40, "OK"));
+manager.add(new ui.Slider(...), new ui.Checkbox(...));
+manager.addAll(new ui.Button(...), new ui.Slider(...));
+
+manager.setPosition(0, canvas.getWidth() - 50, 10);
+manager.setVisible(0, true);
+manager.draw(canvas);
+manager.update(canvas);
+
+int n = manager.count();
+ui.UI item = manager.get(0);
+```
+
+| Method | Description |
+|---|---|
+| `add(*UI)` / `addAll(*UI)` | Add one or more widgets |
+| `get(index)` | Get a widget by index |
+| `setPosition(index, x, y)` / `setVisible(index, bool)` | Modify an added widget |
+| `setVisibleAll(bool)` | Toggle visibility of all widgets |
+| `draw(Window)` / `update(Window)` | Batch draw / update |
+| `hitTest(x, y)` | Return the topmost widget under a point |
+| `count()` / `isEmpty()` / `clear()` | Count and clear |
+
+> `add` stores a copy of the widget. To move it from the loop, use `manager.setPosition(...)`, or declare it as a shared `UI` object before adding.
+
+
+---
+
+## 18. `ui.FileDialog` (File/Folder Picker)
+
+Native file or folder picker, alongside `ui.SystemMessageBox`.
+
+```vox
+using Code;
+using Code.window.*;
+using Code.window.ui;
+
+ui.FileDialog dialog = new ui.FileDialog(
+    false,
+    ["*.v", "*.vox"],
+    "Select a Vox file"
+);
+
+File file = dialog.open();
+if (file.path() != "") {
+    Debug.log(file.path());
+}
+```
+
+Pick a folder:
+
+```vox
+ui.FileDialog dialog = new ui.FileDialog(true, [], "Select project folder");
+File folder = dialog.open();
+```
+
+### Constructor
+
+```vox
+new ui.FileDialog(bool isFolder, List<string> extensions, string title="Open")
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `isFolder` | `bool` | false for files, true for folders |
+| `extensions` | `List<string>` | filters such as `["*.v", "*.vox"]`; empty means all |
+| `title` | `string` | dialog title, default `Open` |
+
+Extensions are ignored in folder mode.
+
+### Method
+
+| Method | Returns | Description |
+|---|---|---|
+| `open()` | `File` | Opens the native dialog and returns the selected file or folder |
+
+On cancel:
+
+```vox
+new File("")
+```
+
+Check `file.path() == ""` to detect cancellation.
+
+### Fields
+
+| Field | Type | Description |
+|---|---|---|
+| `isFolder` | `bool` | Current mode |
+| `extensions` | `List<string>` | Current filters |
+| `title` | `string` | Current title |
+
+`open()` blocks; call it from a button click or explicit user action, not every frame.

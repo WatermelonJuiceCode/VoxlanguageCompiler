@@ -65,15 +65,29 @@ Keep these rules in mind:
 
 ```vox
 File empty = new File();                    // empty placeholder
-File doc = new File("docs/readme.md");      // wraps a path; no disk access yet
+File doc = new File("docs/readme.md");      // default: relative to the .v source directory
+File runFile = new File("save.json", true); // true: relative to the executable CWD
 ```
+
+`File(path, useExecutionDir=false)`:
+
+| Parameter | Default | Description |
+|---|---|---|
+| `path` | — | File or directory path |
+| `useExecutionDir` | `false` | `false` resolves relative paths against the `.v` source directory; `true` keeps them relative to the process CWD |
+
+The default mode applies to **all** operations (`isExists`, `readAll`, `write`, `create`, `remove`, ...). Even when the file does not exist yet, `create()` / `write()` land in the source directory. If that directory is unavailable on the target machine (for example a shipped exe), resolution falls back to the CWD.
+
+`resolvedPath()` returns the resolved real path for debugging.
 
 ### 3.1 Queries
 
 | Method | Returns | Description |
 |---|---|---|
-| `path()` | `string` | The stored path |
+| `path()` | `string` | The stored path (as written) |
+| `resolvedPath()` | `string` | The resolved real path for the current mode |
 | `isExists()` | `bool` | Whether it exists; bundled resources count as existing |
+| `isEmpty()` | `bool` | `true` when the file is missing or zero bytes; directories return `false` |
 | `isDir()` | `bool` | Whether it is a directory |
 | `isFile()` | `bool` | Whether it is a regular file |
 | `size()` | `int` | Size in bytes; `0` when it cannot be read |
@@ -89,6 +103,7 @@ Query methods never throw: invalid paths simply produce `false` or `0`. `size()`
 | `readAll()` | `string` | Reads the whole file as UTF-8 text |
 | `readBytes()` | `List<int>` | Reads raw bytes, for images, archives and other binary data |
 | `lines()` | `FinalList<string>` | Splits into lines (the trailing `\n` is removed) |
+| `lineCount()` | `int` | Counts lines without materializing them; suitable for very large files |
 | `chars()` | `List<char>` | Reads the file as characters |
 
 Reading a missing or unreadable file throws `FileNotFoundException` / `IOException`; it does not silently return empty data.

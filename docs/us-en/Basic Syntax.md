@@ -395,6 +395,34 @@ Debug.log("p = ", p);        // p = (3, 4)
 Debug.log("" + p);           // (3, 4)
 ```
 
+`List<T> _list_()`
+ -   Purpose: Convert to `List<T>` (explicit or implicit)
+ -   Signature: No parameters; returns `List<T>`
+ - Trigger points: `(List<T>)obj` / `List<T> x = obj`
+ - Example:
+
+```vox
+class Bag {
+    public List<int> _list_() { return [1, 2, 3]; }
+}
+
+Bag b = new Bag();
+List<int> xs = b;          // [1, 2, 3]
+List<int> ys = (List<int>)b;
+```
+
+`FinalList<T> _finalList_()`
+ -   Convert to `FinalList<T>`
+ - Trigger points: `(FinalList<T>)obj` / `FinalList<T> x = obj`
+
+`Dict<K, V> _dict_()`
+ -   Convert to `Dict<K, V>`
+ - Trigger points: `(Dict<K, V>)obj` / `Dict<K, V> x = obj`
+
+`FinalDict<K, V> _finalDict_()`
+ -   Convert to `FinalDict<K, V>`
+ - Trigger points: `(FinalDict<K, V>)obj` / `FinalDict<K, V> x = obj`
+
 `bool _bool_()`
  -   Purpose: Truthiness evaluation
  -   Signature: No parameters
@@ -603,13 +631,14 @@ Vec2 e = a * b;    // (3, 8)
 
 ### In One Sentence
 
-**16 magic methods**, divided into 5 categories:
+**20 magic methods**, divided into 6 categories:
 
 | Category | Methods |
 |---|---|
 | **Lifecycle** | `_init_` / `_del_` / `_startWith_` / `_endWith_` |
 | **String / Truthiness** | `_string_` / `_bool_` |
 | **Type Conversion** | `_int_` / `_char_` / `_float_` / `_double_` |
+| **Container Conversion** | `_list_` / `_finalList_` / `_dict_` / `_finalDict_` |
 | **Container / Call** | `_hash_` / `_index_` / `_call_` |
 | **Operators** | `_neg_` / `_not_` / `_eq_` `_ne_` / `_lt_` `_le_` `_gt_` `_ge_` / `_add_` `_sub_` `_mul_` `_div_` `_mod_` |
 

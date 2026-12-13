@@ -1,3 +1,4 @@
+
 #ifndef TOKEN_H
 #define TOKEN_H
 
@@ -61,6 +62,7 @@ inline std::string tokenTypeName(TokenType t){
         
         case TokenType::Identifier:       return "identifier";
         case TokenType::Using:            return "using";
+        case TokenType::KwFrom:           return "from";
         case TokenType::Comment:          return "comment";
 
         case TokenType::KwInt:            return "int";
@@ -146,6 +148,8 @@ public:
     std::string value;
     int line;
     int col;
+    // ★ 源码里的原始文本（fmt 用；词法分析默认不填）
+    std::string raw;
 
     Token(TokenType argType, std::string argValue, int argLine, int argCol = 0)
         : type(argType), value(std::move(argValue)), line(argLine), col(argCol) {}

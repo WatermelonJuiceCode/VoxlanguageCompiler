@@ -1,4 +1,4 @@
-#include <cstdio>
+﻿#include <cstdio>
 #include <cstdlib>
 #include <cctype>
 #include <ctime>
@@ -14,6 +14,9 @@
 #include <climits>
 #include <chrono>
 #include <thread>
+#include <atomic>
+#include <algorithm>
+#include <optional>
 
 #ifndef MAX_PATH
 #define MAX_PATH 260
@@ -21,13 +24,14 @@
 
 #include "lexer.h"
 #include "token.h"
+#include "formatter.h"
 #include "Parser.h"
 #include "AstNodes.h"
 #include "exception.h"
 #include "variables.h"
 
 // ============================================================
-// Windows API 声明（前置）
+// Windows API ?
 // ============================================================
 #ifdef _WIN32
 extern "C" __declspec(dllimport) void* __stdcall GetStdHandle(unsigned long);
@@ -59,7 +63,7 @@ extern "C" unsigned long __stdcall vox_GetModuleFileNameA(
 #endif
 
 // ============================================================
-// 编码辅助
+// 
 // ============================================================
 #ifdef _WIN32
 static std::string ansiToUtf8(const std::string& s) {
@@ -99,7 +103,7 @@ static std::string utf8_to_ansi(const std::string& s) { return s; }
 #endif
 
 // ============================================================
-// 进程创建结构体
+// ?
 // ============================================================
 #ifdef _WIN32
 struct STARTUPINFOW;
@@ -119,6 +123,7 @@ extern "C" __declspec(dllimport) int __stdcall GetExitCodeProcess(
     void* hProcess, unsigned long* lpExitCode);
 
 extern "C" __declspec(dllimport) int __stdcall CloseHandle(void* hObject);
+extern "C" __declspec(dllimport) int __stdcall TerminateProcess(void* hProcess, unsigned int uExitCode);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId();
 
 struct STARTUPINFOW {
@@ -140,7 +145,7 @@ struct PROCESS_INFORMATION {
 #endif
 
 // ============================================================
-// 颜色开关
+// ?
 // ============================================================
 static bool g_color_enabled = false;
 
@@ -159,17 +164,17 @@ static bool init_console_color() {
 }
 
 // ============================================================
-// 全局
+// ?
 // ============================================================
 namespace fs = std::filesystem;
 
-static const char* VOX_VERSION = "2.2.0";
-// 扩展 ABI：manifest 的 "abi" 必须与此一致。
+static const char* VOX_VERSION = "2.3.0";
+// ?ABImanifest ?"abi" ?
 static const int VOX_EXTENSION_ABI = 1;
 static std::vector<std::string> g_extraSearchDirs;
 static int g_errorLimit = 50;
 
-// ★ 兼容 C++20：把路径安全地转回普通 string 供输出或拼接
+// ??C++20?string ?
 static inline std::string to_str(const fs::path& p) {
     auto u8 = p.u8string();
     return std::string(u8.begin(), u8.end());
@@ -183,8 +188,8 @@ static inline fs::path u8Path(const std::string& s) {
 #endif
 }
 
-// Windows 命令行里，路径末尾的 '\' 会转义右引号（"E:\"）。
-// 在引号内把末尾反斜杠写两次，才能得到真正的 "E:\" 参数。
+// Windows ?'\' ?E:\"?
+// ?"E:\" ?
 static inline std::string quoteArg(const std::string& s) {
     std::string out = "\"";
     for (char c : s) {
@@ -197,19 +202,20 @@ static inline std::string quoteArg(const std::string& s) {
 }
 
 // ============================================================================
-//  全局开关：--nowarning 关闭所有 Parser 警告
+//  --nowarning ?Parser ]1?
 // ============================================================================
 static bool g_noWarning  = false;
-static bool g_keepGoing  = false;    // ★ 只对 run 生效
+static fs::path g_vox_runtime_dir;
+static bool g_keepGoing  = false;    // ??run ?
 
-// allowKeepGoing：只有 run 传 true
+// allowKeepGoing?run ?true
 static void voxApplyParserFlags(Parser& p, bool allowKeepGoing){
     p.isWarning = !g_noWarning;
     if (allowKeepGoing) p.keepGoing = g_keepGoing;
 }
 
 // ============================================================
-// 路径
+// ?
 // ============================================================
 static fs::path exeDir(){
 #ifdef _WIN32
@@ -231,7 +237,7 @@ static fs::path configPath(){
     return exeDir() / "vox.config";
 }
 
-// ---- 配置读写 ----
+// ----  ----
 static std::map<std::string, std::string> readConfig() {
     std::map<std::string, std::string> config;
     std::ifstream in(configPath());
@@ -272,6 +278,61 @@ static const char* exeSuffix() {
 #else
     return "";
 #endif
+}
+
+// ? lldMinGW  lld.exe?ld.lld.exe?
+//   ?ld.lld.exe ?-B ?g++ 11?
+static std::string vox_lld_link_flags(const fs::path& gxx) {
+#if defined(_WIN32)
+    std::error_code ec;
+    fs::path dir = gxx.parent_path();
+    if (fs::exists(dir / ("ld.lld" + std::string(exeSuffix())), ec)) {
+        return " -fuse-ld=lld";
+    }
+    fs::path lld = dir / ("lld" + std::string(exeSuffix()));
+    if (!fs::exists(lld, ec)) return "";
+    fs::path cache = fs::temp_directory_path(ec) / "vox_cache" / "lld";
+    fs::create_directories(cache, ec);
+    fs::path dst = cache / ("ld.lld" + std::string(exeSuffix()));
+    if (!fs::exists(dst, ec)) {
+        fs::copy_file(lld, dst, fs::copy_options::overwrite_existing, ec);
+        if (ec) return "";
+    }
+    return " -B \"" + to_str(cache) + "\" -fuse-ld=lld";
+#else
+    (void)gxx;
+    return "";
+#endif
+}
+
+// ??vox_modules.cpp ?namespace 17
+static std::vector<std::string> vox_split_module_chunks(const std::string& src) {
+    std::vector<std::size_t> starts;
+    std::size_t pos = 0;
+    while ((pos = src.find("\nnamespace ", pos)) != std::string::npos) {
+        std::size_t ns = pos + 11;
+        if (ns < src.size() && (std::isalpha((unsigned char)src[ns]) || src[ns] == '_')) {
+            starts.push_back(pos + 1);
+        }
+        pos += 10;
+    }
+    if (starts.empty()) return { src };
+    std::string preamble = src.substr(0, starts[0]);
+    std::vector<std::string> out;
+    std::string windowChunk;   // window ?stb ?TU
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        std::size_t end = (i + 1 < starts.size()) ? starts[i + 1] : src.size();
+        std::string block = src.substr(starts[i], end - starts[i]);
+        std::size_t nb = block.find("namespace ");
+        std::size_t brace = block.find('{', nb == std::string::npos ? 0 : nb);
+        std::string nsName = (nb == std::string::npos) ? "" :
+            block.substr(nb + 10, brace == std::string::npos ? 0 : brace - (nb + 10));
+        while (!nsName.empty() && std::isspace((unsigned char)nsName.back())) nsName.pop_back();
+        if (nsName.rfind("vox_mod_Code_window", 0) == 0) windowChunk += block;
+        else out.push_back(preamble + block);
+    }
+    if (!windowChunk.empty()) out.push_back(preamble + windowChunk);
+    return out;
 }
 
 static fs::path findInPath(const std::string& name) {
@@ -336,7 +397,7 @@ static fs::path gxxPath(){
 }
 
 // ============================================================
-// 工具
+// ?
 // ============================================================
 static std::string readFileText(const fs::path& p){
     std::ifstream in(p, std::ios::in | std::ios::binary);
@@ -346,7 +407,7 @@ static std::string readFileText(const fs::path& p){
     return ss.str();
 }
 
-// 工具函数
+// 
 static void run_process_async(const std::string& command) {
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, command.c_str(), -1, NULL, 0);
@@ -360,6 +421,13 @@ static void run_process_async(const std::string& command) {
 #else
     std::thread([command](){ std::system((command + " &").c_str()); }).detach();
 #endif
+}
+
+//  %TEMP%\vox_cache?VOX_CACHE_DIR  RAM ?SSD
+static fs::path vox_cache_root() {
+    const char* d = std::getenv("VOX_CACHE_DIR");
+    if (d && *d) return fs::path(d);
+    return fs::temp_directory_path() / "vox_cache";
 }
 
 static int run_process(const std::string& cmd,
@@ -442,8 +510,54 @@ static int run_process(const std::string& cmd,
 }
 
 // ============================================================
-// 元数据与项目配置
+// 
 // ============================================================
+// ? TU1?/ app ?compile 
+static int vox_compile_workers() {
+    const char* e = std::getenv("VOX_JOBS");
+    if (e && *e) { int n = std::atoi(e); if (n > 0) return n; }
+    unsigned n = std::thread::hardware_concurrency();
+    if (n < 2) n = 2;
+    if (n > 8) n = 8;
+    return (int)n;
+}
+
+struct VoxCompileJob {
+    std::filesystem::path cpp;
+    std::filesystem::path obj;
+    std::string extraFlags;
+};
+
+static bool vox_compile_jobs_parallel(const std::vector<VoxCompileJob>& jobs,
+                                      const std::filesystem::path& gxx,
+                                      const std::string& pchFlags,
+                                      const std::string& includeFlags,
+                                      int maxWorkers,
+                                      const std::string& errMsg,
+                                      std::string& errOut) {
+    if (jobs.empty()) return true;
+    if (maxWorkers < 1) maxWorkers = 1;
+    if ((std::size_t)maxWorkers > jobs.size()) maxWorkers = (int)jobs.size();
+    std::atomic<std::size_t> next{0};
+    std::atomic<int> failed{0};
+    auto worker = [&]() {
+        for (;;) {
+            std::size_t i = next.fetch_add(1);
+            if (i >= jobs.size()) break;
+            const auto& j = jobs[i];
+            std::string cmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
+                            + j.extraFlags
+                            + " -c \"" + to_str(j.cpp) + "\" -o \"" + to_str(j.obj) + "\"";
+            if (run_process(cmd) != 0) { failed.store(1); return; }
+        }
+    };
+    std::vector<std::thread> threads;
+    for (int k = 0; k < maxWorkers; ++k) threads.emplace_back(worker);
+    for (auto& t : threads) t.join();
+    if (failed.load()) { errOut = errMsg; return false; }
+    return true;
+}
+
 struct MetaData {
     std::string name = "ProjectName";
     std::string version = "1.0.0";
@@ -662,7 +776,7 @@ static bool scanExtensionManifests(const fs::path& runtimeDir,
         m.link = getManifestArray(manifest, "link", platform);
         m.sources = getManifestArray(manifest, "sources", platform);
 
-        // 默认 include/ 和 lib/ 也自动加入，少写两行。
+        // 111?include/ ?lib/ ?
         if (m.include.empty() && fs::is_directory(root / "include", ec)) {
             m.include.push_back("include");
         }
@@ -686,7 +800,7 @@ static bool scanExtensionManifests(const fs::path& runtimeDir,
             if (seenSources.insert(key).second) extensionSources.push_back(p);
         }
 
-        // 平台无关 + 当前平台的 vendor 目录
+        //  + ?vendor ?
         scanExtensionVendor(root / "vendor", includePaths, libPaths, libNames);
         scanExtensionVendor(root / "vendor" / platform, includePaths, libPaths, libNames);
     }
@@ -696,7 +810,7 @@ static bool scanExtensionManifests(const fs::path& runtimeDir,
 static ProjectConfig loadProjectConfig(const fs::path& sourceDir) {
     ProjectConfig pc;
     
-    // 1. 优先从【源码文件所在的目录】开始向上找
+    // 1. ?
     fs::path current = sourceDir;
     while (!current.empty() && current != current.root_path()) {
         if (fs::exists(current / "vox.json") || fs::exists(current / "vox.toml")) {
@@ -706,7 +820,7 @@ static ProjectConfig loadProjectConfig(const fs::path& sourceDir) {
         current = current.parent_path();
     }
 
-    // 2. 如果源码目录没找到，再从终端运行的当前目录向上找
+    // 2. 
     if (pc.rootDir.empty()) {
         current = fs::current_path();
         while (!current.empty() && current != current.root_path()) {
@@ -718,12 +832,12 @@ static ProjectConfig loadProjectConfig(const fs::path& sourceDir) {
         }
     }
 
-    // 3. 如果实在找不到，就把当前工作目录作为 root
+    // 3. 117?root
     if (pc.rootDir.empty()) {
         pc.rootDir = fs::current_path();
     }
 
-    // 1. 从全局 config 读
+    // 1. 1?config ?
     auto gConfig = readConfig();
     if (gConfig.count("company-name")) pc.meta.companyName = gConfig["company-name"];
     if (gConfig.count("company-url")) pc.meta.companyUrl = gConfig["company-url"];
@@ -737,7 +851,7 @@ static ProjectConfig loadProjectConfig(const fs::path& sourceDir) {
         }
     }
 
-    // 2. 从项目 vox.json 读
+    // 2. ?vox.json ?
     fs::path jsonPath = pc.rootDir / "vox.json";
     if (fs::exists(jsonPath)) {
         std::string content = readFileText(jsonPath);
@@ -757,7 +871,7 @@ static ProjectConfig loadProjectConfig(const fs::path& sourceDir) {
         if (!devs.empty()) pc.meta.developers = devs;
     }
 
-    // 3. 从项目 vox.toml 读
+    // 3. ?vox.toml ?
     fs::path tomlPath = pc.rootDir / "vox.toml";
     if (fs::exists(tomlPath)) {
         std::string content = readFileText(tomlPath);
@@ -779,7 +893,7 @@ static ProjectConfig loadProjectConfig(const fs::path& sourceDir) {
 }
 
 // ============================================================
-// 编译缓存辅助：模块部分 PCH
+// ?PCH
 // ============================================================
 static fs::path vox_split_dir(const fs::path& fallback) {
     const char* d = std::getenv("VOX_SPLIT_DIR");
@@ -810,7 +924,7 @@ static std::string vox_hex64(unsigned long long v) {
     return std::string(buf);
 }
 
-// ★ Lib 源文件的"指纹"：任何 .v / .h 改动都会让模块 PCH 失效
+// ?Lib "??.v / .h S?PCH ?
 static unsigned long long vox_lib_stamp_hash(const fs::path& runtimeDir) {
     unsigned long long h = 1469598103934665603ull;
     std::error_code ec;
@@ -832,7 +946,7 @@ static unsigned long long vox_lib_stamp_hash(const fs::path& runtimeDir) {
     return h;
 }
 
-// 只保留最近的若干个 PCH 文件，避免缓存无限增长
+// ?PCH 1V?
 static void vox_prune_pch_dir(const fs::path& dir, std::size_t keep) {
     std::error_code ec;
     std::vector<fs::directory_entry> files;
@@ -852,6 +966,18 @@ static void vox_prune_pch_dir(const fs::path& dir, std::size_t keep) {
     }
 }
 
+// ?VOX_TIMING=1 ?--hot 
+static bool vox_timing_on() {
+    const char* e = std::getenv("VOX_TIMING");
+    return e && *e && e[0] != '0';
+}
+static double vox_lap(std::chrono::steady_clock::time_point& t) {
+    auto now = std::chrono::steady_clock::now();
+    double s = std::chrono::duration<double>(now - t).count();
+    t = now;
+    return s;
+}
+
 // ============================================================
 // compileToExe
 // ============================================================
@@ -868,7 +994,7 @@ static bool compileToExe(const std::string& generated,
                          const ProjectConfig& pc,
                          bool debug) {
 
-    // 1. 缓存处理
+    // 1. 
     fs::path cacheExe;
     bool skipCompile = false;
     if (!debug) {
@@ -881,7 +1007,7 @@ static bool compileToExe(const std::string& generated,
         std::hash<std::string> hasher;
         size_t codeHash = hasher(hashData);
 
-        fs::path cacheDir = fs::temp_directory_path() / "vox_cache";
+        fs::path cacheDir = vox_cache_root();
         fs::create_directories(cacheDir);
         cacheExe = cacheDir / (std::to_string(codeHash) + exeSuffix());
 
@@ -895,7 +1021,7 @@ static bool compileToExe(const std::string& generated,
         }
     }
 
-    // 2. 生成临时 cpp
+    // 2.  cpp
     std::srand(static_cast<unsigned>(std::time(nullptr)));
     fs::path tmpDir = fs::temp_directory_path();
     fs::path tmpCpp = tmpDir / ("vox_" + std::to_string(std::rand()) + ".cpp");
@@ -909,7 +1035,7 @@ static bool compileToExe(const std::string& generated,
         out << generated;
     }
 
-    // 3. 寻找 g++ 和 runtime
+    // 3. ?g++ ?runtime
     fs::path gxx = gxxPath();
     if (gxx.empty() || !fs::exists(gxx)){
         errOut = "Error: g++ compiler not found.";
@@ -930,6 +1056,7 @@ static bool compileToExe(const std::string& generated,
     }
     if (runtimeDir.empty()) runtimeDir = findCodeDir(exeDir());
     if (runtimeDir.empty()) runtimeDir = findCodeDir(fs::current_path());
+    g_vox_runtime_dir = runtimeDir;
 
     if (runtimeDir.empty()){
         errOut = "Cannot find 'Code/' directory (vox_runtime.h not found).";
@@ -937,13 +1064,40 @@ static bool compileToExe(const std::string& generated,
         return false;
     }
 
-    // 4. 拼接基础编译参数
+    // Lib/Code ??UI ABI ?
+    {
+        fs::path stampFile = vox_cache_root() / ".libstamp";
+        std::string stamp = vox_hex64(vox_lib_stamp_hash(runtimeDir));
+        std::string oldStamp;
+        if (fs::exists(stampFile)) oldStamp = readFileText(stampFile);
+        if (oldStamp != stamp) {
+            std::error_code ec;
+            fs::remove_all(vox_cache_root() / "modules", ec);
+            fs::remove_all(vox_cache_root() / "pch", ec);
+            fs::create_directories(vox_cache_root(), ec);
+            std::ofstream sf(stampFile, std::ios::binary);
+            sf << stamp;
+        }
+    }
+
+    // ?1String ?size()/substr() 1?
+    //   vox_runtime.h ?/ PCH / DLL ?
+    unsigned long long rtHash = vox_fnv1a(
+        readFileText(runtimeDir / "vox_runtime.h"), 1469598103934665603ull);
+    // ?Lib/Code  voxWindowFor.h?
+    //   ?
+    for (const char* rel : { "fileFor.h", "window/voxWindowFor.h", "voxWindowFor.h", "debugFor.cpp" }) {
+        fs::path hp = runtimeDir / rel;
+        if (fs::exists(hp)) rtHash = vox_fnv1a(readFileText(hp), rtHash);
+    }
+
+    // 4. 
     std::string opFalg = optimize ? "-O2" : "-O0";
     if (!optimize) {
         opFalg += " -fno-stack-protector -fno-omit-frame-pointer -fno-threadsafe-statics";
     }
     
-    // ★ PCH flags：模块 PCH 与最终编译必须完全一致
+    // ?PCH flags?PCH D?
     std::string pchFlags = opFalg;
 #if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
     pchFlags += " -pthread";
@@ -952,7 +1106,7 @@ static bool compileToExe(const std::string& generated,
     if (guiMode) pchFlags += " -mwindows";
 #endif
 
-    // 5. 扫描依赖
+    // 5. 
     std::set<fs::path> includePaths;
     std::set<fs::path> libPaths;
     std::set<std::string> libNames;
@@ -1038,7 +1192,7 @@ static bool compileToExe(const std::string& generated,
         return false;
     }
 
-    // 6. 公共 include 参数（模块 PCH 和最终编译必须用同一套）
+    // 6. ?include ?PCH D?
     std::string includeFlags;
     includeFlags += " -I " + quoteArg(to_str(includeDir));
     includeFlags += " -I " + quoteArg(to_str(runtimeDir));
@@ -1053,15 +1207,27 @@ static bool compileToExe(const std::string& generated,
     }
     for (const auto& inc : includePaths) includeFlags += " -I " + quoteArg(to_str(inc));
 
-    // 7. ★ 模块部分 PCH 缓存
-    //    ProgramNode::toC() 在「模块 namespace 结束 / 程序主体开始」处记录了分界点。
-    //    分界点之前的内容只依赖 Lib，可以预编译成 .gch 复用；
-    //    每次构建只重新编译分界点之后的根文件代码。
+    // ??split 17vox run ?
+    //   7.5 ?useModulePCH=false?PCH 111?
+    //   ?~180MB ?.gch?10s + ?
+    bool willSplitBuild = false;
+    if (std::getenv("VOX_MODULE_OBJECTS")) {
+        // ?vox run / 111?vox build ?split vox_modules.cpp + vox_app.cpp
+        //   ?doBuild ?
+        //    false ??~180MB ?PCH?8~15s?
+        willSplitBuild = true;
+    }
+
+    // 7. ?17?PCH ?
+    //    ProgramNode::toC() ?namespace ?/ 1?
+    //    ?Lib?.gch ?
+    //    1?
+
     bool useModulePCH = false;
     fs::path moduleHpp, moduleGch;
     {
         std::size_t programSplit = vox_codegen_program_split();
-        if (!optimize && !skipCompile && programSplit > 0 && programSplit < generated.size()
+        if (!willSplitBuild && !optimize && !skipCompile && programSplit > 0 && programSplit < generated.size()
             && std::getenv("VOX_NO_PCH") == nullptr) {
             std::string modulePart  = generated.substr(0, programSplit);
             std::string programPart = generated.substr(programSplit);
@@ -1072,7 +1238,7 @@ static bool compileToExe(const std::string& generated,
             h = vox_fnv1a(includeFlags, h);
             h = vox_fnv1a_u64(vox_lib_stamp_hash(runtimeDir), h);
 
-            fs::path pchDir = fs::temp_directory_path() / "vox_cache" / "pch";
+            fs::path pchDir = vox_cache_root() / "pch";
             std::error_code ecPchDir;
             fs::create_directories(pchDir, ecPchDir);
 
@@ -1086,7 +1252,7 @@ static bool compileToExe(const std::string& generated,
                     mout << modulePart;
                     mout.close();
 
-                    // 先写临时文件再 rename，避免并发构建读到写了一半的 .gch
+                    // ?rename?.gch
                     fs::path tmpGch = moduleGch;
                     tmpGch += ".tmp";
                     std::error_code eTmp;
@@ -1114,7 +1280,7 @@ static bool compileToExe(const std::string& generated,
 
             useModulePCH = fs::exists(moduleGch);
             if (useModulePCH) {
-                // 临时 cpp 只写程序主体部分
+                // ?cpp 
                 std::ofstream out(tmpCpp, std::ios::binary);
                 if (out) {
                     out << programPart;
@@ -1127,8 +1293,10 @@ static bool compileToExe(const std::string& generated,
         }
     }
 
-    // 7.5 模块对象增量模式：vox_modules.cpp -> cache .o，vox_app.cpp 作为根 TU
+    // 7.5 1717vox_modules.cpp -> cache .ovox_app.cpp ?TU
     bool splitBuild = false;
+    bool modulesHaveLua = false;
+    fs::path cachedAppObj;
     if (std::getenv("VOX_MODULE_OBJECTS")) {
         fs::path modCpp = vox_split_dir(includeDir) / "vox_modules.cpp";
         fs::path appCpp = vox_split_dir(includeDir) / "vox_app.cpp";
@@ -1137,10 +1305,55 @@ static bool compileToExe(const std::string& generated,
             useModulePCH = false;
             moduleHpp.clear();
             tmpCpp = appCpp;
+            {
+                std::string mh = readFileText(vox_split_dir(includeDir) / "vox_modules.hpp");
+                if (mh.find("vox_lua_exec") != std::string::npos ||
+                    mh.find("luaFor.cpp") != std::string::npos) {
+                    modulesHaveLua = true;
+                }
+            }
         }
     }
 
-    // 8. 编译扩展自己的 C/C++ 源文件
+    // 8. ?C/C++ ?
+    // ?split ?PCHox_modules.hpp SDL/ffmpeg/freetype ?
+    //   g++  vox_modules.hpp.gch -include?
+    bool hasPrebuiltModules = false;
+    {
+        fs::path pbd = g_vox_runtime_dir / "prebuilt" / "modules";
+        std::error_code pe;
+        if (fs::exists(pbd, pe)) {
+            for (auto& e : fs::directory_iterator(pbd, pe)) {
+                if (e.path().extension() == ".o") { hasPrebuiltModules = true; break; }
+            }
+        }
+    }
+    //  prebuilt ?200MB ?
+    // vox_modules.hpp.gch?
+    if (splitBuild && !hasPrebuiltModules) {
+        fs::path splitHdr = vox_split_dir(includeDir) / "vox_modules.hpp";
+        if (fs::exists(splitHdr)) {
+            std::string hsrc = readFileText(splitHdr);
+            unsigned long long ph = vox_fnv1a(hsrc, 1469598103934665603ull);
+            ph = vox_fnv1a(pchFlags, ph);
+            ph = vox_fnv1a_u64(rtHash, ph);
+            fs::path pgch = splitHdr; pgch += ".gch";
+            fs::path phash = splitHdr; phash += ".gch.hash";
+            bool need = !fs::exists(pgch) || readFileText(phash) != vox_hex64(ph);
+            if (need) {
+                std::error_code er; fs::remove(pgch, er);
+                std::string pcmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
+                                 + " -DVOX_NO_STB_IMPL -x c++-header \"" + to_str(splitHdr) + "\" -o \"" + to_str(pgch) + "\"";
+                if (verbose) std::cout << "[PCH] building split module cache ...\n";
+                if (run_process(pcmd) == 0) {
+                    std::ofstream hf(phash, std::ios::binary); hf << vox_hex64(ph);
+                } else {
+                    std::error_code e2; fs::remove(pgch, e2);
+                }
+            }
+        }
+    }
+
     std::vector<fs::path> extensionObjects;
     for (const auto& src : extensionSources) {
         std::string ext = to_str(src.extension());
@@ -1166,7 +1379,12 @@ static bool compileToExe(const std::string& generated,
         extensionObjects.push_back(obj);
     }
 
+    // ?17app DLL  modules.o?Lib 17?
+    //   ?app DLL D?appSrc ?DLL?
+    unsigned long long splitModHash = 0;
+
     if (splitBuild) {
+        auto tMod = std::chrono::steady_clock::now();
         fs::path splitHdr = vox_split_dir(includeDir) / "vox_modules.hpp";
         fs::path splitGch = splitHdr; splitGch += ".gch";
         fs::path bundleDir = fs::path(runtimeDir) / ".voxcache" / "run" / "_shared";
@@ -1179,9 +1397,11 @@ static bool compileToExe(const std::string& generated,
         std::string hdrSrc = readFileText(splitHdr);
         unsigned long long hh = vox_fnv1a(hdrSrc, 1469598103934665603ull);
         hh = vox_fnv1a(pchFlags, hh);
+        hh = vox_fnv1a_u64(rtHash, hh);
         fs::path hhFile = splitGch; hhFile += ".hash";
         std::string oldHh = readFileText(hhFile);
-        bool needPch = !fs::exists(splitGch) || oldHh != vox_hex64(hh);
+        bool needPch = !hasPrebuiltModules &&
+                       (!fs::exists(splitGch) || oldHh != vox_hex64(hh));
         if (needPch) {
             std::error_code erg; fs::remove(splitGch, erg);
             std::string pchCmd2 = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
@@ -1191,7 +1411,7 @@ static bool compileToExe(const std::string& generated,
                 std::ofstream hhOut(hhFile, std::ios::binary); hhOut << vox_hex64(hh);
             }
         } else {
-            // header 内容没变，但刚被重写；让 gch 比 header 新，g++ 才会复用
+            // header  gch ?header g++ 
             std::error_code et; fs::last_write_time(splitGch, fs::file_time_type::clock::now(), et);
         }
         fs::path modCpp = vox_split_dir(includeDir) / "vox_modules.cpp";
@@ -1199,44 +1419,122 @@ static bool compileToExe(const std::string& generated,
         std::string modHdr = readFileText(vox_split_dir(includeDir) / "vox_modules.hpp");
         unsigned long long mh = vox_fnv1a(modHdr, 1469598103934665603ull);
         mh = vox_fnv1a(modSrc, mh);
-        // 模块对象只依赖模块源码/header/编译选项，不依赖项目目录。
-        // 这样不同项目可复用同一套标准库模块对象。
+        // 17?header/1?
+        // t691?
         mh = vox_fnv1a(pchFlags, mh);
-        fs::path modCacheDir = fs::temp_directory_path() / "vox_cache" / "modules";
+        mh = vox_fnv1a_u64(rtHash, mh);
+        fs::path modCacheDir = vox_cache_root() / "modules";
         std::error_code em; fs::create_directories(modCacheDir, em);
-        fs::path modObj = modCacheDir / (vox_hex64(mh) + ".o");
-        if (!fs::exists(modObj)) {
-            fs::path bundled = fs::path(runtimeDir) / ".voxcache" / "modules" / (vox_hex64(mh) + ".o");
-            std::error_code eb;
-            if (fs::exists(bundled)) fs::copy_file(bundled, modObj, fs::copy_options::overwrite_existing, eb);
-        }
-        if (!fs::exists(modObj)) {
-            std::string modCmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
-                               + " -c \"" + to_str(modCpp) + "\" -o \"" + to_str(modObj) + "\"";
-            if (verbose) std::cout << "[ModuleCache] building " << to_str(modObj) << "\n";
-            if (run_process(modCmd) != 0) {
-                errOut = "Failed to compile module implementation";
-                return false;
+        splitModHash = mh;
+
+        // ? namespace?
+        // ? namespace1?
+        //    TU 1?
+        auto modChunks = vox_split_module_chunks(modSrc);
+        std::vector<VoxCompileJob> compileJobs;
+        for (std::size_t ci = 0; ci < modChunks.size(); ++ci) {
+            unsigned long long ch = vox_fnv1a(modChunks[ci], 1469598103934665603ull);
+            ch = vox_fnv1a(pchFlags, ch);
+            ch = vox_fnv1a_u64(rtHash, ch);
+            fs::path chunkObj = modCacheDir / (vox_hex64(ch) + ".o");
+            fs::path prebuiltObj = g_vox_runtime_dir / "prebuilt" / "modules" / (vox_hex64(ch) + ".o");
+            if (fs::exists(prebuiltObj)) {
+                extensionObjects.push_back(prebuiltObj);
+                continue;
             }
-        } else if (verbose) {
-            std::cout << "[ModuleCache] hit " << to_str(modObj) << "\n";
+            if (!fs::exists(chunkObj)) {
+                fs::path chunkCpp = vox_split_dir(includeDir) / ("vox_modchunk_" + vox_hex64(ch) + ".cpp");
+                { std::ofstream co(chunkCpp, std::ios::binary); co << modChunks[ci]; }
+                bool isWindowChunk = modChunks[ci].find("namespace vox_mod_Code_window") != std::string::npos;
+                if (modChunks[ci].find("namespace vox_mod_Code_lua") != std::string::npos ||
+                    modChunks[ci].find("namespace vox_mod_lua") != std::string::npos) modulesHaveLua = true;
+                compileJobs.push_back({chunkCpp, chunkObj, " -DVOX_NO_STB_IMPL"});
+                if (verbose) std::cout << "[ModuleCache] building " << to_str(chunkObj) << "\n";
+            } else if (verbose) {
+                std::cout << "[ModuleCache] hit " << to_str(chunkObj) << "\n";
+            }
+            extensionObjects.push_back(chunkObj);
         }
-        extensionObjects.push_back(modObj);
+        // ?STB/FreeType ?TU PCH?
+        if (modSrc.find("vox_mod_Code_window") != std::string::npos) {
+            fs::path implSrc = vox_split_dir(includeDir) / "vox_stb_impl.cpp";
+            if (!fs::exists(implSrc)) {
+                std::ofstream is(implSrc, std::ios::binary);
+                is << "#include \"window/voxWindowFor.h\"\n";
+            }
+            unsigned long long ih = vox_fnv1a(readFileText(implSrc), 1469598103934665603ull);
+            ih = vox_fnv1a(pchFlags, ih);
+            ih = vox_fnv1a_u64(rtHash, ih);
+            fs::path implObj = modCacheDir / ("stb_" + vox_hex64(ih) + ".o");
+            fs::path prebuiltStb = g_vox_runtime_dir / "prebuilt" / "modules" / ("stb_" + vox_hex64(ih) + ".o");
+            if (!fs::exists(prebuiltStb)) {
+                // stb /flags
+                //  prebuilt  stb  7s 
+                fs::path pbd = g_vox_runtime_dir / "prebuilt" / "modules";
+                std::error_code se;
+                if (fs::exists(pbd, se)) {
+                    for (auto& e : fs::directory_iterator(pbd, se)) {
+                        std::string fn = to_str(e.path().filename());
+                        if (fn.rfind("stb_", 0) == 0 && e.path().extension() == ".o") {
+                            prebuiltStb = e.path(); break;
+                        }
+                    }
+                }
+            }
+            if (fs::exists(prebuiltStb)) {
+                extensionObjects.push_back(prebuiltStb);
+            } else {
+                if (!fs::exists(implObj)) {
+                    compileJobs.push_back({implSrc, implObj, ""});
+                }
+                extensionObjects.push_back(implObj);
+            }
+        }
+        // app ?TU 1?
+        if (std::getenv("VOX_RUN_MODE") == nullptr) {
+            std::string appSrc = readFileText(tmpCpp);
+            unsigned long long ah = vox_fnv1a(appSrc, 1469598103934665603ull);
+            ah = vox_fnv1a(pchFlags, ah);
+            ah = vox_fnv1a_u64(rtHash, ah);
+            cachedAppObj = modCacheDir / ("app_" + vox_hex64(ah) + ".o");
+            if (!fs::exists(cachedAppObj)) {
+                compileJobs.push_back({tmpCpp, cachedAppObj, " -DVOX_NO_STB_IMPL"});
+            }
+            extensionObjects.push_back(cachedAppObj);
+        }
+        if (!vox_compile_jobs_parallel(compileJobs, gxx, pchFlags, includeFlags,
+                                       vox_compile_workers(), "Failed to compile module implementation", errOut)) {
+            return false;
+        }
+        // ?stb ?prebuilt?
+        {
+            fs::path pbd = g_vox_runtime_dir / "prebuilt" / "modules";
+            std::error_code pe; fs::create_directories(pbd, pe);
+            for (const auto& job : compileJobs) {
+                std::string fn = to_str(job.obj.filename());
+                if (fn.find("app_") == 0) continue;   // app 
+                std::error_code ce;
+                fs::copy_file(job.obj, pbd / fn, fs::copy_options::overwrite_existing, ce);
+            }
+        }
+        if (vox_timing_on()) {
+            std::fprintf(stderr, "[timing] modbuild=%.2fs\n", vox_lap(tMod));
+        }
     }
 
-    // 9. 拼接最终编译命令
+    // 9. ?
     std::string cmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags;
 
-    if (fs::exists(gxx.parent_path() / ("ld.lld" + std::string(exeSuffix())))) {
-        cmd += " -fuse-ld=lld";
-    }
+    cmd += vox_lld_link_flags(gxx);
+    if (splitBuild) cmd += " -DVOX_NO_STB_IMPL";
 
     if (useModulePCH) {
         cmd += " -include \"" + to_str(moduleHpp) + "\"";
         cmd += " -Winvalid-pch";
     }
 
-    cmd += " \"" + to_str(tmpCpp) + "\"";
+    if (!cachedAppObj.empty()) cmd += " \"" + to_str(cachedAppObj) + "\"";
+    else                      cmd += " \"" + to_str(tmpCpp) + "\"";
     for (const auto& obj : extensionObjects) {
         cmd += " \"" + to_str(obj) + "\"";
     }
@@ -1246,7 +1544,7 @@ static bool compileToExe(const std::string& generated,
         if (fs::exists(minizC)) cmd += " \"" + to_str(minizC) + "\"";
     }
 
-    // 7. 资源文件
+    // 7. 
     std::string targetSys = pc.meta.targetSystem;
     if (targetSys.empty()) {
 #ifdef _WIN32
@@ -1264,7 +1562,7 @@ static bool compileToExe(const std::string& generated,
 
     if (!debug && targetSys == "windows") {
         tmpRc = tmpDir / ("vox_" + std::to_string(std::rand()) + ".rc");
-        // 资源 .o 按 RC 内容缓存；开发时反复构建不必每次跑 windres。
+        // ?.o ?RC D?windres?
         std::string verComma = "1,0,0,0";
         std::string v = pc.meta.version;
         std::replace(v.begin(), v.end(), '.', ',');
@@ -1304,8 +1602,8 @@ static bool compileToExe(const std::string& generated,
             }
         }
 
-        // 资源 .o 按 RC 内容缓存；开发时反复构建不必每次跑 windres。
-        fs::path resCacheDir = fs::temp_directory_path() / "vox_cache" / "res";
+        // ?.o ?RC D?windres?
+        fs::path resCacheDir = vox_cache_root() / "res";
         std::error_code ecResDir;
         fs::create_directories(resCacheDir, ecResDir);
         unsigned long long rh = vox_fnv1a(rcContent, 1469598103934665603ull);
@@ -1353,7 +1651,7 @@ static bool compileToExe(const std::string& generated,
         }
     }
 
-    // 8. 链接参数
+    // 8. 
     for (const auto& lib : libPaths) cmd += " -L \"" + to_str(lib) + "\"";
     
     if (!libNames.empty()) {
@@ -1365,7 +1663,7 @@ static bool compileToExe(const std::string& generated,
     cmd += " -o \"" + to_str(outExe) + "\"";
 
     #ifdef _WIN32
-        cmd += " -lopengl32 -lgdi32 -luser32 -lshell32 -lkernel32";
+        cmd += " -lopengl32 -lgdi32 -luser32 -lshell32 -lcomdlg32 -lkernel32";
         cmd += " -lole32 -loleaut32 -limm32 -lwinmm -lversion -luuid -ladvapi32 -lsetupapi -lwinhttp";
         if (guiMode) cmd += " -mwindows";
     #else
@@ -1392,16 +1690,36 @@ static bool compileToExe(const std::string& generated,
     };
 
     if (std::getenv("VOX_RUN_MODE") && splitBuild) {
+        auto tRunSplit = std::chrono::steady_clock::now();
         fs::path appMainSrc = vox_split_dir(includeDir) / "vox_app_main.cpp";
         fs::path appPrefix = vox_split_dir(includeDir) / "vox_app_prefix.hpp";
         fs::path appPrefixCpp = vox_split_dir(includeDir) / "vox_app_prefix.cpp";
         fs::path appDllCpp = vox_split_dir(includeDir) / "vox_app_dll.cpp";
         std::string prefix = readFileText(appPrefix);
-        bool fullApp = std::getenv("VOX_APP_FULL") != nullptr ||
+        bool noFullApp = std::getenv("VOX_NO_FULL_APP") != nullptr;
+        bool fullApp = !noFullApp && (std::getenv("VOX_APP_FULL") != nullptr ||
                        prefix.find("\nclass ") != std::string::npos ||
                        prefix.find("\nstruct ") != std::string::npos ||
-                       prefix.find("Exception") != std::string::npos;
-        std::string appSrc = readFileText(fullApp ? tmpCpp : appMainSrc);
+                       prefix.find("Exception") != std::string::npos);
+        //  ??app TU?8 ?240MB PCH?
+        if (!fullApp && !noFullApp) {
+            std::string ul = readFileText(vox_split_dir(includeDir) / "vox_app_units.txt");
+            std::istringstream us2(ul);
+            std::string ln2; int unitCount = 0;
+            while (std::getline(us2, ln2)) if (!ln2.empty()) unitCount++;
+            // app.cpp split==0 ullApp  app?
+            //  Lua  app ?modules ?unit ?
+            std::string appProbe = readFileText(vox_split_dir(includeDir) / "vox_app.cpp");
+            // 16 ?app TU?
+            // TU ?DLL ?I18N/Widow ?
+            if (unitCount > 0 && unitCount <= 16 && !modulesHaveLua &&
+                std::getenv("VOX_NO_APP_UNITY") != nullptr) {
+                fullApp = true;
+            }
+        }
+        // fullApp  TU ?generated  vox build ?
+        //  split app?
+        std::string appSrc = fullApp ? generated : readFileText(appMainSrc);
         std::string needle = "int main(int argc, char** argv) {";
         std::string repl =
 #if defined(_WIN32)
@@ -1414,43 +1732,174 @@ static bool compileToExe(const std::string& generated,
         std::string mainPart = appSrc.substr(mp);
         mainPart.replace(0, needle.size(), repl);
         if (fullApp) {
-            appSrc.replace(mp, needle.size(), repl);
             std::ofstream o(appDllCpp, std::ios::binary); o << appSrc;
         } else {
             std::ofstream o(appDllCpp, std::ios::binary); o << "#include \"vox_app_prefix.hpp\"\n" << mainPart;
-        }
 
+        }
         std::vector<fs::path> appUnits;
+        std::vector<VoxCompileJob> unitJobs;
+        bool appUnity = !fullApp && std::getenv("VOX_NO_APP_UNITY") == nullptr;
+        std::string unityUnits;
         if (!fullApp) {
             std::string unitList = readFileText(vox_split_dir(includeDir) / "vox_app_units.txt");
             std::istringstream us(unitList);
             std::string un;
             while (std::getline(us, un)) {
                 if (un.empty()) continue;
+                if (appUnity) {
+                    fs::path uf = vox_split_dir(includeDir) / un;
+                    std::string usrc = readFileText(uf);
+                    auto inc = usrc.find("#include \"vox_app_prefix.hpp\"");
+                    if (inc != std::string::npos) {
+                        auto eol = usrc.find('\n', inc);
+                        usrc.erase(inc, (eol == std::string::npos ? usrc.size() : eol + 1) - inc);
+                    }
+                    unityUnits += usrc + "\n";
+                    continue;
+                }
                 fs::path uf = vox_split_dir(includeDir) / un;
                 std::string usrc = readFileText(uf);
                 unsigned long long uh = vox_fnv1a(prefix, 1469598103934665603ull);
                 uh = vox_fnv1a(usrc, uh);
                 uh = vox_fnv1a(pchFlags, uh);
+                uh = vox_fnv1a_u64(rtHash, uh);
+                uh = vox_fnv1a(" -DVOX_NO_STB_IMPL -Winvalid-pch", uh);
                 fs::path uo = vox_split_dir(includeDir) / ("vox_app_unit_" + vox_hex64(uh) + ".o");
                 if (!fs::exists(uo)) {
-                    std::string uc = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
-                                   + " -DVOX_NO_STB_IMPL -c \"" + to_str(uf) + "\" -o \"" + to_str(uo) + "\"";
-                    if (runCompileCmd(uc) != 0) { errOut = "vox run: app unit failed"; return false; }
+                    unitJobs.push_back({uf, uo, " -DVOX_NO_STB_IMPL -Winvalid-pch"});
                 }
                 appUnits.push_back(uo);
             }
         }
+        if (!vox_compile_jobs_parallel(unitJobs, gxx, pchFlags, includeFlags,
+                                       vox_compile_workers(), "vox run: app unit failed", errOut)) {
+            return false;
+        }
+        if (appUnity) {
+            std::string unity = "#include \"vox_app_prefix.hpp\"\n";
+            unity += unityUnits;
+            unity += mainPart;
+            std::ofstream o(appDllCpp, std::ios::binary); o << unity;
+        }
+
+        double tUnits = vox_lap(tRunSplit);
 
         unsigned long long appH = vox_fnv1a(appSrc, 1469598103934665603ull);
         appH = vox_fnv1a(pchFlags, appH);
+        appH = vox_fnv1a_u64(rtHash, appH);
+        appH = vox_fnv1a_u64(splitModHash, appH);
+        {
+            const char* md = std::getenv("VOX_MODULE_DLL");
+            bool dllMode = md && std::string(md) == "1";
+            appH = vox_fnv1a(dllMode ? "moddll=1" : "moddll=0", appH);
+            appH = vox_fnv1a(fullApp ? "app=full" : "app=units", appH);
+            appH = vox_fnv1a(modulesHaveLua ? "lua=1" : "lua=0", appH);
+            appH = vox_fnv1a("appcache=4", appH);
+        }
         fs::path appDll = vox_split_dir(includeDir) / ("vox_app_" + vox_hex64(appH) + ".dll");
         fs::path appDllTmp = appDll; appDllTmp += ".tmp";
-        std::string dllCmd = cmd;
-        auto tp = dllCmd.find("\"" + to_str(tmpCpp) + "\"");
-        if (tp != std::string::npos) dllCmd.replace(tp, ("\"" + to_str(tmpCpp) + "\"").size(), "\"" + to_str(appDllCpp) + "\"");
-        {
-            {
+        bool dllReady = fs::exists(appDll);
+
+        // ?17S??DLL ?
+        //   ?DLL ?runner remove/rename ?
+        //   "cannot replace DLL"?
+        if (!dllReady) {
+            // ? DLL?+ vendor app ?import lib?
+            fs::path modDll = vox_split_dir(includeDir) / ("vox_modules_" + vox_hex64(splitModHash) + ".dll");
+            fs::path modImp = modDll; modImp += ".a";
+            bool moduleDllOk = false;
+            // indow  g_fonts / g_images ?inline static ?
+            // ?app/modules DLL 17117?
+            // ?VOX_MODULE_DLL=1 1?
+            bool wantModuleDll = false;
+            if (const char* md = std::getenv("VOX_MODULE_DLL")) {
+                if (std::string(md) == "1") wantModuleDll = true;
+            }
+            if (modulesHaveLua) wantModuleDll = false;
+            if (wantModuleDll) {
+                if (!fs::exists(modDll) || !fs::exists(modImp)) {
+                    std::string modCmd = cmd;
+                    auto tp = modCmd.find("\"" + to_str(tmpCpp) + "\"");
+                    if (tp != std::string::npos) modCmd.erase(tp, ("\"" + to_str(tmpCpp) + "\"").size());
+                    auto op = modCmd.find(" -o \"" + to_str(outExe) + "\"");
+                    if (op != std::string::npos) {
+                        modCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(),
+                            " -shared -Wl,--export-all-symbols -Wl,--out-implib=\"" + to_str(modImp)
+                            + "\" -o \"" + to_str(modDll) + "\"");
+                    }
+                    if (verbose) std::cout << "\nCompiling modules DLL: " << modCmd << std::endl;
+                    if (runCompileCmd(modCmd) == 0) moduleDllOk = true;
+                } else {
+                    moduleDllOk = true;
+                }
+            }
+
+            std::string dllCmd;
+            bool usedModuleDll = false;
+            if (fullApp) {
+                // ?TU app DLLtandalone ?cmd  modules/*.o?TU 
+                // ?.o?
+                auto stripObjArgs = [](const std::string& command) {
+                    std::string out;
+                    std::size_t i = 0;
+                    while (i < command.size()) {
+                        bool quoted = false;
+                        std::size_t start = i;
+                        if (command[i] == '"') { quoted = true; ++i; }
+                        while (i < command.size()) {
+                            if (quoted) {
+                                if (command[i] == '"') { ++i; break; }
+                            } else if (command[i] == ' ') {
+                                break;
+                            }
+                            ++i;
+                        }
+                        std::string tok = command.substr(start, i - start);
+                        std::string plain = tok;
+                        if (plain.size() >= 2 && plain.front() == '"' && plain.back() == '"')
+                            plain = plain.substr(1, plain.size() - 2);
+                        bool isObj = plain.size() > 2 &&
+                                     plain.compare(plain.size() - 2, 2, ".o") == 0;
+                        bool isStbObj = plain.find("stb_") != std::string::npos;
+                        bool isDuplicateModuleObj = isObj &&
+                            (plain.find("modules") != std::string::npos ||
+                             plain.find("vox_app_unit_") != std::string::npos);
+                        if (!isDuplicateModuleObj || isStbObj) {
+                            if (!out.empty()) out += " ";
+                            out += tok;
+                        }
+                        while (i < command.size() && command[i] == ' ') ++i;
+                    }
+                    return out;
+                };
+                dllCmd = stripObjArgs(cmd) + " -s";
+                fs::path rtPch = g_vox_runtime_dir / "prebuilt" / "vox_runtime_pch.hpp";
+                if (fs::exists(rtPch) && fs::exists(rtPch.string() + ".gch")) {
+                    dllCmd += " -include \"" + to_str(rtPch) + "\" -Winvalid-pch";
+                }
+                auto tp = dllCmd.find("\"" + to_str(tmpCpp) + "\"");
+                if (tp != std::string::npos) dllCmd.replace(tp, ("\"" + to_str(tmpCpp) + "\"").size(), "\"" + to_str(appDllCpp) + "\"");
+                auto op = dllCmd.find(" -o \"" + to_str(outExe) + "\"");
+                if (op != std::string::npos) dllCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(), " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\"");
+            } else if (moduleDllOk) {
+                dllCmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
+                       + vox_lld_link_flags(gxx)
+                       + " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\""
+                       + " \"" + to_str(appDllCpp) + "\"";
+                for (const auto& uo : appUnits) dllCmd += " \"" + to_str(uo) + "\"";
+                dllCmd += " \"" + to_str(modImp) + "\"";
+                usedModuleDll = true;
+            } else {
+                dllCmd = cmd;
+                if (appUnity) {
+                    dllCmd += " -fabi-version=0";
+                    fs::path rtPch = g_vox_runtime_dir / "prebuilt" / "vox_runtime_pch.hpp";
+                    if (fs::exists(rtPch) && fs::exists(rtPch.string() + ".gch"))
+                        dllCmd += " -include \"" + to_str(rtPch) + "\" -Winvalid-pch";
+                }
+                auto tp = dllCmd.find("\"" + to_str(tmpCpp) + "\"");
+                if (tp != std::string::npos) dllCmd.replace(tp, ("\"" + to_str(tmpCpp) + "\"").size(), "\"" + to_str(appDllCpp) + "\"");
                 std::string src = "\"" + to_str(appDllCpp) + "\"";
                 auto sp = dllCmd.find(src);
                 if (sp != std::string::npos) {
@@ -1458,17 +1907,49 @@ static bool compileToExe(const std::string& generated,
                     for (const auto& uo : appUnits) extra += " \"" + to_str(uo) + "\"";
                     dllCmd.insert(sp + src.size(), extra);
                 }
+                auto op = dllCmd.find(" -o \"" + to_str(outExe) + "\"");
+                if (op != std::string::npos) dllCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(), " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\"");
+            }
+            if (verbose) std::cout << "\nCompiling run DLL: " << dllCmd << std::endl;
+            auto tLink = std::chrono::steady_clock::now();
+            int rc = runCompileCmd(dllCmd);
+            if (rc != 0 && usedModuleDll) {
+                //  DLL  app ?
+                dllCmd = cmd;
+                auto tp = dllCmd.find("\"" + to_str(tmpCpp) + "\"");
+                if (tp != std::string::npos) dllCmd.replace(tp, ("\"" + to_str(tmpCpp) + "\"").size(), "\"" + to_str(appDllCpp) + "\"");
+                std::string src = "\"" + to_str(appDllCpp) + "\"";
+                auto sp = dllCmd.find(src);
+                if (sp != std::string::npos) {
+                    std::string extra;
+                    for (const auto& uo : appUnits) extra += " \"" + to_str(uo) + "\"";
+                    dllCmd.insert(sp + src.size(), extra);
+                }
+                auto op = dllCmd.find(" -o \"" + to_str(outExe) + "\"");
+                if (op != std::string::npos) dllCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(), " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\"");
+                rc = runCompileCmd(dllCmd);
+            }
+            if (rc != 0) { errOut = "vox run: DLL compile failed"; return false; }
+            if (vox_timing_on()) {
+                std::fprintf(stderr, "[timing] units=%.2fs link=%.2fs fullApp=%d\n",
+                             tUnits, vox_lap(tLink), (int)fullApp);
+            }
+            { std::error_code er; fs::remove(appDll, er); fs::rename(appDllTmp, appDll, er); if (er) { errOut = "vox run: cannot replace DLL"; return false; } }
+        } else if (vox_timing_on()) {
+            std::fprintf(stderr, "[timing] units=0.00s link=0.00s fullApp=%d (reuse-dll)\n", (int)fullApp);
+        }
+
+        // manifest ?-hot t691
+        // ??
+        fs::path manifest = vox_split_dir(includeDir) / "vox_app.manifest";
+        {
+            std::string want = to_str(appDll);
+            if (readFileText(manifest) != want) {
+                fs::path manifestTmp = manifest; manifestTmp += ".tmp";
+                { std::ofstream mf(manifestTmp, std::ios::binary); mf << want; }
+                std::error_code er; fs::remove(manifest, er); fs::rename(manifestTmp, manifest, er);
             }
         }
-        auto op = dllCmd.find(" -o \"" + to_str(outExe) + "\"");
-        if (op != std::string::npos) dllCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(), " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\"");
-        if (verbose) std::cout << "\nCompiling run DLL: " << dllCmd << std::endl;
-        if (runCompileCmd(dllCmd) != 0) { errOut = "vox run: DLL compile failed"; return false; }
-        { std::error_code er; fs::remove(appDll, er); fs::rename(appDllTmp, appDll, er); if (er) { errOut = "vox run: cannot replace DLL"; return false; } }
-        fs::path manifest = vox_split_dir(includeDir) / "vox_app.manifest";
-        fs::path manifestTmp = manifest; manifestTmp += ".tmp";
-        { std::ofstream mf(manifestTmp, std::ios::binary); mf << to_str(appDll); }
-        { std::error_code er; fs::remove(manifest, er); fs::rename(manifestTmp, manifest, er); }
         if (std::getenv("VOX_HOT_CHILD")) return true;
 
 #if defined(_WIN32)
@@ -1486,13 +1967,18 @@ static bool compileToExe(const std::string& generated,
         setenv("VOX_APP_DLL", to_str(appDll).c_str(), 1);
         setenv("VOX_APP_MANIFEST", to_str(vox_split_dir(includeDir) / "vox_app.manifest").c_str(), 1);
 #endif
-        fs::path hostCpp = fs::temp_directory_path() / "vox_cache" / "vox_runner.cpp";
+        fs::path hostCpp = vox_cache_root() / "vox_runner.cpp";
         fs::create_directories(hostCpp.parent_path());
         {
             std::ofstream h(hostCpp, std::ios::binary);
             h << R"CPP(
 #include <cstdio>
 #include <string>
+#include <thread>
+#include <fstream>
+#include <sstream>
+#include <iostream>
+#include <chrono>
 #ifdef _WIN32
 #include <windows.h>
 static void vox_hot_log(const char* msg) {
@@ -1536,14 +2022,48 @@ int main(int argc, char** argv) {
     bool hot = hotEnv && hotEnv[0] == '1';
     DWORD parentPid = 0;
     if (const char* pp = getenv("VOX_PARENT_PID")) parentPid = (DWORD)atoi(pp);
+    // ?闁活亜顑夊Λ顒勬偑濡ゅ绐楅柣鏍ㄥ劶缁绘绮欑€ｅ墎绀剉ox 缂傚倹鐗為惁?--hot 闁烩晜鍨奸～瀣闯椤帞绀嗛梺顐犲灩閸ゎ參宕ユ惔顖滅runner 闊洤鎳橀妴蹇曟崉閻旂儤绲婚梺顐犲灩閸?
+    //   闁告熬绠戦崹顖炴偨閵婏箑鐓?Ctrl+C 濞戞柨顑呴幃妤€銆掗崨濠傜亞缂佹劖顨呰ぐ娑欐交濡粯銇熼柣顐緛缁辨繃绋夌€ｂ晜涓㈡繛?鐎点倝缂氱换鏇熷濮橆剚绀?
+    //   "vox_runner_*.exe 婵繐绲藉﹢顏呮交閹邦垼鏀? ?copy 濠㈡儼绮剧憴锕傛晬閸у獰ror 13闁?
+    if (parentPid) {
+        std::thread([parentPid]() {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                HANDLE ph = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parentPid);
+                if (!ph) ExitProcess(0);
+                DWORD w = WaitForSingleObject(ph, 0);
+                CloseHandle(ph);
+                if (w == 0) ExitProcess(0);
+            }
+        }).detach();
+    }
     for (;;) {
         vox_read_manifest(mp, path, MAX_PATH);
         WIN32_FILE_ATTRIBUTE_DATA before;
         if (mp && *mp) GetFileAttributesExA(mp, GetFileExInfoStandard, &before);
         else GetFileAttributesExA(path, GetFileExInfoStandard, &before);
         vox_hot_log("load");
+        std::string errLog = std::string(path) + ".err.txt";
+        DeleteFileA(errLog.c_str());
+        _putenv_s("VOX_GLOBAL_ERROR_LOG", errLog.c_str());
         HMODULE h = LoadLibraryA(path);
-        if (!h) { vox_hot_log("load-failed"); std::fprintf(stderr, "vox run: cannot load %s (error %lu)\n", path, GetLastError()); return 1; }
+        if (!h) {
+            DWORD err = GetLastError();
+            vox_hot_log("load-failed");
+            {
+                std::ifstream ef(errLog.c_str(), std::ios::binary);
+                if (ef) {
+                    std::stringstream ss; ss << ef.rdbuf();
+                    std::string txt = ss.str();
+                    if (!txt.empty()) std::cerr << txt << std::endl;
+                }
+            }
+            DeleteFileA(errLog.c_str());
+            std::fprintf(stderr, "vox run: cannot load %s (error %lu)\n", path, err);
+            return 1;
+        }
+        DeleteFileA(errLog.c_str());
+
         using Fn = int(*)(int, char**);
         Fn f = (Fn)GetProcAddress(h, "vox_user_main");
         vox_hot_log("run");
@@ -1557,7 +2077,7 @@ int main(int argc, char** argv) {
         for (int tick = 0; tick < 50; ++tick) {
             Sleep(200);
             if (parentPid) {
-                HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parentPid);
+                HANDLE ph = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parentPid);
                 if (!ph) return rc;
                 DWORD w = WaitForSingleObject(ph, 0);
                 CloseHandle(ph);
@@ -1591,13 +2111,13 @@ int main(int argc, char** argv) {
         }
         std::string hostSrc = readFileText(hostCpp);
         unsigned long long hh = vox_fnv1a(hostSrc, 1469598103934665603ull);
-        fs::path hostCacheDir = fs::temp_directory_path() / "vox_cache" / "host";
+        fs::path hostCacheDir = vox_cache_root() / "host";
         std::error_code eh; fs::create_directories(hostCacheDir, eh);
         fs::path hostExe = hostCacheDir / (vox_hex64(hh) + exeSuffix());
         if (!fs::exists(hostExe)) {
-            std::string hostCmd = "\"" + to_str(gxx) + "\" -std=c++20 -O0 \"" + to_str(hostCpp) + "\" -o \"" + to_str(hostExe) + "\"";
+            std::string hostCmd = "\"" + to_str(gxx) + "\" -std=c++20 -O0 " + vox_lld_link_flags(gxx) + " \"" + to_str(hostCpp) + "\" -o \"" + to_str(hostExe) + "\"";
 #ifdef _WIN32
-            hostCmd += " -luser32";
+            hostCmd += " -luser32 -pthread";
 #else
             hostCmd += " -ldl";
 #endif
@@ -1617,7 +2137,7 @@ int main(int argc, char** argv) {
         if (verbose) std::cout << "\nCompiling: " << cmd << std::endl;
         ret = runCompileCmd(cmd);
 
-        // ★ 模块 PCH 万一失效（比如 g++ 版本/flags 变化）：回退到完整编译
+        // ?17 PCH ?g++ ?flags ?
         if (ret != 0 && useModulePCH) {
             std::ofstream fb(tmpCpp, std::ios::binary);
             if (fb) { fb << generated; fb.close(); }
@@ -1633,7 +2153,7 @@ int main(int argc, char** argv) {
             if (verbose) std::cout << "[PCH] fallback: compiling without module cache\n";
             ret = runCompileCmd(fallbackCmd);
 
-            // 回退成功说明缓存已损坏：删掉 .gch，下次重新生成
+            //  .gch?
             if (ret == 0) {
                 std::error_code e;
                 fs::remove(moduleGch, e);
@@ -1642,7 +2162,7 @@ int main(int argc, char** argv) {
     }
 
     std::error_code ec;
-    fs::remove(tmpCpp, ec);
+    if (!std::getenv("VOX_KEEP_TMP")) fs::remove(tmpCpp, ec);
     if (!tmpRc.empty()) fs::remove(tmpRc, ec);
     if (!tmpRes.empty() && !resCached) fs::remove(tmpRes, ec);
 
@@ -1651,7 +2171,7 @@ int main(int argc, char** argv) {
         return false;
     }
 
-    // 9. 跨平台打包
+    // 9. ?
     if (!debug && targetSys == "macos" && guiMode) {
         fs::path appDir = outExe.parent_path() / (pc.meta.name + ".app");
         fs::path contentsDir = appDir / "Contents";
@@ -1717,7 +2237,7 @@ int main(int argc, char** argv) {
         std::ofstream out(desktopFile); out << desktopContent;
     }
 
-    // 10. 拷贝 DLL
+    // 10. ?DLL
     if (copyDlls) {
         for (const auto& binDir : dllDirs) {
             for (const auto& entry : fs::directory_iterator(binDir)){
@@ -1728,7 +2248,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 11. 写入缓存
+    // 11. 
     if (!debug && ret == 0 && fs::exists(outExe) && !cacheExe.empty()) {
         fs::copy_file(outExe, cacheExe, fs::copy_options::overwrite_existing, ec);
     }
@@ -1736,7 +2256,7 @@ int main(int argc, char** argv) {
 }
 
 // ============================================================
-// 子命令
+// ?
 // ============================================================
 static int cmdHelp(){
     std::cout <<
@@ -1744,13 +2264,14 @@ static int cmdHelp(){
         "Usage:\n"
         "  vox run <file.vox> [options]    Compile and run immediately\n"
         "    -v, --verbose [mode]  Print detailed logs (modes: source, ast, c, all)\n"
-        "    -w, --window                  Copy dependency DLLs\n"
+        "    -w, --window                  Copy dependency DLLs (see 'vox build'; 'vox run'\n"
+        "                                  loads them from Lib/Code/vendor via PATH)\n"
         "    -g, --gui                     Build as GUI app\n"
         "    -O, --op                      Enable O2 optimization\n\n"
         "    -d, --debug                   Fast debug build: skip cache, resource embedding,\n"
         "                                  packaging; add -fno-stack-protector for faster iteration\n"
         "    --hot                         Run through a persistent DLL runner and watch changes\n"
-    "    --nowarning                   suppress all warnings\n"
+        "    --nowarning                   suppress all warnings\n"
         "    -k, --keepgoing               List all type errors at once\n\n"
         "  vox build <file.vox|exe> [options] Compile into a distributable package\n"
         "    -s, --standalone              Static link (single executable if possible)\n"
@@ -1766,7 +2287,9 @@ static int cmdHelp(){
         "    --dev <name>                  Add a developer\n\n"
         "    --nowarning                   suppress all warnings\n\n"
         "  vox template <tmpl> <name>      Create a new project from template\n"
-        "  vox install-extension [path]  Install Vox VSCode extension (.vsix)\n"
+        "  vox fmt <file.v> [--check] [--stdout]  Format a Vox source file\n"
+        "  vox lint <file.v> [--fix]       Check/fix naming (camelCase/PascalCase)\n"
+        "  vox install-extension [path]    Install Vox VSCode extension (.vsix)\n"
         "  vox config <key> [value]        Set or view config (e.g. cpp <path>)\n"
         "  vox cpp <MinGW-root>            Alias for config cpp\n"
         "  vox warm                        Prebuild standard module objects/PCH\n"
@@ -1803,12 +2326,12 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
         return 1;
     }
     
-    // 1. 复制模板目录
+    // 1. ?
     std::error_code ec;
     fs::copy(tmplDir, targetDir, fs::copy_options::recursive, ec);
     if (ec) { std::cerr << "Copy failed: " << ec.message() << "\n"; return 1; }
     
-    // 2. 替换代码里的占位符 __PROJECT_NAME__
+    // 2. ?__PROJECT_NAME__
     for (auto& p : fs::recursive_directory_iterator(targetDir)) {
         if (p.is_regular_file()) {
             std::string content = readFileText(p.path());
@@ -1818,14 +2341,14 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
                     content.replace(pos, 16, projName);
                     pos += projName.length();
                 }
-                // ★ 加上 std::ios::binary，防止 Windows 下 \r\n 变成 \r\r\n
+                // ??std::ios::binary?Windows ?\r\n ?\r\r\n
                 std::ofstream out(p.path(), std::ios::binary);
                 out << content;
             }
         }
     }
 
-    // 3. 自动生成 vox.json
+    // 3.  vox.json
     fs::path targetJson = targetDir / "vox.json";
     fs::path targetToml = targetDir / "vox.toml";
     if (!fs::exists(targetJson) && !fs::exists(targetToml)) {
@@ -1834,7 +2357,7 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
         std::string url = gConfig.count("company-url") ? gConfig["company-url"] : "unknown";
         std::string devs = gConfig.count("developers") ? gConfig["developers"] : "Your Name";
         
-        // 处理开发者列表
+        // ?
         std::string devJson = "[";
         std::stringstream ss(devs);
         std::string dev;
@@ -1850,17 +2373,17 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
         }
         devJson += "]";
 
-        // ★ 处理图标：三级查找（全局配置 > exe目录默认 > 模板自带）
-        std::string finalIconJson = "\"\""; // 默认为空
+        // ? > exe > ?
+        std::string finalIconJson = "\"\""; // 
         fs::path srcIcon;
         
-        // 1. 优先从全局配置读取
+        // 1. 
         if (gConfig.count("icon")) {
             srcIcon = fs::path(gConfig["icon"]);
             if (!srcIcon.is_absolute()) srcIcon = exeDir() / srcIcon;
         }
         
-        // 2. 如果没配置，从 exe 目录下找默认的 "Vox Logo.ico"
+        // 2. ?exe ?"Vox Logo.ico"
         if (!fs::exists(srcIcon)) {
             std::vector<std::string> defaultNames = {"Vox Logo.ico", "vox logo.ico", "Vox Logo.png", "vox logo.png", "icon.ico"};
             for (const auto& name : defaultNames) {
@@ -1871,7 +2394,7 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
             }
         }
         
-        // 3. 如果 exe 目录下也没有，看看模板里是不是自带了
+        // 3. ?exe 1?
         if (!fs::exists(srcIcon)) {
             std::vector<std::string> tmplNames = {"Vox Logo.ico", "vox logo.ico", "Vox Logo.png", "vox logo.png"};
             for (const auto& name : tmplNames) {
@@ -1882,7 +2405,7 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
             }
         }
         
-        // 如果找到了图标，拷贝到新项目并写入 JSON
+        // ?JSON
         if (fs::exists(srcIcon)) {
             std::string iconName = to_str(srcIcon.filename());
             fs::path dstIcon = targetDir / iconName;
@@ -1913,17 +2436,18 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
     return 0;
 }
 
-// 内部公共构建逻辑
+// ?
 static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bool showAst, bool showC, bool window, bool gui, bool optimize, bool standalone, const MetaData& cliMeta, bool doRun, bool debug) {
-    // 开发运行默认使用模块对象增量；vox build 仍走单 TU。
-    if (!optimize && !standalone && std::getenv("VOX_MODULE_OBJECTS") == nullptr) {
+    // Avox build ?TU?
+    if (!optimize && !standalone && std::getenv("VOX_HOT") &&
+        std::getenv("VOX_MODULE_OBJECTS") == nullptr) {
 #if defined(_WIN32)
         _putenv_s("VOX_MODULE_OBJECTS", "1");
 #else
         setenv("VOX_MODULE_OBJECTS", "1", 1);
 #endif
     }
-    if (doRun) {
+    if (doRun && std::getenv("VOX_HOT")) {
 #if defined(_WIN32)
         _putenv_s("VOX_RUN_MODE", "1");
 #else
@@ -1931,7 +2455,7 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
 #endif
         if (std::getenv("VOX_SPLIT_DIR") == nullptr) {
             std::string abs = to_str(fs::absolute(fileStr));
-            fs::path dir = fs::temp_directory_path() / "vox_cache" / "run" / "_shared";
+            fs::path dir = vox_cache_root() / "run" / "_shared";
             std::error_code de; fs::create_directories(dir, de);
             std::string ds = to_str(dir);
 #if defined(_WIN32)
@@ -1940,6 +2464,21 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             setenv("VOX_SPLIT_DIR", ds.c_str(), 1);
 #endif
         }
+        // ?t6917??VOX_SPLIT_DIR ?
+        //   "cannot open output file ... No such file or directory"?
+        {
+            const char* sd = std::getenv("VOX_SPLIT_DIR");
+            if (sd && *sd) {
+                std::error_code de;
+                fs::create_directories(fs::path(sd), de);
+            }
+        }
+    }
+    // --window ?`vox build` `vox run` ?runner?
+    // ?DLL ?PATH ?Lib/Code/vendor ?
+    if (doRun && window && std::getenv("VOX_HOT_CHILD") == nullptr) {
+        std::cout << "[vox] note: 'vox run' loads dependency DLLs from Lib/Code/vendor via PATH, "
+                     "so --window copies nothing. Use 'vox build --window' to copy them next to the exe.\n";
     }
 
 
@@ -1991,9 +2530,9 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
 
         auto afterParse = std::chrono::steady_clock::now();
 
-        // ★ -k 收集到的错误：先把 warning 倒出来，再倒 error，然后收工
+        // ?-k S?warning ?error?
         if (doRun && !parser.errors().empty()){
-            // ★ 统一出口：不足一个换行就补，多出来的不管
+            // ?
             auto emit = [](const std::string& s){
                 if (s.empty()) return;
                 std::cerr << s;
@@ -2044,7 +2583,7 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             std::cout << "\nAST:\n" << ast->toString() << std::endl;
         }
 
-        // ★ 这一步也套上 try：-k 时把它的错误并入同一批
+        // ??try?k 1?
         try {
             parser.typeCheckProgram(ast);
         } catch (const CompileError& e){
@@ -2057,6 +2596,7 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             if (e.caretCol() >= 0){
                 std::string cl(e.caretCol(), ' '); cl += '^';
                 for (int i = 1; i < e.caretLen(); ++i) cl += '~';
+
                 os << "    " << cl << "\n";
             }
             std::cerr << os.str();
@@ -2064,8 +2604,33 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             return 1;
         }
 
+        auto afterType = std::chrono::steady_clock::now();
         generated = ast->toC();
-        
+        auto afterCodegen = std::chrono::steady_clock::now();
+
+        // ?vox build ?modules + app ?TU17
+        if (std::getenv("VOX_MODULE_OBJECTS") && std::getenv("VOX_RUN_MODE") == nullptr) {
+            if (auto prog = std::dynamic_pointer_cast<ProgramNode>(ast)) {
+                std::size_t split = vox_codegen_program_split();
+                if (split >= generated.size()) {
+                    std::ofstream h(vox_split_dir(includeDir) / "vox_modules.hpp", std::ios::binary);
+                    std::ofstream c(vox_split_dir(includeDir) / "vox_modules.cpp", std::ios::binary);
+                    if (h && c) {
+                        h << prog->toCModuleHeader();
+                        c << prog->toCModuleImpl();
+                        std::ofstream app(vox_split_dir(includeDir) / "vox_app.cpp", std::ios::binary);
+                        app << "#include \"vox_modules.hpp\"\n\n";
+                        app << prog->toCRootEnums() << "\n";
+                        app << prog->toCRootExceptionClasses() << "\n";
+                        app << prog->toCRootForwardDecls() << "\n";
+                        app << prog->toCRootSignals() << "\n";
+                        app << prog->toCRootUsings() << "\n";
+                        app << prog->toCRootNamespaces() << "\n";
+                    }
+                }
+            }
+        }
+
         if (std::getenv("VOX_DUMP_SPLIT") || std::getenv("VOX_MODULE_OBJECTS")) {
             std::size_t split = vox_codegen_program_split();
             if (split < generated.size()) {
@@ -2094,6 +2659,8 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
                         { std::ofstream c(pc, std::ios::binary); c << "#include \"vox_app_prefix.hpp\"\n\n" << prog->toCRootImpl(); }
                         std::ofstream um(vox_split_dir(includeDir) / "vox_app_units.txt", std::ios::binary);
                         int ui = 0;
+                        // ??const 1?
+                        const std::set<std::string> constFieldClasses = prog->constFieldClassNames();
                         for (const auto& stmt : prog->statements){
                             std::string code; std::string cn;
                             if (stmt->isClassLike(cn)) code = stmt->toCImpl();
@@ -2102,7 +2669,15 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
                                 for (const auto& p : fn->params) if (p.isVariadic) variadicFn = true;
                                 if (!fn->isExtern && fn->body && fn->templateParams.empty() && !variadicFn) code = fn->toC();
                             } else if (auto var = std::dynamic_pointer_cast<VariableDeclNode>(stmt)){
-                                code = var->toC();
+                                // ?E?main ?
+                                //   ?`Window c = init();` vox run ?DLL ?
+                                //   DllMainloader lockSDL ?
+                                //   loader lock???
+                                if (var->isGlobal) {
+                                    code = prog->globalStorageToC(*var, constFieldClasses, "");
+                                } else {
+                                    code = var->toC();
+                                }
                                 for (std::size_t p = 0; (p = code.find("[=]", p)) != std::string::npos; ) code.replace(p, 3, "[]");
                                 for (std::size_t p = 0; (p = code.find("[&]", p)) != std::string::npos; ) code.replace(p, 3, "[]");
                             } else if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(stmt)){
@@ -2151,6 +2726,16 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
         for (const auto& w : parser.warnings()) {
             std::cerr << (g_color_enabled ? "\033[33m" : "") << w << (g_color_enabled ? "\033[0m" : "") << "\n";
         }
+
+        if (vox_timing_on()) {
+            auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b){
+                return std::chrono::duration<double>(b - a).count();
+            };
+            std::fprintf(stderr, "[timing] lex=%.2f parse=%.2f type=%.2f codegen=%.2f files=%.2f\n",
+                         ms(stageStart, afterLex), ms(afterLex, afterParse),
+                         ms(afterParse, afterType), ms(afterType, afterCodegen),
+                         ms(afterCodegen, std::chrono::steady_clock::now()));
+        }
     } catch (const CompileError& e){
         std::string typeName = (e.kind() >= 0 && e.kind() < (int)exceptions.size()) ? exceptions[e.kind()] : "UnknownException";
         std::cout << (g_color_enabled ? "\033[1;31m" : "") << "Traceback:\n  File <" << e.path() << "> line " << e.line() << "\033[0m\n";
@@ -2179,12 +2764,17 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
     fs::path outExe = srcAbs;
     outExe.replace_extension(exeSuffix());
     if (std::getenv("VOX_RUN_MODE")) {
-        outExe = vox_split_dir(includeDir) / ("vox_runner" + std::string(exeSuffix()));
+        unsigned long long rh = vox_fnv1a(to_str(srcAbs), 1469598103934665603ull);
+        outExe = vox_split_dir(includeDir) / ("vox_runner_" + vox_hex64(rh) + exeSuffix());
     }
 
     std::string err;
+    auto tCompile = std::chrono::steady_clock::now();
     if (!compileToExe(generated, outExe, includeDir, searchDirs, err, verbose, window, gui, optimize, standalone, pc, debug)){
         std::cerr << err << "\n"; return 1;
+    }
+    if (vox_timing_on()) {
+        std::fprintf(stderr, "[timing] compile=%.2fs\n", vox_lap(tCompile));
     }
 
     if (doRun && std::getenv("VOX_HOT") && !std::getenv("VOX_HOT_CHILD")) {
@@ -2200,9 +2790,8 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             if (f) f << s << "\n";
         };
         void* hotHost = nullptr;
+        auto launchHost = [&]() -> void* {
 #if defined(_WIN32)
-        _putenv_s("VOX_PARENT_PID", std::to_string(GetCurrentProcessId()).c_str());
-        {
             std::string hs = "\"" + to_str(outExe) + "\"";
             int wlen = MultiByteToWideChar(CP_UTF8, 0, hs.c_str(), -1, NULL, 0);
             std::wstring wcmd(wlen, 0);
@@ -2210,22 +2799,27 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             STARTUPINFOW si = {0}; si.cb = sizeof(si);
             PROCESS_INFORMATION pi = {0};
             if (CreateProcessW(NULL, &wcmd[0], NULL, NULL, 1, 0, NULL, NULL, &si, &pi)) {
-                hotHost = pi.hProcess;
                 CloseHandle(pi.hThread);
+                return pi.hProcess;
             }
-        }
+            return nullptr;
 #else
-        std::string launch = "\"" + to_str(outExe) + "\" &";
-        std::system(launch.c_str());
+            std::string launch = "\"" + to_str(outExe) + "\" &";
+            std::system(launch.c_str());
+            return nullptr;
 #endif
+        };
+#if defined(_WIN32)
+        _putenv_s("VOX_PARENT_PID", std::to_string(GetCurrentProcessId()).c_str());
+#endif
+        hotHost = launchHost();
         std::error_code te;
         auto last = fs::last_write_time(srcAbs, te);
-        std::cout << "[vox hot] watching " << fileStr << "\n";
+        fs::path manifestPath = vox_split_dir(includeDir) / "vox_app.manifest";
+        std::cout << "[vox hot] watching " << fileStr << "\n" << std::flush;
         for (;;) {
 #if defined(_WIN32)
-            #if defined(_WIN32)
             if (hotHost && WaitForSingleObject(hotHost, 0) == 0) return 0;
-#endif
 #endif
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
             std::error_code ce;
@@ -2233,6 +2827,11 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             if (ce || now == last) continue;
             last = now;
             hotAppend("watch-trigger");
+
+            std::error_code me;
+            auto manifestBefore = fs::last_write_time(manifestPath, me);
+            auto tRebuild = std::chrono::steady_clock::now();
+
 #if defined(_WIN32)
             _putenv_s("VOX_HOT_CHILD", "1");
 #else
@@ -2247,7 +2846,55 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
 #else
             unsetenv("VOX_HOT_CHILD");
 #endif
-            if (rc != 0) std::cerr << "[vox hot] rebuild failed\n";
+            if (rc != 0) {
+                std::cerr << "[vox hot] rebuild failed\n";
+                continue;
+            }
+            double secs = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - tRebuild).count();
+            char secBuf[64];
+            std::snprintf(secBuf, sizeof(secBuf), "%.1f", secs);
+
+            // ??manifest ??
+            std::error_code me2;
+            auto manifestAfter = fs::last_write_time(manifestPath, me2);
+            if (!me2 && !me && manifestAfter == manifestBefore) {
+                std::cout << "[vox hot] no code change (" << secBuf << "s), app kept running\n"
+                          << std::flush;
+                continue;
+            }
+
+#if defined(_WIN32)
+            // ??vox_user_main ?
+            //   ?runner?DLL ?
+            if (hotHost) {
+                TerminateProcess(hotHost, 0);
+                WaitForSingleObject(hotHost, 5000);
+                CloseHandle(hotHost);
+                hotHost = nullptr;
+            }
+            // ??DLL?DLL ?manifest ?--hot ?MB
+            {
+                std::ifstream mf(manifestPath);
+                std::string keep;
+                std::getline(mf, keep);
+                std::error_code re;
+                fs::path sd = vox_split_dir(includeDir);
+                for (auto& e : fs::directory_iterator(sd, re)) {
+                    std::string fn = to_str(e.path().filename());
+                    if (fn.rfind("vox_app_", 0) == 0 && fn.size() > 4 &&
+                        fn.substr(fn.size() - 4) == ".dll" &&
+                        to_str(e.path()) != keep) {
+                        std::error_code r2;
+                        fs::remove(e.path(), r2);
+                    }
+                }
+            }
+            hotHost = launchHost();
+            std::cout << "[vox hot] rebuilt in " << secBuf << "s, restarted\n" << std::flush;
+#else
+            std::cout << "[vox hot] rebuilt in " << secBuf << "s\n" << std::flush;
+#endif
         }
     }
 
@@ -2265,7 +2912,24 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             if (verbose) std::cout << "Running...\n";
             std::string runCommand = "\"" + to_str(outExe) + "\"";
 
-            int runResult = run_process(runCommand, includeDir, gxxPath().parent_path());
+#if defined(_WIN32)
+            // ?exe  vendor ?DLL  PATH
+            {
+                std::string dp;
+                auto add = [&](const fs::path& p) {
+                    std::error_code ec;
+                    if (fs::exists(p, ec)) dp += to_str(p) + ";";
+                };
+                add(g_vox_runtime_dir / "vendor" / "SDL3" / "install" / "bin");
+                add(g_vox_runtime_dir / "vendor" / "SDL3" / "x86_64-w64-mingw32" / "bin");
+                add(g_vox_runtime_dir / "vendor" / "ffmpeg" / "bin");
+                if (const char* oldPath = std::getenv("PATH")) dp += oldPath;
+                _putenv_s("PATH", dp.c_str());
+            }
+#endif
+            int runResult = run_process(runCommand,
+                fs::path(fileStr).parent_path(),
+                gxxPath().parent_path());
 
             std::cerr << "[vox] executable exit code: " << runResult << "\n";
 
@@ -2274,7 +2938,9 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             std::cout << "Cross-compiled to " << target << ". Cannot run on " << currentSys << ".\n";
         }
     } else {
-        std::cout << "Build succeeded: " << to_str(outExe) << "\n";
+        // ?--hot ?"Build succeeded"?rebuild ?
+        if (std::getenv("VOX_HOT_CHILD") == nullptr)
+            std::cout << "Build succeeded: " << to_str(outExe) << "\n";
     }
     return 0;
 }
@@ -2405,7 +3071,7 @@ static int cmdBuildBundle(const fs::path& outFile, const fs::path& exePath,
     out.write(magic, 8);
     
     out.close();
-    std::cout << "✅ Standalone executable created: " << to_str(outFile) << "\n";
+    std::cout << "?Standalone executable created: " << to_str(outFile) << "\n";
     std::cout << "   Bundled " << index.size() << " resources.\n";
     return 0;
 }
@@ -2422,21 +3088,21 @@ static int cmdRun(const std::string& fileStr, bool verbose, bool showSource, boo
 }
 
 static int cmdWarm(bool verbose) {
-    fs::path dir = fs::temp_directory_path() / "vox_cache" / "warm";
+    fs::path dir = vox_cache_root() / "warm";
     std::error_code ec; fs::create_directories(dir, ec);
     fs::path src = dir / "warm.v";
     { std::ofstream o(src, std::ios::binary); o << "using Code;\nDebug.log(\"warm\");\n"; }
     int rc = doBuild(to_str(src), verbose, false, false, false, false, false, false, false, MetaData(), false, true);
     if (rc != 0) return rc;
 
-    fs::path split = fs::temp_directory_path() / "vox_cache" / "run" / "_shared";
+    fs::path split = vox_cache_root() / "run" / "_shared";
     fs::path bundle = exeDir() / "Lib" / "Code" / ".voxcache";
     std::error_code ce; fs::create_directories(bundle / "modules", ce); fs::create_directories(bundle / "run" / "_shared", ce);
     for (const auto& name : {"vox_modules.hpp", "vox_modules.hpp.gch", "vox_modules.hpp.gch.hash"}) {
         fs::path f = split / name;
         if (fs::exists(f)) fs::copy_file(f, bundle / "run" / "_shared" / name, fs::copy_options::overwrite_existing, ce);
     }
-    fs::path modSrc = fs::temp_directory_path() / "vox_cache" / "modules";
+    fs::path modSrc = vox_cache_root() / "modules";
     std::size_t n = 0;
     if (fs::exists(modSrc)) for (const auto& e : fs::directory_iterator(modSrc)) {
         if (!e.is_regular_file() || e.path().extension() != ".o") continue;
@@ -2449,6 +3115,430 @@ static int cmdWarm(bool verbose) {
 
 static int cmdBuild(const std::string& fileStr, bool verbose, bool showSource, bool showAst, bool showC, bool window, bool gui, bool optimize, bool standalone, const MetaData& cliMeta) {
     return doBuild(fileStr, verbose, showSource, showAst, showC, window, gui, optimize, standalone, cliMeta, false, false);
+}
+
+// ============================================================
+// vox fmt?
+// ============================================================
+static bool voxWriteTextFile(const fs::path& p, const std::string& text){
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out << text;
+    return true;
+}
+
+static std::string voxFmtTokText(const Token& t){
+    return t.raw.empty() ? t.value : t.raw;
+}
+
+static std::vector<Token> voxFmtLexForCompare(const std::string& src){
+    Lexer lx(src, "<fmt-verify>");
+    lx.emitComments(true);
+    std::vector<Token> v = lx.tokenize();
+    if (!v.empty() && v.back().type == TokenType::END) v.pop_back();
+    // ?ref const ?const ref?
+    std::vector<Token> out;
+    out.reserve(v.size());
+    for (std::size_t i = 0; i < v.size();){
+        if (v[i].type == TokenType::KwRef && i + 1 < v.size() &&
+            v[i + 1].type == TokenType::KwConst){
+            out.push_back(v[i + 1]);
+            out.push_back(v[i]);
+            i += 2;
+        } else {
+            out.push_back(v[i]);
+            i++;
+        }
+    }
+    return out;
+}
+
+static std::string voxFmtNormComment(const std::string& raw){
+    if (raw.rfind("//", 0) == 0){
+        std::string body = raw.size() > 2 ? raw.substr(2) : "";
+        while (!body.empty() && (body.back() == ' ' || body.back() == '\t')) body.pop_back();
+        if (!body.empty() && body[0] != ' ') body = " " + body;
+        return "//" + body;
+    }
+    // ?trim
+    std::string out, line;
+    for (char ch : raw){
+        if (ch == '\n'){
+            while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            out += line; out += '\n'; line.clear();
+        } else line += ch;
+    }
+    while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    out += line;
+    return out;
+}
+
+// ??token 17??
+static bool voxFmtTokensEqual(const std::string& a, const std::string& b, bool allowBraces = false){
+    auto A = voxFmtLexForCompare(a);
+    auto B = voxFmtLexForCompare(b);
+    if (allowBraces){
+        auto strip = [](std::vector<Token>& v){
+            v.erase(std::remove_if(v.begin(), v.end(), [](const Token& t){
+                return t.type == TokenType::LBrace || t.type == TokenType::RBrace;
+            }), v.end());
+        };
+        strip(A);
+        strip(B);
+    }
+    if (A.size() != B.size()) return false;
+    for (std::size_t i = 0; i < A.size(); ++i){
+        if (A[i].type != B[i].type) return false;
+        if (A[i].type == TokenType::Comment){
+            if (voxFmtNormComment(voxFmtTokText(A[i])) !=
+                voxFmtNormComment(voxFmtTokText(B[i]))) return false;
+        } else if (voxFmtTokText(A[i]) != voxFmtTokText(B[i])){
+            return false;
+        }
+    }
+    return true;
+}
+
+// ?--check / --diff ?
+static std::vector<std::string> voxFmtReasons(const std::string& src, const std::string& out){
+    std::vector<std::string> reasons;
+    bool srcNL = !src.empty() && src.back() == '\n';
+    bool outNL = !out.empty() && out.back() == '\n';
+    if (!srcNL && outNL) reasons.push_back("missing trailing newline");
+    if (src.find('\r') != std::string::npos) reasons.push_back("CRLF line endings");
+
+    auto split = [](const std::string& s){
+        std::vector<std::string> v;
+        std::string cur;
+        for (char c : s){
+            if (c == '\n'){ v.push_back(cur); cur.clear(); }
+            else if (c != '\r') cur += c;
+        }
+        if (!cur.empty()) v.push_back(cur);
+        return v;
+    };
+    auto A = split(src), B = split(out);
+    std::size_t n = std::max(A.size(), B.size());
+    int changed = 0;
+    for (std::size_t k = 0; k < n; ++k){
+        std::string a = k < A.size() ? A[k] : "";
+        std::string b = k < B.size() ? B[k] : "";
+        if (a != b) changed++;
+    }
+    if (changed > 0) reasons.push_back(std::to_string(changed) + " line(s) changed");
+    return reasons;
+}
+
+static void voxFmtPrintDiff(const std::string& file, const std::string& src, const std::string& out){
+    auto split = [](const std::string& s){
+        std::vector<std::string> v;
+        std::string cur;
+        for (char c : s){
+            if (c == '\n'){ v.push_back(cur); cur.clear(); }
+            else if (c != '\r') cur += c;
+        }
+        if (!cur.empty()) v.push_back(cur);
+        return v;
+    };
+    auto A = split(src), B = split(out);
+    std::size_t n = std::max(A.size(), B.size());
+    int shown = 0;
+    for (std::size_t k = 0; k < n; ++k){
+        std::string a = k < A.size() ? A[k] : "";
+        std::string b = k < B.size() ? B[k] : "";
+        if (a == b) continue;
+        if (shown == 0) std::cout << "--- " << file << " ---\n";
+        if (shown >= 40){
+            std::cout << "... (diff truncated)\n";
+            break;
+        }
+        if (!a.empty()) std::cout << "- " << a << "\n";
+        if (!b.empty()) std::cout << "+ " << b << "\n";
+        ++shown;
+    }
+    bool srcNL = !src.empty() && src.back() == '\n';
+    bool outNL = !out.empty() && out.back() == '\n';
+    if (!srcNL && outNL){
+        if (shown == 0) std::cout << "--- " << file << " ---\n";
+        std::cout << "+ (add trailing newline)\n";
+    }
+}
+
+static int cmdFmt(const std::vector<std::string>& files, bool checkOnly, bool toStdout, bool verifyOnly, bool braces, bool diffMode){
+    int rc = 0;
+    bool anyChanged = false;
+    for (const auto& f : files){
+        fs::path p = u8Path(ansiToUtf8(f));
+        if (!fs::exists(p)){
+            std::cerr << "vox fmt: file not found: " << f << "\n";
+            rc = 1;
+            continue;
+        }
+        std::string src = readFileText(p);
+        std::string out;
+        try {
+            out = VoxFormatter::format(src, braces);
+        } catch (const CompileError& e){
+            std::cout << "Traceback:\n  File <" << e.path() << "> line " << e.line() << "\n";
+            std::cout << "    " << e.code() << "\n";
+            std::cout << e.message() << "\n";
+            rc = 1;
+            continue;
+        }
+        // ?1 token
+        if (!voxFmtTokensEqual(src, out, braces)){
+            std::cerr << "vox fmt: internal check failed (tokens changed): " << f << "\n";
+            rc = 1;
+            continue;
+        }
+        if (toStdout){
+            std::cout << out;
+            continue;
+        }
+        if (out == src){
+            std::cout << (verifyOnly ? "ok: " : "unchanged: ") << f << "\n";
+            continue;
+        }
+        anyChanged = true;
+        auto reasons = voxFmtReasons(src, out);
+        std::string suffix;
+        for (const auto& r : reasons){
+            suffix += suffix.empty() ? " (" : ", ";
+            suffix += r;
+        }
+        if (!suffix.empty()) suffix += ")";
+        if (verifyOnly){
+            std::cout << "format ok: " << f << suffix << "\n";
+        } else if (diffMode){
+            voxFmtPrintDiff(f, src, out);
+            std::cout << "would format: " << f << suffix << "\n";
+        } else if (checkOnly){
+            std::cout << "would format: " << f << suffix << "\n";
+        } else if (!voxWriteTextFile(p, out)){
+            std::cerr << "vox fmt: cannot write " << f << "\n";
+            rc = 1;
+        } else {
+            std::cout << "formatted: " << f << suffix << "\n";
+        }
+    }
+    if ((checkOnly || diffMode) && anyChanged && rc == 0) rc = 1;
+    return rc;
+}
+
+// ============================================================
+// vox lint?/ ?
+// ============================================================
+static std::string voxLintSplitPart(const std::string& p){
+    std::string out;
+    for (char c : p) out += (char)std::tolower((unsigned char)c);
+    return out;
+}
+
+static std::string voxLintCamel(const std::string& s){
+    std::vector<std::string> parts;
+    std::string cur;
+    for (char c : s){
+        if (c == '_'){ parts.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    parts.push_back(cur);
+    std::string out;
+    for (std::size_t k = 0; k < parts.size(); ++k){
+        if (parts[k].empty()) continue;
+        std::string p = voxLintSplitPart(parts[k]);
+        if (k > 0 && out.empty()){ p[0] = (char)std::toupper((unsigned char)p[0]); }
+        else if (k > 0){ p[0] = (char)std::toupper((unsigned char)p[0]); }
+        out += p;
+    }
+    return out.empty() ? s : out;
+}
+
+static std::string voxLintPascal(const std::string& s){
+    std::vector<std::string> parts;
+    std::string cur;
+    for (char c : s){
+        if (c == '_'){ parts.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    parts.push_back(cur);
+    std::string out;
+    for (auto& part : parts){
+        if (part.empty()) continue;
+        std::string p = voxLintSplitPart(part);
+        p[0] = (char)std::toupper((unsigned char)p[0]);
+        out += p;
+    }
+    return out.empty() ? s : out;
+}
+
+static bool voxLintNeedsRename(const std::string& s){
+    if (s.size() < 2) return false;
+    if (s[0] == '_') return false;
+    bool hasUnderscore = s.find('_') != std::string::npos;
+    bool hasAlpha = false, allUpper = true;
+    for (char c : s){
+        if (!std::isalpha((unsigned char)c)) continue;
+        hasAlpha = true;
+        if (std::islower((unsigned char)c)) allUpper = false;
+    }
+    if (hasUnderscore) return true;
+    if (hasAlpha && allUpper && s.size() >= 4) return true;
+    return false;
+}
+
+static bool voxLintIsKeywordName(const std::string& name){
+    try {
+        Lexer lx(name, "<lint>");
+        auto t = lx.tokenize();
+        return t.empty() || t[0].type != TokenType::Identifier;
+    } catch (...){
+        return true;
+    }
+}
+
+struct VoxLintId {
+    std::string name;
+    int line;
+    int col;
+    std::size_t offset;
+};
+
+static int cmdLint(const std::vector<std::string>& files, bool fix){
+    int rc = 0;
+    for (const auto& f : files){
+        fs::path p = u8Path(ansiToUtf8(f));
+        if (!fs::exists(p)){
+            std::cerr << "vox lint: file not found: " << f << "\n";
+            rc = 1;
+            continue;
+        }
+        std::string src = readFileText(p);
+        std::vector<Token> toks;
+        try {
+            Lexer lx(src, "<lint>");
+            lx.emitComments(true);
+            toks = lx.tokenize();
+        } catch (const CompileError& e){
+            std::cout << "Traceback:\n  File <" << e.path() << "> line " << e.line() << "\n";
+            std::cout << "    " << e.code() << "\n" << e.message() << "\n";
+            rc = 1;
+            continue;
+        }
+
+        // ?
+        std::vector<std::size_t> lineStart{0};
+        for (std::size_t k = 0; k < src.size(); ++k){
+            if (src[k] == '\n') lineStart.push_back(k + 1);
+        }
+        auto offsetOf = [&](int line, int col) -> std::size_t {
+            if (line <= 0 || (std::size_t)line > lineStart.size()) return std::string::npos;
+            return lineStart[(std::size_t)line - 1] + (std::size_t)std::max(0, col);
+        };
+
+        // class / interface / enum / struct ?
+        std::set<std::string> typeNames;
+        for (std::size_t i = 0; i + 1 < toks.size(); ++i){
+            TokenType t = toks[i].type;
+            if ((t == TokenType::KwClass || t == TokenType::KwInterface ||
+                 t == TokenType::KwEnum || t == TokenType::KwStruct) &&
+                toks[i + 1].type == TokenType::Identifier){
+                typeNames.insert(toks[i + 1].value);
+            }
+        }
+
+        // S?using / from ?
+        std::vector<VoxLintId> ids;
+        std::set<std::string> names;
+        bool stmtStart = true;
+        bool inImport = false;
+        int parenDepth = 0;
+        for (std::size_t i = 0; i < toks.size(); ++i){
+            const Token& t = toks[i];
+            if (t.type == TokenType::Comment) continue;
+            if (t.type == TokenType::END) break;
+            if (t.type == TokenType::Semicolon && parenDepth == 0){
+                stmtStart = true;
+                inImport = false;
+                continue;
+            }
+            if (t.type == TokenType::LParen) parenDepth++;
+            if (t.type == TokenType::RParen) parenDepth = std::max(0, parenDepth - 1);
+            if (stmtStart && (t.type == TokenType::Using || t.type == TokenType::KwFrom)){
+                inImport = true;
+            }
+            if (t.type == TokenType::Identifier){
+                if (!inImport){
+                    std::size_t off = offsetOf(t.line, t.col);
+                    if (off != std::string::npos){
+                        ids.push_back({t.value, t.line, t.col, off});
+                        names.insert(t.value);
+                    }
+                }
+                stmtStart = false;
+                continue;
+            }
+            if (t.type == TokenType::LBrace || t.type == TokenType::RBrace){
+                stmtStart = true;
+                continue;
+            }
+            stmtStart = false;
+        }
+
+        std::map<std::string, std::string> rename;
+        bool conflict = false;
+        std::set<std::string> seen;
+        for (const auto& id : ids){
+            if (!seen.insert(id.name).second) continue;
+            if (rename.count(id.name)) continue;
+            if (!voxLintNeedsRename(id.name)) continue;
+            bool isType = typeNames.count(id.name) > 0;
+            std::string proposed = isType ? voxLintPascal(id.name) : voxLintCamel(id.name);
+            if (proposed == id.name) continue;
+            if (voxLintIsKeywordName(proposed)){
+                std::cout << f << ":" << id.line << ": error: cannot rename '" << id.name
+                          << "' to '" << proposed << "' (reserved word)\n";
+                conflict = true;
+                continue;
+            }
+            if (names.count(proposed) && proposed != id.name){
+                std::cout << f << ":" << id.line << ": error: cannot rename '" << id.name
+                          << "' to '" << proposed << "': name already used\n";
+                conflict = true;
+                continue;
+            }
+            rename[id.name] = proposed;
+        }
+
+        for (const auto& id : ids){
+            auto it = rename.find(id.name);
+            if (it == rename.end()) continue;
+            std::cout << f << ":" << id.line << ": warning: '" << id.name
+                      << "' should be '" << it->second << "'\n";
+        }
+
+        if (fix && !conflict && !rename.empty()){
+            // ?token 
+            std::vector<std::pair<std::size_t, std::pair<std::string, std::string>>> reps;
+            for (const auto& id : ids){
+                auto it = rename.find(id.name);
+                if (it == rename.end()) continue;
+                reps.push_back({id.offset, {id.name, it->second}});
+            }
+            std::sort(reps.begin(), reps.end(),
+                      [](const auto& a, const auto& b){ return a.first > b.first; });
+            for (const auto& r : reps){
+                if (r.first + r.second.first.size() > src.size()) continue;
+                if (src.compare(r.first, r.second.first.size(), r.second.first) != 0) continue;
+                src.replace(r.first, r.second.first.size(), r.second.second);
+            }
+            if (!voxWriteTextFile(p, src)){ std::cerr << "vox lint: cannot write " << f << "\n"; rc = 1; }
+            else std::cout << "fixed: " << f << "\n";
+        } else if (!rename.empty()){
+            rc = 1;
+        }
+        if (conflict) rc = 1;
+    }
+    return rc;
 }
 
 int main(int argc, char** argv){
@@ -2527,9 +3617,9 @@ int main(int argc, char** argv){
             }
         };
 
-        // `vox install-extension`            → 查找 ./extensions 和 exe 同级的 extensions
-        // `vox install-extension <dir>`      → 查找指定目录里的 .vsix
-        // `vox install-extension <file.vsix>`→ 直接安装指定文件
+        // `vox install-extension`            ??./extensions ?exe ?extensions
+        // `vox install-extension <dir>`      ?17?.vsix
+        // `vox install-extension <file.vsix>`?1?
         if (argc >= 3) {
             fs::path p = u8Path(ansiToUtf8(argv[2]));
             if (fs::exists(p) && fs::is_regular_file(p) && p.extension() == ".vsix") {
@@ -2582,10 +3672,10 @@ int main(int argc, char** argv){
             int ret = std::system(cmd.c_str());
             
             if (ret == 0) {
-                std::cout << "✅ Extension installed successfully!\n"
+                std::cout << "?Extension installed successfully!\n"
                              "   Please restart VSCode or reload the window to take effect.\n";
             } else {
-                std::cerr << "❌ Failed to install extension.\n";
+                std::cerr << "?Failed to install extension.\n";
                 return 1;
             }
         }
@@ -2695,9 +3785,9 @@ int main(int argc, char** argv){
             else if (isBuild && a == "-o" && i + 1 < argc) bundleExeName = fs::path(ansiToUtf8(argv[++i]));
             else if (a == "-I" && i + 1 < argc) g_extraSearchDirs.push_back(ansiToUtf8(argv[++i]));
             else if (a.rfind("-I", 0) == 0 && a.size() > 2) g_extraSearchDirs.push_back(a.substr(2));
-            else if (a == "--nowarning") g_noWarning = true;                        // ★
+            else if (a == "--nowarning") g_noWarning = true;                        // ?
             else if (a == "--keepgoing" || a == "-k" || a == "--keep-going")
-                g_keepGoing = true;                                                 // ★
+                g_keepGoing = true;                                                 // ?
             else if (file.empty()) file = a;
             else { std::cerr << "Unexpected arg: " << a << "\n"; return 1; }
         }
@@ -2748,12 +3838,12 @@ int main(int argc, char** argv){
             Lexer lexer(code, to_str(srcAbs));
             std::vector<Token> tokens = lexer.tokenize();
             Parser parser(tokens, code, to_str(srcAbs), to_str(srcDir), nullptr, searchDirs);
-            voxApplyParserFlags(parser, /*allowKeepGoing=*/false);  // ★ build 首错即停
+            voxApplyParserFlags(parser, /*allowKeepGoing=*/false);  // ?build 
             AstNodePtr ast = parser.parse();
 
-            // ★ 和 `vox run` 保持一致：必须跑完整的语义检查。
-            //   否则顶层全局变量不会被改名成 vox_g_xxx，生成的 C++ 会报
-            //   'xxx was not declared in this scope'。
+            // ??`vox run` ?
+            //   E vox_g_xxx C++ ?
+            //   'xxx was not declared in this scope'?
             parser.typeCheckProgram(ast);
 
             if (showAst) {
@@ -2772,10 +3862,29 @@ int main(int argc, char** argv){
         } catch (const CompileError& e) {
             std::string typeName = (e.kind() >= 0 && e.kind() < (int)exceptions.size()) ? exceptions[e.kind()] : "UnknownException";
             std::cout << (g_color_enabled ? "\033[1;31m" : "") << "Traceback:\n  File <" << e.path() << "> line " << e.line() << "\033[0m\n";
-            std::cout << "    " << e.code() << "\n";
+            // tab  4  caret 
+            std::string codeLine = e.code();
+            std::string expanded;
+            int caretCol = e.caretCol() >= 0 ? e.caretCol() : 0;
+            int visualCol = 0;
+            for (int i = 0; i < (int)codeLine.size(); ++i){
+                char ch = codeLine[i];
+                if (ch == '\t'){
+                    expanded += "    ";
+                    if (i < caretCol) visualCol += 4;
+                } else {
+                    expanded += ch;
+                    if (i < caretCol) visualCol += 1;
+                }
+            }
+            // 
+            //  tab/ caret 
+            int quotedLen = 0;
+            std::cout << "    " << expanded << "\n";
             if (e.caretCol() >= 0) {
-                std::string cl(e.caretCol(), ' '); cl += '^';
-                for (int i = 1; i < e.caretLen(); ++i) cl += '~';
+                std::string cl(visualCol, ' '); cl += '^';
+                int caretLen = e.caretLen() > 0 ? e.caretLen() : 1;
+                for (int i = 1; i < caretLen; ++i) cl += '~';
                 std::cout << "    \033[1;31m" << cl << "\033[0m\n";
             }
             std::cout << "\033[1;31m" << typeName << "\033[0m: " << e.message() << "\n";
@@ -2812,9 +3921,74 @@ int main(int argc, char** argv){
         return cmdWarm(true);
     }
 
+    if (sub == "lint") {
+        bool fix = false;
+        std::vector<std::string> files;
+        for (int i = 2; i < argc; ++i){
+            std::string a = argv[i];
+            if (a == "-h" || a == "--help"){
+                std::cout << "Usage: vox lint <file.v> [--fix]\n\n"
+                             "Checks naming (camelCase for variables/functions, PascalCase for\n"
+                             "class/interface/enum names).\n\n"
+                             "Options:\n"
+                             "  --fix    Rename offending identifiers in this file (file-local)\n";
+                return 0;
+            }
+            else if (a == "--fix") fix = true;
+            else if (!a.empty() && a[0] == '-'){
+                std::cerr << "vox lint: unknown option " << a << "\n";
+                return 1;
+            }
+            else files.push_back(a);
+        }
+        if (files.empty()){
+            std::cerr << "Usage: vox lint <file.v> [--fix]\n";
+            return 1;
+        }
+        return cmdLint(files, fix);
+    }
+
+    if (sub == "fmt") {
+        bool checkOnly = false, toStdout = false, verifyOnly = false, braces = false, diffMode = false;
+        std::vector<std::string> files;
+        for (int i = 2; i < argc; ++i){
+            std::string a = argv[i];
+            if (a == "-h" || a == "--help"){
+                std::cout << "Usage: vox fmt <file.v> [options]\n\n"
+                             "Options:\n"
+                             "  --check     Do not write; exit 1 when the file would change\n"
+                             "  --diff      Show the changes that --check would apply\n"
+                             "  --stdout    Print the formatted source to stdout\n"
+                             "  --verify    Only check that formatting is token-safe\n"
+                             "  --braces    Add braces around single-statement if/else/loop bodies\n\n"
+                             "Examples:\n"
+                             "  vox fmt main.v\n"
+                             "  vox fmt game.v --check\n"
+                             "  vox fmt game.v --diff\n"
+                             "  vox fmt main.v --stdout > formatted.v\n";
+                return 0;
+            }
+            else if (a == "--check") checkOnly = true;
+            else if (a == "--diff") diffMode = true;
+            else if (a == "--stdout") toStdout = true;
+            else if (a == "--verify") verifyOnly = true;
+            else if (a == "--braces") braces = true;
+            else if (!a.empty() && a[0] == '-'){
+                std::cerr << "vox fmt: unknown option " << a << "\n";
+                return 1;
+            }
+            else files.push_back(a);
+        }
+        if (files.empty()){
+            std::cerr << "Usage: vox fmt <file.v> [--check] [--diff] [--stdout] [--verify] [--braces]\n";
+            return 1;
+        }
+        return cmdFmt(files, checkOnly, toStdout, verifyOnly, braces, diffMode);
+    }
+
     if (sub == "clean") {
         std::error_code ec;
-        fs::path cacheDir = fs::temp_directory_path() / "vox_cache";
+        fs::path cacheDir = vox_cache_root();
         fs::remove_all(cacheDir, ec);
         
         std::vector<fs::path> searchDirs = {

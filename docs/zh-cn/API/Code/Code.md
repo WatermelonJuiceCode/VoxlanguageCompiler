@@ -65,15 +65,29 @@ foreach (int i; i in rangeReverse(5, 0)) {
 
 ```vox
 File empty = new File();                    // 空路径占位
-File doc = new File("docs/readme.md");      // 指向一个路径，此时不碰磁盘
+File doc = new File("docs/readme.md");      // 默认：相对 .v 源文件目录
+File runFile = new File("save.json", true); // true：相对可执行文件运行目录（CWD）
 ```
+
+`File(path, useExecutionDir=false)`：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `path` | — | 文件或目录路径 |
+| `useExecutionDir` | `false` | `false` 时相对路径按 `.v` 源文件目录解析；`true` 时保持相对 CWD（运行目录） |
+
+默认模式会作用于 `isExists` / `readAll` / `write` / `create` / `remove` 等**所有**操作；即使文件还不存在，`create()`/`write()` 也会落在源文件目录。若源文件目录在运行机器上不存在（例如已发布的 exe），会自动退回 CWD。
+
+`resolvedPath()` 返回当前模式解析后的真实路径，便于调试。
 
 ### 3.1 查询
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `path()` | `string` | 当前保存的路径 |
+| `path()` | `string` | 当前保存的路径（原始写法） |
+| `resolvedPath()` | `string` | 按当前模式解析后的真实路径 |
 | `isExists()` | `bool` | 是否存在；打包进 exe 的资源也算存在 |
+| `isEmpty()` | `bool` | 文件不存在或大小为 0 时为 `true`；目录返回 `false` |
 | `isDir()` | `bool` | 是否目录 |
 | `isFile()` | `bool` | 是否普通文件 |
 | `size()` | `int` | 文件字节数；读取失败返回 `0` |
@@ -89,6 +103,7 @@ File doc = new File("docs/readme.md");      // 指向一个路径，此时不碰
 | `readAll()` | `string` | 整个文件按 UTF-8 文本读取 |
 | `readBytes()` | `List<int>` | 原始字节，处理图片/压缩包等二进制数据 |
 | `lines()` | `FinalList<string>` | 按行拆分（行尾的 `\n` 会被去掉） |
+| `lineCount()` | `int` | 统计总行数，不把每行都读进列表，适合几万行大文件 |
 | `chars()` | `List<char>` | 按字符读取 |
 
 读取类方法在文件打不开时会抛 `FileNotFoundException` / `IOException`；文件不存在时不会静默返回空串。

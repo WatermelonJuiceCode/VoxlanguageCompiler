@@ -157,3 +157,21 @@ d["a"] = 9;      // ❌ Vox 编译期错误
 ```
 
 `test-104.v` 全量通过：`ALL PASS: 208 tests`。
+
+## 容器转字符串
+
+`List` / `FinalList` / `Dict` / `FinalDict` 都实现了 `_string_()`，可以直接转换：
+
+```vox
+List<int> a = [1, 2, 3];
+FinalList<string> b = ["x", "y"];
+Dict<string, int> c = {};
+FinalDict<string, int> d = {};
+
+Debug.log((string)a);   // [1, 2, 3]
+Debug.log((string)b);   // [x, y]
+Debug.log((string)c);   // {key: value, ...}
+Debug.log((string)d);
+```
+
+嵌套容器也会递归展开；元素本身有 `_string_()` 时优先使用它。

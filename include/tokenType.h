@@ -57,6 +57,7 @@ enum TokenType{
     KwSignal,
     KwWeak,
     KwCanAppend, KwAppend, KwOther, KwFriend, KwAsync, KwAwait, 
+    KwFrom,
     NullCoalescing,
 
     True, False,

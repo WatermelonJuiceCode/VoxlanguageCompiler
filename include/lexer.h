@@ -21,6 +21,14 @@ public:
         _pos = 0;
         _line = 1;
 
+        // 跳过 UTF-8 BOM（PowerShell Set-Content / 部分编辑器会写入）
+        if (_text.size() >= 3 &&
+            (unsigned char)_text[0] == 0xEF &&
+            (unsigned char)_text[1] == 0xBB &&
+            (unsigned char)_text[2] == 0xBF) {
+            _text.erase(0, 3);
+        }
+
         // ★ CRLF / CR → LF：源码统一按 Unix 换行处理
         //   1) 三引号、raw 字符串里不会混进 \r
         //   2) getLine() 取出的行尾没有 \r，诊断的 ^~~ 不会被回车顶掉
@@ -48,6 +56,9 @@ public:
         }
         return tokens;
     }
+
+    // ★ fmt 专用：把注释也作为 Token 返回（默认跳过，Parser 不受影响）
+    void emitComments(bool on){ _emitComments = on; }
 
     // ★ 返回【原始】行内容，不再把 \t 展开成 4 个空格。
     //
@@ -87,6 +98,8 @@ private:
 
     std::vector<Token> _pendingTokens;
     std::size_t _pendingIdx = 0;
+    bool _emitComments = false;
+    int _tokStart = 0;
 
     static TokenType keywordType(const std::string& word){
         static const std::unordered_map<std::string, TokenType> keywords = {
@@ -116,6 +129,7 @@ private:
             {"false",     TokenType::False},
             {"null",      TokenType::Null},
             {"using",     TokenType::Using},
+            {"from",      TokenType::KwFrom},
             {"class",     TokenType::KwClass},
             {"new",       TokenType::KwNew},
             {"self",      TokenType::KwSelf},
@@ -242,6 +256,41 @@ private:
             _fileName, getLine(line), line, col,
             1,
             "add closing " + delim + " here");
+    }
+
+    // ★ fmt 模式：插值字符串不展开，直接返回整段原文（保留 $/@/# 前缀）
+    Token scanInterpAsRaw(int line, int col){
+        int start = _pos;
+        while (_pos < (int)_text.size() &&
+               (_text[_pos] == '#' || _text[_pos] == '@' || _text[_pos] == '$')) _pos++;
+        if (_pos + 2 < (int)_text.size() &&
+            _text[_pos] == '"' && _text[_pos + 1] == '"' && _text[_pos + 2] == '"'){
+            _pos += 3;
+            while (_pos < (int)_text.size()){
+                if (_text[_pos] == '"' && _pos + 2 < (int)_text.size() &&
+                    _text[_pos + 1] == '"' && _text[_pos + 2] == '"'){
+                    int run = 3;
+                    while (_pos + run < (int)_text.size() && _text[_pos + run] == '"') run++;
+                    _pos += run;
+                    break;
+                }
+                if (_text[_pos] == '\n'){ _line++; _lastNewlinePos = _pos; }
+                _pos++;
+            }
+        } else if (_pos < (int)_text.size() && _text[_pos] == '"'){
+            _pos++;
+            while (_pos < (int)_text.size()){
+                char ch = _text[_pos];
+                if (ch == '\\' && _pos + 1 < (int)_text.size()){ _pos += 2; continue; }
+                if (ch == '"'){ _pos++; break; }
+                if (ch == '\n'){ _line++; _lastNewlinePos = _pos; }
+                _pos++;
+            }
+        }
+        std::string rawText = _text.substr(start, (std::size_t)(_pos - start));
+        Token t(TokenType::StringLiteral, rawText, line, col);
+        t.raw = rawText;
+        return t;
     }
 
     // ★ 尝试把 [@ $ # 的任意排列] + """ 认成三引号定界符
@@ -453,18 +502,67 @@ private:
     }
 
     Token nextToken(){
+        Token _tok = nextTokenRaw();
+        std::size_t _rawStart = (std::size_t)_tokStart;
+        if (_emitComments && _tok.type != TokenType::END &&
+            _rawStart <= _text.size() && (std::size_t)_pos >= _rawStart){
+            _tok.raw = _text.substr(_rawStart, (std::size_t)_pos - _rawStart);
+        }
+        return _tok;
+    }
+
+    Token nextTokenRaw(){
         if (_pendingIdx < _pendingTokens.size()){
+            _tokStart = _pos;
             return _pendingTokens[_pendingIdx++];
         }
         _pendingTokens.clear();
         _pendingIdx = 0;
         skipSpace();
+        _tokStart = _pos;
         int tokCol = _pos - _lastNewlinePos - 1;
         if (tokCol < 0) tokCol = 0;
         if (_pos >= _text.size())
             return Token(TokenType::END, "", _line, tokCol);
 
         char current = _text.at(_pos);
+
+        // ★ fmt 模式：把注释作为 Token 返回（Parser 默认不会到这里）
+        if (_emitComments && current == '/' && _pos + 1 < (int)_text.size() &&
+            (_text.at(_pos + 1) == '/' || _text.at(_pos + 1) == '*' || _text.at(_pos + 1) == '-')){
+            int startLine = _line;
+            std::string text;
+            if (_text.at(_pos + 1) == '/'){
+                while (_pos < (int)_text.size() && _text.at(_pos) != '\n'){
+                    text += _text.at(_pos++);
+                }
+            } else if (_text.at(_pos + 1) == '*'){
+                text += _text.at(_pos++);
+                text += _text.at(_pos++);
+                while (_pos + 1 < (int)_text.size() &&
+                       !(_text.at(_pos) == '*' && _text.at(_pos + 1) == '/')){
+                    if (_text.at(_pos) == '\n'){ _line++; _lastNewlinePos = _pos; }
+                    text += _text.at(_pos++);
+                }
+                if (_pos + 1 < (int)_text.size()){
+                    text += _text.at(_pos++);
+                    text += _text.at(_pos++);
+                }
+            } else {
+                text += _text.at(_pos++);
+                text += _text.at(_pos++);
+                while (_pos + 1 < (int)_text.size() &&
+                       !(_text.at(_pos) == '-' && _text.at(_pos + 1) == '/')){
+                    if (_text.at(_pos) == '\n'){ _line++; _lastNewlinePos = _pos; }
+                    text += _text.at(_pos++);
+                }
+                if (_pos + 1 < (int)_text.size()){
+                    text += _text.at(_pos++);
+                    text += _text.at(_pos++);
+                }
+            }
+            return Token(TokenType::Comment, text, startLine, tokCol);
+        }
 
         if (isdigit(static_cast<unsigned char>(current))){
             std::string number;
@@ -580,6 +678,7 @@ private:
 
                 // ---- 插值版 ----
                 if (interp){
+                    if (_emitComments) return scanInterpAsRaw(tLine, tCol);
                     _pos = qpos;                    // 停在第一个 "
                     parseInterpolatedString(tLine, tCol, /*isRaw=*/true, /*triple=*/true);
                     if (_pendingIdx < _pendingTokens.size()){
@@ -638,6 +737,7 @@ private:
             if ((current == '$' && nextChar == '@') || (current == '@' && nextChar == '$')) {
                 if (_pos + 2 < (int)_text.size() && _text.at(_pos + 2) == '"') {
                     int strLine = _line;
+                    if (_emitComments) return scanInterpAsRaw(strLine, tokCol);
                     parseInterpolatedString(strLine, tokCol, true);
                     if (_pendingIdx < _pendingTokens.size()){
                         return _pendingTokens[_pendingIdx++];
@@ -676,6 +776,7 @@ private:
 
             if (current == '$' && nextChar == '"') {
                 int strLine = _line;
+                if (_emitComments) return scanInterpAsRaw(strLine, tokCol);
                 parseInterpolatedString(strLine, tokCol, false);
                 if (_pendingIdx < _pendingTokens.size()){
                     return _pendingTokens[_pendingIdx++];
@@ -814,10 +915,12 @@ private:
             else if (c == ' ' || c == '\t' || c == '\r'){ _pos++; }
 
             else if (c == '/' && _pos + 1 < _text.size() && _text.at(_pos + 1) == '/'){
+                if (_emitComments) break;
                 while (_pos < _text.size() && _text.at(_pos) != '\n') _pos++;
             }
 
             else if (c == '/' && _pos + 1 < _text.size() && _text.at(_pos + 1) == '*'){
+                if (_emitComments) break;
                 _pos += 2;
                 while (_pos + 1 < _text.size() &&
                        !(_text.at(_pos) == '*' && _text.at(_pos + 1) == '/')){
@@ -829,6 +932,7 @@ private:
             }
 
             else if (c == '/' && _pos + 1 < _text.size() && _text.at(_pos + 1) == '-'){
+                if (_emitComments) break;
                 _pos += 2;
                 while (_pos + 1 < _text.size() &&
                        !(_text.at(_pos) == '-' && _text.at(_pos + 1) == '/')){

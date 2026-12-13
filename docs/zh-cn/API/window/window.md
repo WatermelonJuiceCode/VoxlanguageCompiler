@@ -69,7 +69,32 @@ window.quit();
 
 ### 2.3 光标样式
 
-`CURSOR_ARROW`(0)、`CURSOR_IBEAM`(1)、`CURSOR_HAND`(2)、`CURSOR_CROSS`(3)、`CURSOR_SIZE_NWSE`(4)、`CURSOR_SIZE_NESW`(5)、`CURSOR_SIZE_ALL`(6)
+推荐用 `Cursor` 常量：
+
+| 常量 | 值 | 含义 |
+|---|---:|---|
+| `window.Cursor.ARROW` | 0 | 普通箭头 |
+| `window.Cursor.IBEAM` | 1 | 文本输入 I 形 |
+| `window.Cursor.HAND` | 2 | 手形（可点击） |
+| `window.Cursor.CROSS` | 3 | 十字 |
+| `window.Cursor.SIZE_NWSE` | 4 | 西北—东南缩放 |
+| `window.Cursor.SIZE_NESW` | 5 | 东北—西南缩放 |
+| `window.Cursor.SIZE_ALL` | 6 | 移动 |
+
+```vox
+window.setCursor(window.Cursor.HAND);
+
+// 等价的无参快捷函数
+window.setCursorArrow();
+window.setCursorIBeam();
+window.setCursorHand();
+window.setCursorCross();
+window.setCursorSizeNWSE();
+window.setCursorSizeNESW();
+window.setCursorSizeAll();
+```
+
+旧的 `CURSOR_ARROW` / `CURSOR_HAND` 等常量仍然保留。
 
 ### 2.4 键盘常量
 
@@ -112,7 +137,7 @@ window.Window win4 = new window.Window(width=800, height=600,
 | `width` | 800 | 窗口宽（像素） |
 | `height` | 600 | 窗口高（像素） |
 | `title` | `"Vox Window Application"` | 标题栏文字 |
-| `iconPath` | `""` | 窗口图标路径 |
+| `iconPath` | `""` | 窗口图标路径；支持 `.ico`（Win32 原生）与 `.png`/`.jpg` 等图片，相对路径按源文件目录解析 |
 | `resizable` | `true`（部分重载） | 是否允许拖拽改变大小 |
 
 模块级 `window.init(...)` 是 `new window.Window(...)` 的快捷方式，参数相同。
@@ -124,8 +149,15 @@ window.Window win4 = new window.Window(width=800, height=600,
 | `getHandle()` | `int64` | 底层窗口句柄（一般不需要手动使用） |
 | `getWidth()` / `getHeight()` | `int` | 当前窗口尺寸，原生缩放后实时读取 |
 | `setSize(int width, int height)` | `void` | 调整窗口客户区大小 |
+| `setMinSize(int width, int height)` | `void` | 最小窗口尺寸；`0, 0` 取消限制 |
+| `setMaxSize(int width, int height)` | `void` | 最大窗口尺寸；`0, 0` 取消限制 |
+| `setSizeLimits(minW, minH, maxW, maxH)` | `void` | 一次设置最小/最大尺寸 |
+| `clearSizeLimits()` | `void` | 取消最小/最大尺寸限制 |
+| `getMinWidth()` / `getMinHeight()` | `int` | 当前最小尺寸 |
+| `getMaxWidth()` / `getMaxHeight()` | `int` | 当前最大尺寸 |
 | `shouldClose()` | `bool` | 是否收到关闭请求（会泵一次 QUIT 事件） |
 | `setTitle(string)` | `void` | 修改标题 |
+| `setIcon(string)` | `void` | 运行中修改窗口图标（`.ico` / `.png` 等） |
 | `setFullscreen(bool)` | `void` | 切换全屏 |
 | `isFullscreen()` | `bool` | 是否全屏 |
 | `hide()` / `show()` | `void` | 隐藏/显示窗口 |
@@ -300,6 +332,7 @@ window.Font f3 = new window.Font("C:/Windows/Fonts/msyh.ttc", 24);
 | `name` / `size` / `bold` / `italic` | 字体属性（公开字段） |
 | `getHandle()` | 字体句柄 |
 | `getSize()` | 字号 |
+| `setSize(size)` | 修改字号并重新加载字体面 |
 | `quit()` | 释放字体 |
 
 模块自带 `window.defaultFont`（`Draw.text` 不传字体时使用）。
@@ -426,7 +459,9 @@ icon.angle = 90.0;
 window.draw.svg(canvas, icon, 20, 20, 48, 48);
 ```
 
-> SVG 支持基础元素：`rect`、`circle`、`line`、`path`，以及 `fill`/`stroke`/`stroke-width`（含简单 `style="..."`）。`ellipse`/`polygon`、渐变、滤镜、文本等当前解析器还未覆盖。
+> SVG 支持基础元素：`rect`、`circle`、`line`、`path`，以及 `fill`/`stroke`/`stroke-width`（含简单 `style="..."` 和 `<g fill="...">` 继承）。`ellipse`/`polygon`、渐变、滤镜、文本等当前解析器还未覆盖。
+>
+> `path` 会保留原始 `d` 数据，在**每次绘制时按目标像素尺寸重新细分曲线**，并按尺度缓存结果；填充有 4× 纵向超采样抗锯齿，描边按像素到线段的距离做抗锯齿。因此同一个 SVG 从 30px 放大到 120px/500px 仍保持平滑，不会像位图那样出现固定分辨率的颗粒感。
 
 ---
 
@@ -521,3 +556,136 @@ if (pad.isConnected()) {
 4. **资源释放**：`Image`、`SVG`、`Font` 需要 `quit()`；带 `_del_` 的类（`Video`、`Joystick`、`Clock` 等）由引用计数自动释放。
 5. **`_del_` 类**按引用计数资源（`shared_ptr`）表示：可以拷贝、放进 `List`/数组；析构在最后一个引用释放时调用一次。拷贝共享同一底层资源。
 6. **图片/SVG 方向**：`flipX`/`flipY`/`angle` 在 `draw.image`/`draw.svg` 时自动生效，无需额外参数。
+
+---
+
+## 13. 布局：`Layout` 与 `Rect`
+
+`Layout` 是立即模式的线性排版工具：按顺序分配矩形，不保存控件树；每个 `next()` 返回的 `Rect` 直接交给 `window.draw.*` 使用。
+`Rect` 同时可用于命中测试（鼠标点击、按钮区域）。
+
+```vox
+using Code;
+using Code.window.*;
+
+window.Window canvas = window.init(width=800, height=600, title="Layout");
+Layout root = new Layout(canvas);
+root.setPadding(12);
+root.setGap(8);
+
+Layout header = root.row(64);
+Rect logo = header.next(64, 64, Layout.ALIGN_CENTER);
+Rect title = header.next(300, 64, Layout.ALIGN_CENTER);
+
+window.draw.image(canvas, logoImage, logo.x, logo.y, logo.width, logo.height);
+window.draw.text(canvas, "Vox Engine", title.x, title.y + 20, window.RGB(230, 230, 230));
+```
+
+### 13.1 `Rect`
+
+```vox
+struct Rect {
+    public int x, y, width, height;
+}
+```
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `right()` | `int` | `x + width` |
+| `bottom()` | `int` | `y + height` |
+| `centerX()` / `centerY()` | `int` | 中心坐标 |
+| `isEmpty()` | `bool` | 宽或高 <= 0 |
+| `contains(px, py)` | `bool` | 点是否在矩形内 |
+| `intersects(rect)` | `bool` | 两个矩形是否相交 |
+| `inset(all)` | `Rect` | 四边内缩 |
+| `inset(left, top, right, bottom)` | `Rect` | 分别内缩 |
+| `offset(dx, dy)` | `Rect` | 平移，返回新矩形 |
+
+`Rect` 是 `struct`（值类型），`inset`/`offset` 返回新对象，不修改原对象。
+
+### 13.2 `Layout`
+
+构造：
+
+```vox
+Layout layout = new Layout(x, y, width, height);
+Layout layout = new Layout(canvas);      // 使用窗口当前宽高
+```
+
+| 方法 | 说明 |
+|---|---|
+| `setDirection(Layout.VERTICAL / Layout.HORIZONTAL)` | 主轴方向，默认垂直 |
+| `setPadding(all)` | 四边内边距 |
+| `setPadding(horizontal, vertical)` | 水平 / 垂直 |
+| `setPadding(left, top, right, bottom)` | 四边分别设置 |
+| `setGap(n)` | 相邻 item 间距 |
+| `setAlign(Layout.ALIGN_START / CENTER / END / STRETCH)` | 交叉轴对齐 |
+| `next(width, height)` | 按主轴分配矩形 |
+| `next(width, height, align)` | 指定本次的交叉轴对齐 |
+| `nextFill(size)` | 垂直布局占满宽 / 水平布局占满高 |
+| `nextRemaining()` | 吃掉主轴剩余空间 |
+| `spacer(size)` | 跳过一段距离 |
+| `sub(width, height)` | 预留区域，返回子布局 |
+| `row(height)` | 垂直布局中的整宽横带（水平子布局） |
+| `column(width)` | 水平布局中的整高竖带（垂直子布局） |
+| `reset()` | 游标回到起点 |
+| `bounds()` / `content()` | 外框 / 去掉 padding 后的内容框 |
+| `contentWidth()` / `contentHeight()` | 内容尺寸 |
+| `remaining()` | 主轴剩余尺寸 |
+| `resize(width, height)` | 窗口尺寸变化后更新 |
+
+示例（左右分栏）：
+
+```vox
+Layout root = new Layout(canvas);
+root.setPadding(10);
+
+Layout header = root.row(56);
+Layout body   = root.row(root.remaining());
+
+Layout left  = body.column(240);
+Layout right = body.column(body.remaining());
+
+Rect panel = left.nextFill(200);
+Rect main  = right.nextFill(200);
+```
+
+> `row()` 只有在垂直布局里才有“整宽”语义；`column()` 只有在水平布局里才有“整高”语义。
+
+---
+
+## 14. 颜色预设：`Colors`
+
+`Colors` 提供 100+ 个 `Color` 预设，覆盖基础色、深浅色、半透明和 UI 主题色。
+
+```vox
+canvas.fill(Colors.DARK_BG);
+window.draw.rect(canvas, x, y, w, h, Colors.PANEL);
+window.draw.text(canvas, "OK", x, y, Colors.SUCCESS);
+window.draw.rect(canvas, x, y, w, h, Colors.BLACK_50);   // 半透明遮罩
+```
+
+### 14.1 常用预设
+
+| 分类 | 名称 |
+|---|---|
+| 基础 | `BLACK` `WHITE` `RED` `GREEN` `LIME` `BLUE` `YELLOW` `CYAN` `MAGENTA` `ORANGE` `PURPLE` `PINK` `BROWN` `GRAY` `SILVER` `MAROON` `OLIVE` `NAVY` `TEAL` |
+| 深浅 | `DARK_RED` `DARK_GREEN` `DARK_BLUE` `DARK_GRAY` `LIGHT_GRAY` `LIGHT_BLUE` `LIGHT_GREEN` `DEEP_SKY_BLUE` `ROYAL_BLUE` `STEEL_BLUE` `MIDNIGHT_BLUE` |
+| 半透明 | `CLEAR` `BLACK_25` `BLACK_50` `BLACK_75` `WHITE_50` `RED_50` `GREEN_50` `BLUE_50` `SHADOW` `OVERLAY` `FROST` |
+| UI 主题 | `BG` `DARK_BG` `BACKGROUND` `SURFACE` `PANEL` `BORDER` `TEXT` `TEXT_MUTED` `TEXT_DISABLED` `PRIMARY` `SECONDARY` `ACCENT` `SUCCESS` `WARNING` `DANGER` `INFO` `LINK` `HOVER` `PRESSED` `DISABLED` |
+
+其余还包括绿色系、橙色/红色/黄色、紫色/粉色、青色/蓝绿色和灰阶各十余个名称，见 `Lib/Code/window/_init_.v`。
+
+### 14.2 辅助构造
+
+```vox
+Colors.rgb(r, g, b);        // a = 255
+Colors.rgba(r, g, b, a);
+Colors.hex(0x40A0FF);       // 0xRRGGBB
+```
+
+### 14.3 注意
+
+- `Colors` 的字段是 `static Color`（C++ 的 `constexpr Color` 不合法），可以被修改；需要独立副本时用 `Colors.rgb(...)` 或 `new window.Color(...)`。
+- `TRANSPARENT` 和 `ERROR` 是 Windows 头文件里的宏，所以透明色叫 `CLEAR`，错误色叫 `DANGER`（同时保留 `ERROR_COLOR`）。
+- `Colors` 与 `window.RGB` / `window.RGBA` 完全兼容：`canvas.fill(Colors.PANEL)` 等价于传任意 `Color`。
