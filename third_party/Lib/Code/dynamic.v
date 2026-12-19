@@ -85,7 +85,7 @@ class DynamicInt {
             int chunkValue = 0;
             int multiplier = 1;
             for (int j = 0; j < 4 && i >= start; j++) {
-                int digit = (int)s[i] - 48;
+                int digit = s.byteAt(i) - 48;
                 chunkValue = chunkValue + digit * multiplier;
                 multiplier = multiplier * 10;
                 i--;

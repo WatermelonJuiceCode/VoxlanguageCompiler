@@ -62,6 +62,8 @@
 | 库 | 说明 |
 |---|---|
 | [window](window/window.md) | 窗口、绘图、输入、图片、SVG、视频、字体和手柄 |
+| [window.animation](window/animation.md) | 逐帧精灵动画（需显式导入 `Code.window.animation`） |
+| [window.collision](window/collision.md) | 点、矩形、圆、椭圆、线段、三角形和胶囊体碰撞检测（需显式导入 `Code.window.collision`） |
 | [window.audio](window/audio.md) | `Music` / `Sound` 音频播放 |
 | [window.screen](window/screen.md) | `Screen` / `ScreenGroup` 场景管理 |
 | [window.turtle](window/turtle.md) | 海龟绘图 |

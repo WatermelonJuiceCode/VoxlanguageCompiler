@@ -126,6 +126,21 @@ class JsonValue {
         return self.stringifyCompact();
     }
 
+    /- 作为 Dict 的 key 时使用：按 JSON 文本比较与哈希 -/
+    public bool _eq_(JsonValue o) {
+        if (self.kind != o.kind) return false;
+        return self.stringifyCompact() == o.stringifyCompact();
+    }
+
+    public int64 _hash_() {
+        string text = self.stringifyCompact();
+        int64 h = 1469598103934665603;
+        for (int i = 0; i < text.byteSize(); i++) {
+            h = (h ^ (int64)text.byteAt(i)) * 1099511628211;
+        }
+        return h;
+    }
+
     // ---------- 工厂 ----------
     /-
     Make a null value.
@@ -487,10 +502,10 @@ class JsonValue {
 
     private string _escapeString(string x) {
         string r = "\"";
-        int n = x.size();
+        int n = x.byteSize();
         int i = 0;
         while (i < n) {
-            char c = x[i];
+            char c = (char)x.byteAt(i);
             if (c == '\\')      { r = r + "\\\\"; }
             else if (c == '"')  { r = r + "\\\""; }
             else if (c == '\n') { r = r + "\\n"; }
@@ -598,13 +613,13 @@ class JsonParser {
     public void _init_(string t) {
         self.text = t;
         self.pos  = 0;
-        self.len  = t.size();
+        self.len  = t.byteSize();
     }
 
     // ---------------- 工具 ----------------
     private void skipWs() {
         while (self.pos < self.len) {
-            char c = self.text[self.pos];
+            char c = (char)self.text.byteAt(self.pos);
             if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
                 self.pos = self.pos + 1;
             } else {
@@ -615,18 +630,36 @@ class JsonParser {
 
     private char peek() {
         if (self.pos >= self.len) { return '\0'; }
-        return self.text[self.pos];
+        return (char)self.text.byteAt(self.pos);
     }
 
     private char next() {
         if (self.pos >= self.len) { return '\0'; }
-        char c = self.text[self.pos];
+        char c = (char)self.text.byteAt(self.pos);
         self.pos = self.pos + 1;
         return c;
     }
 
+    /- 当前解析位置（行/列从 1 开始） -/
+    private string location() {
+        int line = 1;
+        int col = 1;
+        int limit = self.pos < self.len ? self.pos : self.len;
+        for (int i = 0; i < limit; i++) {
+            char ch = (char)self.text.byteAt(i);
+            if (ch == '\n') {
+                line = line + 1;
+                col = 1;
+            } else {
+                col = col + 1;
+            }
+        }
+        return "line " + string(line) + ", column " + string(col)
+             + " (byte " + string(self.pos) + " of " + string(self.len) + ")";
+    }
+
     private bool match(char c) {
-        if (self.pos < self.len && self.text[self.pos] == c) {
+        if (self.pos < self.len && (char)self.text.byteAt(self.pos) == c) {
             self.pos = self.pos + 1;
             return true;
         }
@@ -635,7 +668,7 @@ class JsonParser {
 
     private void expect(char c, string what) {
         if (!self.match(c)) {
-            raise ValueException("JSON SyntaxException, position " + string(self.pos) + "Expected " + what);
+            raise ValueException("JSON SyntaxException, " + self.location() + ", expected " + what);
         }
     }
 
@@ -658,7 +691,7 @@ class JsonParser {
         JsonValue v = self.parseValue();
         self.skipWs();
         if (self.pos != self.len) {
-            raise ValueException("Extra characters at the end of JSON, position " + string(self.pos));
+            raise ValueException("Extra characters at the end of JSON, " + self.location());
         }
         return v;
     }
@@ -668,7 +701,7 @@ class JsonParser {
         char c = self.peek();
 
         if (c == '\0') {
-            raise ValueException("JSON ended unexpectedly");
+            raise ValueException("JSON ended unexpectedly, " + self.location() + " (empty or truncated input)");
         }
         if (c == '{') { return self.parseObject(); }
         if (c == '[') { return self.parseArray(); }
@@ -677,7 +710,7 @@ class JsonParser {
         if (c == 'n') { return self.parseNull(); }
         if (c == '-' || (c >= '0' && c <= '9')) { return self.parseNumber(); }
 
-        raise ValueException("Illegal character in JSON '" + string(c) + "' position " + string(self.pos));
+        raise ValueException("Illegal character in JSON '" + string(c) + "', " + self.location());
         return JsonValue.makeNull();
     }
 
@@ -795,11 +828,11 @@ class JsonParser {
     }
 
     private JsonValue parseBool() {
-        if (self.pos + 4 <= self.len && self.text.substr(self.pos, 4) == "true") {
+        if (self.pos + 4 <= self.len && self.text.byteSubstr(self.pos, 4) == "true") {
             self.pos = self.pos + 4;
             return JsonValue.makeBool(true);
         }
-        if (self.pos + 5 <= self.len && self.text.substr(self.pos, 5) == "false") {
+        if (self.pos + 5 <= self.len && self.text.byteSubstr(self.pos, 5) == "false") {
             self.pos = self.pos + 5;
             return JsonValue.makeBool(false);
         }
@@ -808,7 +841,7 @@ class JsonParser {
     }
 
     private JsonValue parseNull() {
-        if (self.pos + 4 <= self.len && self.text.substr(self.pos, 4) == "null") {
+        if (self.pos + 4 <= self.len && self.text.byteSubstr(self.pos, 4) == "null") {
             self.pos = self.pos + 4;
             return JsonValue.makeNull();
         }
@@ -820,7 +853,7 @@ class JsonParser {
         int start = self.pos;
         if (self.peek() == '-') { self.pos = self.pos + 1; }
         while (self.pos < self.len) {
-            char c = self.text[self.pos];
+            char c = (char)self.text.byteAt(self.pos);
             if (c >= '0' && c <= '9') { self.pos = self.pos + 1; }
             else { break; }
         }
@@ -829,7 +862,7 @@ class JsonParser {
             isFloat = true;
             self.pos = self.pos + 1;
             while (self.pos < self.len) {
-                char c = self.text[self.pos];
+                char c = (char)self.text.byteAt(self.pos);
                 if (c >= '0' && c <= '9') { self.pos = self.pos + 1; }
                 else { break; }
             }
@@ -839,12 +872,12 @@ class JsonParser {
             self.pos = self.pos + 1;
             if (self.peek() == '+' || self.peek() == '-') { self.pos = self.pos + 1; }
             while (self.pos < self.len) {
-                char c = self.text[self.pos];
+                char c = (char)self.text.byteAt(self.pos);
                 if (c >= '0' && c <= '9') { self.pos = self.pos + 1; }
                 else { break; }
             }
         }
-        string tok = self.text.substr(start, self.pos - start);
+        string tok = self.text.byteSubstr(start, self.pos - start);
         if (isFloat) {
             return JsonValue.makeDouble(tok.toDouble());
         }

@@ -55,18 +55,18 @@ FinalList<FinalList<string>> parse(string text) {
     string field = "";
     bool inQuotes = false;
     int i = 0;
-    int n = text.size();
+    int n = text.byteSize();
 
     const char QUOTE = '"';
 
     while (i < n) {
-        char c = text[i];
+        char c = (char)text.byteAt(i);
 
         if (inQuotes) {
             // 引号内
             if (c == QUOTE) {
                 // 检查是不是双引号转义 ""
-                if (i + 1 < n && text[i + 1] == QUOTE) {
+                if (i + 1 < n && (char)text.byteAt(i + 1) == QUOTE) {
                     field = field + string(QUOTE);
                     i = i + 2;
                 } else {
@@ -94,7 +94,7 @@ FinalList<FinalList<string>> parse(string text) {
                 currentRow = {};
                 field = "";
                 // 跳过 \r\n 或 \n 或 \r
-                if (c == '\r' && i + 1 < n && text[i + 1] == '\n') {
+                if (c == '\r' && i + 1 < n && (char)text.byteAt(i + 1) == '\n') {
                     i = i + 2;
                 } else {
                     i = i + 1;
@@ -161,8 +161,8 @@ string escapeField(string s) {
 
     bool needQuote = false;
     int i = 0;
-    while (i < s.size()) {
-        char c = s[i];
+    while (i < s.byteSize()) {
+        char c = (char)s.byteAt(i);
         if (c == ',' || c == QUOTE || c == '\n' || c == '\r') {
             needQuote = true;
             break;
@@ -173,8 +173,8 @@ string escapeField(string s) {
 
     string r = string(QUOTE);
     i = 0;
-    while (i < s.size()) {
-        char c = s[i];
+    while (i < s.byteSize()) {
+        char c = (char)s.byteAt(i);
         if (c == QUOTE) {
             r = r + string(QUOTE) + string(QUOTE);
         } else {

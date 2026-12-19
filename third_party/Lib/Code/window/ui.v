@@ -6,7 +6,9 @@ Vox 窗口的小型控件工具箱：主题、按钮、输入框、复选框、�
 -/
 
 using voxWindowFor;
+using Code;
 using Code.window.*;
+using Code.window.collision;
 
 bool ui_dragging = false;
 private int64 _panelCanvasHandle = 0;
@@ -21,6 +23,7 @@ extern {
     void    vox_image_destroy_handle(int64 handle);
     void    vox_draw_image(int64 winHandle, int64 imgHandle, int x, int y, int w, int h);
 	string  vox_system_messagebox(int64 winHandle, int type, string title, string message, List<string> buttons);
+	string  vox_open_file_dialog(bool folder, List<string> extensions, string title);
 	bool    vox_pump_os_messages();
 }
 
@@ -256,7 +259,7 @@ class Button {
 	-/
 	public bool isHovered(Window canvas) {
 		if (!self.enabled) return false;
-		return isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, self.w, self.h);
+		return collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, self.w, self.h);
 	}
 
 	/-
@@ -796,7 +799,7 @@ class Input {
 	public void update(Window canvas) {
 		int mx = mouseX(canvas);
 		int my = mouseY(canvas);
-		bool hovered = isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
+		bool hovered = collision.isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
 	
 		if (hovered) {  
 			setCursor(CURSOR_IBEAM);  
@@ -1302,7 +1305,7 @@ class Checkbox {
 	public void update(Window canvas) {
 		int labelW = Draw.measureText(canvas, self.label, self.font);
 		int totalW = self.size + 10 + labelW;
-		bool hovered = isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, totalW, self.size);
+		bool hovered = collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, totalW, self.size);
 
 		if (hovered) {
 			setCursor(CURSOR_HAND);
@@ -1434,7 +1437,7 @@ class Select {
 	public void update(Window canvas) {
 		int mx = mouseX(canvas);
 		int my = mouseY(canvas);
-		bool mainHovered = isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
+		bool mainHovered = collision.isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
 
 		if (mainHovered) {
 			setCursor(CURSOR_HAND);
@@ -1445,7 +1448,7 @@ class Select {
 				self.isOpen = !self.isOpen;
 			} else if (self.isOpen) {
 				int menuH = self.options.size() * self.h;
-				if (isCollisionPointRect(mx, my, self.x, self.y + self.h, self.w, menuH)) {
+				if (collision.isCollisionPointRect(mx, my, self.x, self.y + self.h, self.w, menuH)) {
 					int clickedIdx = (my - (self.y + self.h)) / self.h;
 					if (clickedIdx >= 0 && clickedIdx < self.options.size()) {
 						self.selectedIndex = clickedIdx;
@@ -1484,7 +1487,7 @@ class Select {
 		if (self.isOpen) {
 			for (int i = 0; i < self.options.size(); i++) {
 				int itemY = self.y + self.h + (i * self.h);
-				bool isHover = isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, itemY, self.w, self.h);
+				bool isHover = collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, itemY, self.w, self.h);
 				if (isHover) setCursor(CURSOR_HAND);
 
 				Color itemBg = isHover ? self.theme.hoverBg : self.theme.normalBg;
@@ -1721,7 +1724,7 @@ class ColorPicker {
 	 - canvas (Window)：正在绘制的窗口。
 	-/
 	public void update(Window canvas) {
-		bool hovered = isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, self.w, self.h);
+		bool hovered = collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, self.w, self.h);
 
 		if (self.onlyWindow) {
 			if (hovered) setCursor(CURSOR_HAND);
@@ -1778,7 +1781,7 @@ class ColorPicker {
 		int pw = self.w - self.padding * 2;
 		int ph = pw;
 
-		if (isCollisionPointRect(mx, my, px, py, pw, ph) && keyDown(MOUSE_LEFT) && !ui_dragging) {
+		if (collision.isCollisionPointRect(mx, my, px, py, pw, ph) && keyDown(MOUSE_LEFT) && !ui_dragging) {
 			ui_dragging = true; 
 			self.isDraggingPalette = true;
 		}
@@ -1888,7 +1891,7 @@ class ColorPicker {
 				for (int i = 0; i < self.presetColors.size(); i++) {
 					int cx = leftX + (i % self.cols) * (self.cellSize + self.padding);
 					int cy = leftY + (i / self.cols) * (self.cellSize + self.padding);
-					if (isCollisionPointRect(mx, my, cx, cy, self.cellSize, self.cellSize)) {
+					if (collision.isCollisionPointRect(mx, my, cx, cy, self.cellSize, self.cellSize)) {
 						self.selectedColor = self.presetColors[i];
 						self.rgbToHsv(self.selectedColor.r, self.selectedColor.g, self.selectedColor.b);
 						self.syncInputsFromColor();
@@ -1971,8 +1974,8 @@ class ColorPicker {
 			Draw.rect(pickerWin, vx - 2, vCursorY - 2, vw + 4, 5, window.RGB(0, 0, 0), false, 1);
 
 			if (keyDown(MOUSE_LEFT) && !ui_dragging && !self.inputHex.isFocused && !self.inputR.isFocused && !self.inputG.isFocused && !self.inputB.isFocused) {
-				if (isCollisionPointRect(mx, my, px, py, pw, ph)) { ui_dragging = true; self.isDraggingPalette = true; }
-				if (isCollisionPointRect(mx, my, vx, vy, vw, vh)) { ui_dragging = true; self.isDraggingValue = true; }
+				if (collision.isCollisionPointRect(mx, my, px, py, pw, ph)) { ui_dragging = true; self.isDraggingPalette = true; }
+				if (collision.isCollisionPointRect(mx, my, vx, vy, vw, vh)) { ui_dragging = true; self.isDraggingValue = true; }
 			}
 			
 			if (pressed(MOUSE_LEFT)) {
@@ -2004,8 +2007,8 @@ class ColorPicker {
 
 			int btnY = 320;
 			// ★ 按钮整体往左移
-			bool hoverOk = isCollisionPointRect(mx, my, 420, btnY, 100, 40);
-			bool hoverCancel = isCollisionPointRect(mx, my, 300, btnY, 100, 40);
+			bool hoverOk = collision.isCollisionPointRect(mx, my, 420, btnY, 100, 40);
+			bool hoverCancel = collision.isCollisionPointRect(mx, my, 300, btnY, 100, 40);
 			if (hoverOk || hoverCancel) setCursor(CURSOR_HAND);
 
 			if (keyDown(MOUSE_LEFT) && !ui_dragging) {
@@ -2182,7 +2185,7 @@ class MessageBox {
                 int btnW = boxW - 40;
                 int btnH = 36;
                 
-                bool hovered = isCollisionPointRect(mouseX(canvas), mouseY(canvas), btnX, btnY, btnW, btnH);
+                bool hovered = collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), btnX, btnY, btnW, btnH);
                 if (hovered) setCursor(CURSOR_HAND);
 
                 Color btnBg = hovered ? theme.activeBg : theme.normalBg;
@@ -2362,6 +2365,33 @@ class SystemMessageBox {
     -/
     public static string error(Window canvas, string title, string msgText, List<string> buttons) {
         return SystemMessageBox.show(canvas, SystemMessageBox.TYPE_ERROR, title, msgText, buttons);
+    }
+}
+
+/- 
+Native file or folder picker. Construct it with the picker mode and optional
+extension filters, then call open() to get the selected File.
+
+系统原生文件/文件夹选择器。构造时指定模式与扩展名过滤器，调用 open() 返回选中的 File。
+-/
+class FileDialog {
+    public bool isFolder;
+    public List<string> extensions;
+    public string title;
+
+    public self _init_(bool folder, List<string> exts, string dialogTitle="Open") {
+        self.isFolder = folder;
+        self.extensions = exts;
+        self.title = dialogTitle;
+    }
+
+    /-
+    Open the native dialog and return the selected File. Canceling returns File("").
+    打开原生选择框并返回 File；取消时返回 File("")。
+    -/
+    public File open() {
+        string path = vox_open_file_dialog(self.isFolder, self.extensions, self.title);
+        return new File(path);
     }
 }
 
@@ -2629,8 +2659,8 @@ class Slider {
             knobY = centerY;
         }
 
-        bool hoveredKnob = isCollisionPointRect(mx, my, knobX - self.knobRadius, knobY - self.knobRadius, self.knobRadius * 2, self.knobRadius * 2);
-        bool hoveredTrack = isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
+        bool hoveredKnob = collision.isCollisionPointRect(mx, my, knobX - self.knobRadius, knobY - self.knobRadius, self.knobRadius * 2, self.knobRadius * 2);
+        bool hoveredTrack = collision.isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
 
         if (hoveredTrack || hoveredKnob) {
             setCursor(CURSOR_HAND);
@@ -2707,7 +2737,7 @@ class Slider {
             // 竖向圆点
             int knobY = trackY + trackLen - fillH;
             Draw.circle(canvas, centerX, knobY, self.knobRadius + 1, self.theme.borderColor, true, 1);
-            Color knobColor = (self.isDragging || isCollisionPointRect(mouseX(canvas), mouseY(canvas), centerX - self.knobRadius, knobY - self.knobRadius, self.knobRadius*2, self.knobRadius*2)) 
+            Color knobColor = (self.isDragging || collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), centerX - self.knobRadius, knobY - self.knobRadius, self.knobRadius*2, self.knobRadius*2)) 
                               ? self.theme.activeBg : window.RGB(255, 255, 255);
             Draw.circle(canvas, centerX, knobY, self.knobRadius, knobColor, true, 1);
         } else {
@@ -2726,7 +2756,7 @@ class Slider {
             // 横向圆点
             int knobX = trackX + fillW;
             Draw.circle(canvas, knobX, centerY, self.knobRadius + 1, self.theme.borderColor, true, 1);
-            Color knobColor = (self.isDragging || isCollisionPointRect(mouseX(canvas), mouseY(canvas), knobX - self.knobRadius, centerY - self.knobRadius, self.knobRadius*2, self.knobRadius*2)) 
+            Color knobColor = (self.isDragging || collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), knobX - self.knobRadius, centerY - self.knobRadius, self.knobRadius*2, self.knobRadius*2)) 
                               ? self.theme.activeBg : window.RGB(255, 255, 255);
             Draw.circle(canvas, knobX, centerY, self.knobRadius, knobColor, true, 1);
         }
@@ -2829,7 +2859,7 @@ class Switch {
     public void update(Window canvas) {
         int mx = mouseX(canvas);
         int my = mouseY(canvas);
-        bool hovered = isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
+        bool hovered = collision.isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
 
         if (hovered) {
             setCursor(CURSOR_HAND);
@@ -3081,8 +3111,8 @@ class ListBox {
 
         int mx = mouseX(canvas);
         int my = mouseY(canvas);
-        bool hovered = isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
-        bool hitScrollbar = isCollisionPointRect(mx, my, self.x + self.w - 12, self.y, 12, self.h);
+        bool hovered = collision.isCollisionPointRect(mx, my, self.x, self.y, self.w, self.h);
+        bool hitScrollbar = collision.isCollisionPointRect(mx, my, self.x + self.w - 12, self.y, 12, self.h);
 
         // 滚轮处理
         if (hovered) {
@@ -3183,8 +3213,8 @@ class ListBox {
             if (itemY + self.itemHeight < self.y || itemY > self.y + self.h) continue;
 
             ListItem item = self.items[i];
-            bool isHovered = isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, itemY, self.w - 12, self.itemHeight) 
-                             && isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, self.w, self.h);
+            bool isHovered = collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, itemY, self.w - 12, self.itemHeight) 
+                             && collision.isCollisionPointRect(mouseX(canvas), mouseY(canvas), self.x, self.y, self.w, self.h);
             
             if (item.selected) {
                 Draw.rect(canvas, self.x + 1, itemY, self.w - 2, self.itemHeight, self.theme.activeBg, true);
@@ -4096,4 +4126,82 @@ class ContextMenu {
 			level = level + 1;
 		}
 	}
+}
+
+
+class UIManager {
+	private List<void(Window)> _draws;
+	private List<void(Window)> _updates;
+	private List<void(int, int)> _positions;
+
+	public self _init_() {
+		self._draws = []; self._updates = []; self._positions = [];
+	}
+
+	public void add(ref Button item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref Select item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref Input item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref Checkbox item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref Label item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref ProgressBar item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref Slider item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref Switch item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref ListBox item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref Panel item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref ColorPicker item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+		self._positions.add(void(int x, int y) => ref { item.setPosition(x, y); });
+	}
+	public void add(ref ContextMenu item) {
+		self._draws.add(void(Window w) => ref { item.draw(w); });
+		self._updates.add(void(Window w) => ref { item.update(w); });
+	}
+
+	public void draw(Window canvas) { for (int i = 0; i < self._draws.size(); i++) self._draws[i](canvas); }
+	public void update(Window canvas) { for (int i = 0; i < self._updates.size(); i++) self._updates[i](canvas); }
+	public void setPosition(int index, int x, int y) {
+		if (index >= 0 && index < self._positions.size()) self._positions[index](x, y);
+	}
+	public int count() { return self._draws.size(); }
 }

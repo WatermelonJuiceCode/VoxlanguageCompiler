@@ -99,16 +99,18 @@ hit.destroy();
 
 Long‑running programs that repeatedly instantiate audio objects will leak backend handles if `destroy()` is omitted.
 
-## 5. Current Implementation Status (Important)
+## 5. Implementation Status (2.4.0)
 
-Within window‑backend version 2.1.0, C++ audio bindings (`vox_music_*` / `vox_sound_*`) are placeholder stubs:
+Starting in 2.4.0, `vox_music_*` / `vox_sound_*` use a real audio backend:
 
-- `new audio.Music(...)` / `new audio.Sound(...)` return valid handles without throwing exceptions.
-- Invocations of `play()` / `pause()` etc. execute safely but **do not produce audible output yet**.
-- Public API signatures are stable; upper‑level Vox source will require zero modification once real audio backend is integrated.
+- FFmpeg decodes OGG Vorbis, MP3, WAV, FLAC and other formats supported by the bundled FFmpeg build. OGG (`.ogg`) is supported and tested;
+- SDL3 sends PCM to the default playback device;
+- `play(bool loop=false)`, `pause()`, `resume()`, `stop()`, `setVolume(int)` and `destroy()` all work;
+- `Music` resumes from its paused position; `stop()` rewinds to the beginning; `loop=true` repeats;
+- `Sound` is intended for short effects; each `play()` starts from the beginning and plays once;
+- `setVolume(volume)` accepts an integer from 0 to 100 (values outside are clamped); 100 is the original volume.
 
-Watch future release notes for functional audio support or use third‑party audio solutions today.
-
+If construction throws `FileNotFoundException: Cannot load audio: ...`, check the path, whether FFmpeg supports the codec, and whether the system has an available playback device.
 ## 6. Frequently Asked Questions
 
 **Q：`new audio.Music("bgm.mp3")` reports type‑mismatch compile error？**
@@ -118,7 +120,7 @@ A：Constructor expects `File` instance. Write `new audio.Music(new File("bgm.mp
 A：Use `music.play(loop=true)`. `Sound.play()` also accepts loop argument though seldom used for SFX.
 
 **Q：What is valid volume numeric range？**
-A：`setVolume(int)` uses integer values. Actual bounds (0‑100 or 0‑255) are backend‑dependent. Use `stop()` / `pause()` for immediate muting.
+A：`setVolume(int)` uses an integer volume from 0 to 100. Use `stop()` / `pause()` for immediate muting.
 
 ---
 

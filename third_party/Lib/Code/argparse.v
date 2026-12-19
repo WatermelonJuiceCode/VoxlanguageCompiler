@@ -1381,12 +1381,12 @@ class ArgumentParser {
     }
 
     private bool _isIntStr(string s) {
-        if (s.size() == 0) { return false; }
+        if (s.byteSize() == 0) { return false; }
         int i = 0;
-        if (s[0] == '-' || s[0] == '+') { i = 1; }
-        if (i >= s.size()) { return false; }
-        while (i < s.size()) {
-            char c = s[i];
+        if ((char)s.byteAt(0) == '-' || (char)s.byteAt(0) == '+') { i = 1; }
+        if (i >= s.byteSize()) { return false; }
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c < '0' || c > '9') { return false; }
             i = i + 1;
         }
@@ -1394,20 +1394,20 @@ class ArgumentParser {
     }
 
     private bool _isDoubleStr(string s) {
-        if (s.size() == 0) { return false; }
+        if (s.byteSize() == 0) { return false; }
         int i = 0;
-        if (s[0] == '-' || s[0] == '+') { i = 1; }
-        if (i >= s.size()) { return false; }
+        if ((char)s.byteAt(0) == '-' || (char)s.byteAt(0) == '+') { i = 1; }
+        if (i >= s.byteSize()) { return false; }
         bool hasDigit = false;
         bool hasDot = false;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c >= '0' && c <= '9') { hasDigit = true; i = i + 1; }
             else if (c == '.' && !hasDot) { hasDot = true; i = i + 1; }
             else if ((c == 'e' || c == 'E') && hasDigit) {
                 i = i + 1;
-                if (i < s.size() && (s[i] == '-' || s[i] == '+')) { i = i + 1; }
-                while (i < s.size() && s[i] >= '0' && s[i] <= '9') { i = i + 1; }
+                if (i < s.byteSize() && ((char)s.byteAt(i) == '-' || (char)s.byteAt(i) == '+')) { i = i + 1; }
+                while (i < s.byteSize() && (char)s.byteAt(i) >= '0' && (char)s.byteAt(i) <= '9') { i = i + 1; }
                 return true;
             } else {
                 return false;
@@ -1454,8 +1454,8 @@ class ArgumentParser {
     private string _upper(string s) {
         string r = "";
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c >= 'a' && c <= 'z') {
                 r = r + string(char(int(c) - 32));
             } else {

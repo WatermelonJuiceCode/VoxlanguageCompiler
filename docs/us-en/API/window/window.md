@@ -279,13 +279,23 @@ if (window.keyDown(window.MOUSE_LEFT)) { /* Left‑mouse click edge this frame *
 if (window.pressed(window.MOUSE_LEFT))  { /* Left‑mouse held (for dragging) */ }
 ```
 
-### 4.4 Collision Detection
+### 4.4 Collision Detection (Separate Module)
 
+All collision detection has moved out of the `window` core into the separate [window.collision](collision.md) module.
+
+**You must import it explicitly**:
+
+```vox
+using Code.window.collision;
 ```
-window.isCollisionPointRect(px, py, rx, ry, rw, rh)
-window.isCollisionRectRect(x1, y1, w1, h1, x2, y2, w2, h2)
-window.isCollisionCircleCircle(x1, y1, r1, x2, y2, r2)
+
+Then call functions through `collision.`:
+
+```vox
+collision.isCollisionPointRect(px, py, rx, ry, rw, rh)
 ```
+
+`window.isCollisionPointRect`, `window.isCollisionRectRect` and `window.isCollisionCircleCircle` no longer exist in the core module. See [collision.md](collision.md) for the full list (circles, ellipses, segments, triangles, capsules and more).
 
 ## 5. Color & Font
 
@@ -327,6 +337,7 @@ Global module `window.defaultFont` is used when no font argument is supplied to 
 window.draw.rect(canvas, x, y, w, h, color, fill=true, thickness=1);
 window.draw.roundRect(canvas, x, y, w, h, radius, color, fill=true, thickness=1);
 window.draw.circle(canvas, cx, cy, radius, color, fill=true, thickness=1);
+window.draw.ellipse(canvas, cx, cy, rx, ry, color, fill=true, thickness=1);
 window.draw.line(canvas, x1, y1, x2, y2, color, thickness=1);
 window.draw.triangle(canvas, (x1, y1), (x2, y2), (x3, y3), color, fill, thickness=3);
 ```
@@ -336,6 +347,7 @@ window.draw.triangle(canvas, (x1, y1), (x2, y2), (x3, y3), color, fill, thicknes
 | `rect` | Draw rectangle |
 | `roundRect` | Draw rounded rectangle; `radius` is corner radius |
 | `circle` | Draw circle; `cx, cy` denote circle center |
+| `ellipse` | Draw ellipse; `x, y` is the center and `rx, ry` are horizontal/vertical radii |
 | `line` | Draw line segment |
 | `triangle` | Draw triangle; vertices passed as `tuple[int, int]` |
 | `text` | Draw text (see subsection below) |

@@ -112,18 +112,18 @@ hit.destroy();
 
 ---
 
-## 5. 当前实现状态（重要）
+## 5. 实现状态（2.4.0）
 
-2.1.0 版本的 `window` 后端里，音频的 C++ 绑定（`vox_music_*` / `vox_sound_*`）仍是**预留占位实现**：
+从 2.4.0 开始，`vox_music_*` / `vox_sound_*` 已接入真实音频后端：
 
-- `new audio.Music(...)` / `new audio.Sound(...)` 会返回有效句柄，不会抛异常；
-- `play()` / `pause()` 等调用是安全的，但**暂时不会真正发声**；
-- 接口本身已经稳定，后续版本接入真实音频后端时，上层 Vox 代码无需修改。
+- 使用 FFmpeg 解码，支持 OGG Vorbis、MP3、WAV、FLAC 等 FFmpeg 可解码的音频格式；OGG（`.ogg`）可以正常识别和播放；
+- 通过 SDL3 的默认播放设备输出声音；
+- `play(bool loop=false)`、`pause()`、`resume()`、`stop()`、`setVolume(int)`、`destroy()` 都会真实生效；
+- `Music` 暂停后从原位置继续；`stop()` 后回到开头；`loop=true` 循环播放；
+- `Sound` 适合短音效；每次 `play()` 从头播放一次；
+- `setVolume(volume)` 使用 0–100 的整数范围（超出会被限制到该范围），100 为原始音量。
 
-如果现在就需要声音，可以关注后续版本更新，或使用外部音频方案。
-
----
-
+如果 `Music` / `Sound` 构造时报 `FileNotFoundException: Cannot load audio: ...`，通常是文件路径错误、格式不受 FFmpeg 支持，或系统无法打开播放设备。
 ## 6. 常见问题
 
 **Q：`new audio.Music("bgm.mp3")` 报参数类型错误？**  
@@ -133,4 +133,4 @@ A：构造函数只接受 `File`，请写成 `new audio.Music(new File("bgm.mp3"
 A：`music.play(loop=true)`；`Sound.play()` 的 `loop` 参数也接受，但音效通常用不到。
 
 **Q：音量范围是多少？**  
-A：`setVolume(int)` 是整数音量，具体 0–100 还是 0–255 由音频后端决定；需要立刻静音请用 `stop()` / `pause()`。
+A：`setVolume(int)` 使用 0–100 的整数音量；需要立刻静音请用 `stop()` / `pause()`。

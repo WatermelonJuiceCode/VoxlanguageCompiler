@@ -281,7 +281,7 @@
     <section class="hero wrap" id="overview">
         <div class="hero-grid">
             <div>
-                <span class="pill"><span class="dot"></span><span data-i18n="hero_badge">v2.3.0 · C++ 驱动 · 开源</span></span>
+                <span class="pill"><span class="dot"></span><span data-i18n="hero_badge">v2.4.0 · C++ 驱动 · 开源</span></span>
                 <h1 data-i18n="hero_title">Write simply.<br><em>Run fast.</em></h1>
                 <p class="hero-sub" data-i18n="hero_sub">Vox 是一门现代、高性能的编程语言。用简洁的语法编写游戏、工具与数据处理程序，同时拥有原生窗口、UI、文件对话框和热重载。</p>
                 <div class="hero-actions">
@@ -299,7 +299,7 @@
                 <div class="code-top">
                     <div class="dots"><i></i><i></i><i></i></div>
                     <span class="file-name">main.v</span>
-                    <span class="release-badge">Vox 2.3</span>
+                    <span class="release-badge">Vox 2.4</span>
                 </div>
 <pre class="hero-code"><code class="language-vox">using Code;
 
@@ -370,7 +370,7 @@ p.addScore(5);</code></pre>
                     <h3 data-i18n="quick_install">1. 安装</h3>
                     <p data-i18n="quick_install_desc">下载安装包并确认 vox 已加入 PATH。</p>
 <pre><code class="language-bash">vox --version
-# VoxCompiler 2.3.0</code></pre>
+# VoxCompiler 2.4.0</code></pre>
                 </div>
                 <div class="card">
                     <h3 data-i18n="quick_run">2. 运行</h3>
@@ -380,6 +380,25 @@ Debug.log("Hello, Vox!");</code></pre>
 <pre><code class="language-bash">vox run hello.v</code></pre>
                 </div>
             </div>
+        </section>
+
+        <section class="block wrap" id="whats-new">
+            <div class="section-head">
+                <div class="eyebrow" data-i18n="whatsnew_eyebrow">WHAT'S NEW IN 2.4.0</div>
+                <h2 data-i18n="whatsnew_title">V2.4.0 更新</h2>
+                <p data-i18n="whatsnew_sub">变量访问器、友元权限、逐帧动画、独立碰撞模块与多项底层修复。</p>
+            </div>
+            <div class="grid grid-4">
+                <div class="card"><h3 data-i18n="whatsnew_accessor_title">变量读写访问器</h3><p data-i18n="whatsnew_accessor_desc">为局部变量、全局变量与类字段（含静态字段）增加 read/write 权限和自定义 read{}/write{}；支持复合赋值、++、赋值表达式与编译期权限检查。</p></div>
+                <div class="card"><h3 data-i18n="whatsnew_friend_title">友元与 Append</h3><p data-i18n="whatsnew_friend_desc">friend 支持按成员或通配符限制 read/write，CanAppend 支持普通字段与 @reactive 字段，并检查重复的 Append 方法签名。</p></div>
+                <div class="card"><h3 data-i18n="whatsnew_listcomp_title">列表推导式赋值</h3><p data-i18n="whatsnew_listcomp_desc">列表推导式新增赋值子句，例如 [int y = x * 2; int x in range(10)]；赋值变量可用于结果表达式与 when/while。</p></div>
+                <div class="card"><h3 data-i18n="whatsnew_delete_title">delete 语义</h3><p data-i18n="whatsnew_delete_desc">重构 delete：delete self 与 _del_() 执行一次性清理；可清空变量、字段或列表元素引用，并对没有 _del_ 的类型给出编译期错误。</p></div>
+                <div class="card"><h3 data-i18n="whatsnew_animation_title">逐帧动画</h3><p data-i18n="whatsnew_animation_desc">新增 Code.window.animation 模块，提供 Animation 类、FPS/循环控制、play/pause/stop/restart、帧查询及 draw/drawCentered。</p></div>
+                <div class="card"><h3 data-i18n="whatsnew_collision_title">独立碰撞模块</h3><p data-i18n="whatsnew_collision_desc">碰撞检测迁移到独立的 Code.window.collision 模块，需要显式 using Code.window.collision; 并通过 collision.isCollision...(...) 调用；旧 window.isCollision... 已移除。</p></div>
+                <div class="card"><h3 data-i18n="whatsnew_audio_title">音频播放</h3><p data-i18n="whatsnew_audio_desc">Music 与 Sound 使用 FFmpeg 解码和 SDL3 输出，支持 OGG、MP3、WAV、FLAC 等格式，以及音量、循环、暂停/继续/停止。</p></div>
+                <div class="card"><h3 data-i18n="whatsnew_tools_title">命令行与底层修复</h3><p data-i18n="whatsnew_tools_desc">vox run 支持向程序转发参数，vox build 显示构建阶段进度；修复 Font 的 bold/italic 渲染并新增 setBold/setItalic，修复 float/double 的 % 取模与 DIB .ico 加载。</p></div>
+            </div>
+            <div class="callout" style="margin-top:16px" data-i18n="whatsnew_breaking">⚠ 破坏性变更：碰撞检测不再随 using Code.window; 自动暴露，请使用 using Code.window.collision; 并改为 collision.isCollision...(...)。</div>
         </section>
     </div>
 
@@ -834,7 +853,7 @@ if (picked.path() == "") {
 const I18N = {
     "zh-CN": {
         nav_overview:"概览", nav_docs:"文档", nav_examples:"示例", nav_download:"下载",
-        hero_badge:"v2.3.0 · C++ 驱动 · 开源",
+        hero_badge:"v2.4.0 · C++ 驱动 · 开源",
         hero_title:"Write simply.<br><em>Run fast.</em>",
         hero_sub:"Vox 是一门现代、高性能的编程语言。用简洁的语法编写游戏、工具与数据处理程序，同时拥有原生窗口、UI、文件对话框和热重载。",
         hero_cta:"开始使用", hero_download:"下载编译器",
@@ -900,11 +919,31 @@ const I18N = {
         download_sub:"Windows x64 安装包。安装后打开新终端，运行 vox --version 验证。",
         dl_latest:"最新版本", dl_stable:"稳定版本", dl_legacy:"历史版本",
         download_note:"如果 SmartScreen 提示未知发布者，请确认文件来自本页 GitHub Releases 链接。",
+        whatsnew_eyebrow:"WHAT'S NEW IN 2.4.0",
+        whatsnew_title:"V2.4.0 更新",
+        whatsnew_sub:"变量访问器、友元权限、逐帧动画、独立碰撞模块与多项底层修复。",
+        whatsnew_accessor_title:"变量读写访问器",
+        whatsnew_accessor_desc:"为局部变量、全局变量与类字段（含静态字段）增加 read/write 权限和自定义 read{}/write{}；支持复合赋值、++、赋值表达式与编译期权限检查。",
+        whatsnew_friend_title:"友元与 Append",
+        whatsnew_friend_desc:"friend 支持按成员或通配符限制 read/write，CanAppend 支持普通字段与 @reactive 字段，并检查重复的 Append 方法签名。",
+        whatsnew_listcomp_title:"列表推导式赋值",
+        whatsnew_listcomp_desc:"列表推导式新增赋值子句，例如 [int y = x * 2; int x in range(10)]；赋值变量可用于结果表达式与 when/while。",
+        whatsnew_delete_title:"delete 语义",
+        whatsnew_delete_desc:"重构 delete：delete self 与 _del_() 执行一次性清理；可清空变量、字段或列表元素引用，并对没有 _del_ 的类型给出编译期错误。",
+        whatsnew_animation_title:"逐帧动画",
+        whatsnew_animation_desc:"新增 Code.window.animation 模块，提供 Animation 类、FPS/循环控制、play/pause/stop/restart、帧查询及 draw/drawCentered。",
+        whatsnew_collision_title:"独立碰撞模块",
+        whatsnew_collision_desc:"碰撞检测迁移到独立的 Code.window.collision 模块，需要显式 using Code.window.collision; 并通过 collision.isCollision...(...) 调用；旧 window.isCollision... 已移除。",
+        whatsnew_audio_title:"音频播放",
+        whatsnew_audio_desc:"Music 与 Sound 使用 FFmpeg 解码和 SDL3 输出，支持 OGG、MP3、WAV、FLAC 等格式，以及音量、循环、暂停/继续/停止。",
+        whatsnew_tools_title:"命令行与底层修复",
+        whatsnew_tools_desc:"vox run 支持向程序转发参数，vox build 显示构建阶段进度；修复 Font 的 bold/italic 渲染并新增 setBold/setItalic，修复 float/double 的 % 取模与 DIB .ico 加载。",
+        whatsnew_breaking:"⚠ 破坏性变更：碰撞检测不再随 using Code.window; 自动暴露，请使用 using Code.window.collision; 并改为 collision.isCollision...(...)。",
         footer_docs:"文档"
     },
     "en": {
         nav_overview:"Overview", nav_docs:"Docs", nav_examples:"Examples", nav_download:"Download",
-        hero_badge:"v2.3.0 · C++ powered · Open source",
+        hero_badge:"v2.4.0 · C++ powered · Open source",
         hero_title:"Write simply.<br><em>Run fast.</em>",
         hero_sub:"Vox is a modern, high-performance language for games, tools and data processing — with native windows, UI, file dialogs and hot reload.",
         hero_cta:"Get started", hero_download:"Download",
@@ -970,6 +1009,26 @@ const I18N = {
         download_sub:"Windows x64 installer. Open a new terminal and run vox --version after installation.",
         dl_latest:"Latest", dl_stable:"Stable", dl_legacy:"Legacy",
         download_note:"If SmartScreen warns about an unknown publisher, verify the file came from the GitHub Releases link on this page.",
+        whatsnew_eyebrow:"WHAT'S NEW IN 2.4.0",
+        whatsnew_title:"What's new in V2.4.0",
+        whatsnew_sub:"Variable accessors, friend permissions, frame animation, a standalone collision module and many underlying fixes.",
+        whatsnew_accessor_title:"Read/write accessors",
+        whatsnew_accessor_desc:"Add read/write permissions and custom read{}/write{} bodies to local variables, globals and class fields (including static fields), with compound assignments, ++, assignment expressions and compile-time checks.",
+        whatsnew_friend_title:"Friends and Append",
+        whatsnew_friend_desc:"friend now supports per-member and wildcard read/write permissions; CanAppend supports plain fields and @reactive fields, and rejects duplicate Append signatures.",
+        whatsnew_listcomp_title:"Comprehension assignments",
+        whatsnew_listcomp_desc:"List comprehensions gain assignment clauses such as [int y = x * 2; int x in range(10)]; bindings are available to the result expression and when/while conditions.",
+        whatsnew_delete_title:"delete semantics",
+        whatsnew_delete_desc:"Reworked delete: delete self and _del_() perform one-time cleanup; variable, field and list-element references can be cleared, with compile-time errors for types without _del_.",
+        whatsnew_animation_title:"Frame animation",
+        whatsnew_animation_desc:"New Code.window.animation module with Animation, FPS/loop control, play/pause/stop/restart, frame queries and draw/drawCentered.",
+        whatsnew_collision_title:"Standalone collision module",
+        whatsnew_collision_desc:"Collision detection moved to the standalone Code.window.collision module. Import Code.window.collision and call collision.isCollision...(...); the old window.isCollision... functions were removed.",
+        whatsnew_audio_title:"Audio playback",
+        whatsnew_audio_desc:"Music and Sound now decode with FFmpeg and output via SDL3, supporting OGG, MP3, WAV, FLAC and more, with volume, looping and pause/resume/stop.",
+        whatsnew_tools_title:"CLI and underlying fixes",
+        whatsnew_tools_desc:"vox run forwards program arguments and vox build prints staged progress; Font bold/italic now renders and gains setBold/setItalic, float/double % is fixed, and DIB .ico loading is fixed.",
+        whatsnew_breaking:"⚠ Breaking change: collision detection is no longer exposed by using Code.window; use using Code.window.collision; and call collision.isCollision...(...) instead.",
         footer_docs:"Documentation"
     }
 };
@@ -1024,6 +1083,7 @@ document.querySelectorAll('.docs-side a').forEach(a => {
 
 /* Releases */
 const releases = [
+    { ver:"v2.4.0", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.4.0/VoxCompiler_Setup_2.4.0.exe", filename:"VoxCompiler_Setup_2.4.0.exe" },
     { ver:"v2.3.0", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.3.0/VoxCompiler_Setup_2.3.0.exe", filename:"VoxCompiler_Setup_2.3.0.exe" },
     { ver:"v2.2.0", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.2.0/VoxCompiler_Setup_2.2.0.exe", filename:"VoxCompiler_Setup_2.2.0.exe" },
     { ver:"v2.1.0", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.1.0/VoxCompiler_Setup_2.1.0.exe", filename:"VoxCompiler_Setup_2.1.0.exe" },
@@ -1047,8 +1107,8 @@ function renderReleaseGroup(container, files){
 }
 
 function renderDownloads(){
-    renderReleaseGroup(document.getElementById("download-latest"), ["VoxCompiler_Setup_2.3.0.exe"]);
-    renderReleaseGroup(document.getElementById("download-stable"), ["VoxCompiler_Setup_2.2.0.exe","VoxCompiler_Setup_2.1.0.exe","VoxCompiler_Setup_2.0.0.exe","VoxCompiler_Setup_1.7.0.exe"]);
+    renderReleaseGroup(document.getElementById("download-latest"), ["VoxCompiler_Setup_2.4.0.exe"]);
+    renderReleaseGroup(document.getElementById("download-stable"), ["VoxCompiler_Setup_2.3.0.exe","VoxCompiler_Setup_2.2.0.exe","VoxCompiler_Setup_2.1.0.exe","VoxCompiler_Setup_2.0.0.exe","VoxCompiler_Setup_1.7.0.exe"]);
     renderReleaseGroup(document.getElementById("download-legacy"), ["VoxCompiler_Setup_1.6.0.exe"]);
 }
 

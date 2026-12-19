@@ -330,8 +330,8 @@ class YamlValue {
                     // 列表里的映射：- key: value
                     string inner = v._serialize(depth + 1, indent);
                     string padD1 = YamlValue._pad(depth + 1, indent);
-                    if (inner.size() >= padD1.size()) {
-                        inner = YamlValue._pad(depth, indent) + "- " + inner.substr(padD1.size());
+                    if (inner.byteSize() >= padD1.byteSize()) {
+                        inner = YamlValue._pad(depth, indent) + "- " + inner.byteSubstr(padD1.byteSize());
                     }
                     r = r + inner;
                 } else if (v.kind == 5) {
@@ -383,14 +383,14 @@ class YamlValue {
 
     private static string _quoteIfNeeded(string s) {
         bool needQuote = false;
-        if (s.size() == 0) { needQuote = true; }
+        if (s.byteSize() == 0) { needQuote = true; }
         if (s == "null" || s == "true" || s == "false" ||
             s == "~" || s == "Null" || s == "TRUE" || s == "FALSE") {
             needQuote = true;
         }
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c == ':' || c == '#' || c == '\n' || c == '\t' ||
                 c == '"' || c == '\'' || c == '[' || c == ']' ||
                 c == '{' || c == '}' || c == ',' || c == '&' ||
@@ -403,7 +403,7 @@ class YamlValue {
                 needQuote = true;
                 break;
             }
-            if (i == s.size() - 1 && c == ' ') {
+            if (i == s.byteSize() - 1 && c == ' ') {
                 needQuote = true;
                 break;
             }
@@ -413,8 +413,8 @@ class YamlValue {
 
         string r = "\"";
         i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c == '"')       { r = r + "\\\""; }
             else if (c == '\\') { r = r + "\\\\"; }
             else if (c == '\n') { r = r + "\\n"; }
@@ -453,9 +453,9 @@ class YamlParser {
         FinalList<string> r = {};
         string cur = "";
         int i = 0;
-        int n = text.size();
+        int n = text.byteSize();
         while (i < n) {
-            char c = text[i];
+            char c = (char)text.byteAt(i);
             if (c == '\n') {
                 r.add(cur);
                 cur = "";
@@ -464,7 +464,7 @@ class YamlParser {
                 r.add(cur);
                 cur = "";
                 i = i + 1;
-                if (i < n && text[i] == '\n') { i = i + 1; }
+                if (i < n && (char)text.byteAt(i) == '\n') { i = i + 1; }
             } else {
                 cur = cur + string(c);
                 i = i + 1;
@@ -480,8 +480,8 @@ class YamlParser {
         int i = 0;
         bool inS = false;
         bool inD = false;
-        while (i < line.size()) {
-            char c = line[i];
+        while (i < line.byteSize()) {
+            char c = (char)line.byteAt(i);
             if (inS) {
                 if (c == '\'') { inS = false; }
                 r = r + string(c);
@@ -506,17 +506,17 @@ class YamlParser {
 
     private int _indentOf(string line) {
         int i = 0;
-        while (i < line.size() && line[i] == ' ') { i = i + 1; }
+        while (i < line.byteSize() && (char)line.byteAt(i) == ' ') { i = i + 1; }
         return i;
     }
 
     private string _trim(string s) {
         int a = 0;
-        int b = s.size();
-        while (a < b && (s[a] == ' ' || s[a] == '\t')) { a = a + 1; }
-        while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) { b = b - 1; }
+        int b = s.byteSize();
+        while (a < b && ((char)s.byteAt(a) == ' ' || (char)s.byteAt(a) == '\t')) { a = a + 1; }
+        while (b > a && ((char)s.byteAt(b - 1) == ' ' || (char)s.byteAt(b - 1) == '\t')) { b = b - 1; }
         if (a >= b) { return ""; }
-        return s.substr(a, b - a);
+        return s.byteSubstr(a, b - a);
     }
 
     private void _skipBlank() {
@@ -534,8 +534,8 @@ class YamlParser {
         int i = 0;
         bool inS = false;
         bool inD = false;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (inS) {
                 if (c == '\'') { inS = false; }
             } else if (inD) {
@@ -545,7 +545,7 @@ class YamlParser {
             } else if (c == '"') {
                 inD = true;
             } else if (c == ':') {
-                if (i + 1 >= s.size() || s[i + 1] == ' ') { return i; }
+                if (i + 1 >= s.byteSize() || (char)s.byteAt(i + 1) == ' ') { return i; }
             }
             i = i + 1;
         }
@@ -553,11 +553,11 @@ class YamlParser {
     }
 
     private string _unquote(string s) {
-        if (s.size() >= 2) {
-            char a = s[0];
-            char b = s[s.size() - 1];
+        if (s.byteSize() >= 2) {
+            char a = (char)s.byteAt(0);
+            char b = (char)s.byteAt(s.byteSize() - 1);
             if ((a == '"' && b == '"') || (a == '\'' && b == '\'')) {
-                string body = s.substr(1, s.size() - 2);
+                string body = s.byteSubstr(1, s.byteSize() - 2);
                 if (a == '"') { return self._unescapeDouble(body); }
                 return body;
             }
@@ -568,10 +568,10 @@ class YamlParser {
     private string _unescapeDouble(string s) {
         string r = "";
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
-            if (c == '\\' && i + 1 < s.size()) {
-                char e = s[i + 1];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
+            if (c == '\\' && i + 1 < s.byteSize()) {
+                char e = (char)s.byteAt(i + 1);
                 if (e == 'n')       { r = r + "\n"; }
                 else if (e == 't')  { r = r + "\t"; }
                 else if (e == 'r')  { r = r + "\r"; }
@@ -608,11 +608,11 @@ class YamlParser {
         int myIndent = self._indentOf(raw);
         if (myIndent <= parentIndent) { return YamlValue.makeNull(); }
 
-        string content = raw.substr(myIndent);
+        string content = raw.byteSubstr(myIndent);
         if (content.size() == 0) { return YamlValue.makeNull(); }
 
         // 列表？
-        if (content[0] == '-' && (content.size() == 1 || content[1] == ' ')) {
+        if ((char)content.byteAt(0) == '-' && (content.byteSize() == 1 || (char)content.byteAt(1) == ' ')) {
             return self._parseList(myIndent);
         }
         return self._parseMap(myIndent);
@@ -625,15 +625,15 @@ class YamlParser {
             int ind = self._indentOf(raw);
             if (ind < indent) { break; }
             if (ind > indent) { break; }
-            string content = raw.substr(ind);
+            string content = raw.byteSubstr(ind);
             if (content.size() == 0) { self.idx = self.idx + 1; continue; }
-            if (content[0] == '-') { break; }
+            if ((char)content.byteAt(0) == '-') { break; }
 
             int colon = self._findMapColon(content);
             if (colon < 0) { self.idx = self.idx + 1; continue; }
 
-            string key = self._unquote(self._trim(content.substr(0, colon)));
-            string valStr = self._trim(content.substr(colon + 1));
+            string key = self._unquote(self._trim(content.byteSubstr(0, colon)));
+            string valStr = self._trim(content.byteSubstr(colon + 1));
             self.idx = self.idx + 1;
 
             if (valStr.size() == 0) {
@@ -655,13 +655,13 @@ class YamlParser {
             int ind = self._indentOf(raw);
             if (ind < indent) { break; }
             if (ind > indent) { break; }
-            string content = raw.substr(ind);
+            string content = raw.byteSubstr(ind);
             if (content.size() == 0) { self.idx = self.idx + 1; continue; }
-            if (content[0] != '-') { break; }
+            if ((char)content.byteAt(0) != '-') { break; }
 
             string rest = "";
             if (content.size() > 1) {
-                rest = self._trim(content.substr(1));
+                rest = self._trim(content.byteSubstr(1));
             }
 
             if (rest.size() == 0) {
@@ -684,8 +684,8 @@ class YamlParser {
         int mapIndent = listIndent + 2;
 
         int colon = self._findMapColon(firstContent);
-        string key = self._unquote(self._trim(firstContent.substr(0, colon)));
-        string valStr = self._trim(firstContent.substr(colon + 1));
+        string key = self._unquote(self._trim(firstContent.byteSubstr(0, colon)));
+        string valStr = self._trim(firstContent.byteSubstr(colon + 1));
         self.idx = self.idx + 1;
 
         if (valStr.size() == 0) {
@@ -700,14 +700,14 @@ class YamlParser {
             int ind = self._indentOf(raw);
             if (ind < mapIndent) { break; }
             if (ind > mapIndent) { break; }
-            string content = raw.substr(ind);
+            string content = raw.byteSubstr(ind);
             if (content.size() == 0) { self.idx = self.idx + 1; continue; }
-            if (content[0] == '-') { break; }
+            if ((char)content.byteAt(0) == '-') { break; }
 
             int colon2 = self._findMapColon(content);
             if (colon2 < 0) { break; }
-            string key2 = self._unquote(self._trim(content.substr(0, colon2)));
-            string valStr2 = self._trim(content.substr(colon2 + 1));
+            string key2 = self._unquote(self._trim(content.byteSubstr(0, colon2)));
+            string valStr2 = self._trim(content.byteSubstr(colon2 + 1));
             self.idx = self.idx + 1;
             if (valStr2.size() == 0) {
                 YamlValue child = self._parseNode(mapIndent);
@@ -722,22 +722,22 @@ class YamlParser {
     // ---------- 标量 / 内联 ----------
     private YamlValue _parseScalarOrInline(string s) {
         s = self._trim(s);
-        if (s.size() == 0) { return YamlValue.makeNull(); }
+        if (s.byteSize() == 0) { return YamlValue.makeNull(); }
 
-        if (s[0] == '[' && s[s.size() - 1] == ']') {
-            return self._parseInlineList(s.substr(1, s.size() - 2));
+        if ((char)s.byteAt(0) == '[' && (char)s.byteAt(s.byteSize() - 1) == ']') {
+            return self._parseInlineList(s.byteSubstr(1, s.byteSize() - 2));
         }
-        if (s[0] == '{' && s[s.size() - 1] == '}') {
-            return self._parseInlineMap(s.substr(1, s.size() - 2));
+        if ((char)s.byteAt(0) == '{' && (char)s.byteAt(s.byteSize() - 1) == '}') {
+            return self._parseInlineMap(s.byteSubstr(1, s.byteSize() - 2));
         }
-        if (s.size() >= 2) {
-            char a = s[0];
-            char b = s[s.size() - 1];
+        if (s.byteSize() >= 2) {
+            char a = (char)s.byteAt(0);
+            char b = (char)s.byteAt(s.byteSize() - 1);
             if (a == '"' && b == '"') {
-                return YamlValue.makeString(self._unescapeDouble(s.substr(1, s.size() - 2)));
+                return YamlValue.makeString(self._unescapeDouble(s.byteSubstr(1, s.byteSize() - 2)));
             }
             if (a == '\'' && b == '\'') {
-                return YamlValue.makeString(s.substr(1, s.size() - 2));
+                return YamlValue.makeString(s.byteSubstr(1, s.byteSize() - 2));
             }
         }
 
@@ -756,12 +756,12 @@ class YamlParser {
     }
 
     private bool _isInt(string s) {
-        if (s.size() == 0) { return false; }
+        if (s.byteSize() == 0) { return false; }
         int i = 0;
-        if (s[0] == '-' || s[0] == '+') { i = 1; }
-        if (i >= s.size()) { return false; }
-        while (i < s.size()) {
-            char c = s[i];
+        if ((char)s.byteAt(0) == '-' || (char)s.byteAt(0) == '+') { i = 1; }
+        if (i >= s.byteSize()) { return false; }
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c < '0' || c > '9') { return false; }
             i = i + 1;
         }
@@ -769,20 +769,20 @@ class YamlParser {
     }
 
     private bool _isFloat(string s) {
-        if (s.size() == 0) { return false; }
+        if (s.byteSize() == 0) { return false; }
         int i = 0;
-        if (s[0] == '-' || s[0] == '+') { i = 1; }
+        if ((char)s.byteAt(0) == '-' || (char)s.byteAt(0) == '+') { i = 1; }
         bool hasDot = false;
         bool hasE = false;
         bool hasDigit = false;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c >= '0' && c <= '9') { hasDigit = true; i = i + 1; }
             else if (c == '.' && !hasDot) { hasDot = true; i = i + 1; }
             else if ((c == 'e' || c == 'E') && !hasE && hasDigit) {
                 hasE = true;
                 i = i + 1;
-                if (i < s.size() && (s[i] == '-' || s[i] == '+')) { i = i + 1; }
+                if (i < s.byteSize() && ((char)s.byteAt(i) == '-' || (char)s.byteAt(i) == '+')) { i = i + 1; }
             }
             else { return false; }
         }
@@ -810,8 +810,8 @@ class YamlParser {
             if (p.size() > 0) {
                 int colon = self._findMapColon(p);
                 if (colon >= 0) {
-                    string k = self._unquote(self._trim(p.substr(0, colon)));
-                    string v = self._trim(p.substr(colon + 1));
+                    string k = self._unquote(self._trim(p.byteSubstr(0, colon)));
+                    string v = self._trim(p.byteSubstr(colon + 1));
                     result.set(k, self._parseScalarOrInline(v));
                 }
             }
@@ -827,8 +827,8 @@ class YamlParser {
         bool inD = false;
         string cur = "";
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (inS) {
                 if (c == '\'') { inS = false; }
                 cur = cur + string(c);

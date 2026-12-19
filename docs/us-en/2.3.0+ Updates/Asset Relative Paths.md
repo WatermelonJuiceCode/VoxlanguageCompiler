@@ -22,6 +22,7 @@ vox run engine.v
 ## Scope
 
 - `Image` / `SVG` loading paths;
+- `Audio` (`Music` / `Sound`) and `Video` media loading paths (since 2.4.0);
 - `File` read APIs: `exists`, `isDir`, `isFile`, `size`, `readAll`, `readLines`, `readChars`, `readBytes`;
 - Bundled resources still resolve by their packaged relative path first.
 

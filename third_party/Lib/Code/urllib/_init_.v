@@ -135,13 +135,13 @@ Returns:
 -/
 string base64Encode(string s) {
     string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    int n = s.size();
+    int n = s.byteSize();
     string out = "";
     int i = 0;
     while (i + 2 < n) {
-        int a = int(s[i]) & 0xFF;
-        int b = int(s[i + 1]) & 0xFF;
-        int c = int(s[i + 2]) & 0xFF;
+        int a = s.byteAt(i);
+        int b = s.byteAt(i + 1);
+        int c = s.byteAt(i + 2);
         out += chars.charAt((a >> 2) & 0x3F);
         out += chars.charAt(((a & 0x03) << 4) | ((b >> 4) & 0x0F));
         out += chars.charAt(((b & 0x0F) << 2) | ((c >> 6) & 0x03));
@@ -150,13 +150,13 @@ string base64Encode(string s) {
     }
     int rest = n - i;
     if (rest == 1) {
-        int a = int(s[i]) & 0xFF;
+        int a = s.byteAt(i);
         out += chars.charAt((a >> 2) & 0x3F);
         out += chars.charAt((a & 0x03) << 4);
         out += "==";
     } else if (rest == 2) {
-        int a = int(s[i]) & 0xFF;
-        int b = int(s[i + 1]) & 0xFF;
+        int a = s.byteAt(i);
+        int b = s.byteAt(i + 1);
         out += chars.charAt((a >> 2) & 0x3F);
         out += chars.charAt(((a & 0x03) << 4) | ((b >> 4) & 0x0F));
         out += chars.charAt((b & 0x0F) << 2);

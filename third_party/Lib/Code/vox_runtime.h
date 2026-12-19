@@ -8,10 +8,10 @@
 #endif
 
 #ifdef _WIN32
-    // ★ 用 __asm__ 重命名，绕开 windows.h 的宏污染和声明冲突
-    //   C++ 里叫 vox_GetModuleFileNameA，汇编层符号是 GetModuleFileNameA
-    //   __stdcall 让 32 位下自动修饰为 GetModuleFileNameA@12（匹配 libkernel32.a）
-    //   64 位下 __stdcall 被忽略，符号直接是 GetModuleFileNameA
+    // ??__asm__  windows.h ?
+    //   C++  vox_GetModuleFileNameA?GetModuleFileNameA
+    //   __stdcall ?32 ?GetModuleFileNameA@12?libkernel32.a?
+    //   64  __stdcall ?GetModuleFileNameA
     extern "C" unsigned long __stdcall vox_GetModuleFileNameA(
         void* hModule, char* lpFilename, unsigned long nSize)
         __asm__("GetModuleFileNameA");
@@ -38,8 +38,9 @@
 #include <thread>
 #include <memory>
 #include <iostream>
+#include <cmath>
 
-// ---- Windows 控制台 UTF-8 初始化（不依赖 windows.h，避免宏污染） ----
+// ---- Windows ?UTF-8 ?windows.h?----
 #ifdef _WIN32
 extern "C" __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int);
 extern "C" __declspec(dllimport) int __stdcall SetConsoleCP(unsigned int);
@@ -54,17 +55,17 @@ extern "C" __declspec(dllimport) int __stdcall GetConsoleMode(void*, unsigned lo
 #endif
 
 // ============================================================
-// vox::  ——  Vox 语言运行时
+// vox::  ? Vox ?
 // ============================================================
 
 namespace vox {
-// 用于"只分配、不构造"的全局变量声明
+// "?
 struct NoInit {};
 
-// ★ Vox 字符串内部是 UTF-8。Windows 的 std::filesystem::path 默认按
-//   本地 ANSI 代码页解释窄字符串，遇到中文路径会抛
-//   "Cannot convert character sequence: Illegal byte sequence"。
-//   统一从 UTF-8 构造路径，非 Windows 平台直接使用原始字符串。
+// ?Vox  UTF-8indows ?std::filesystem::path ?
+//    ANSI 
+//   "Cannot convert character sequence: Illegal byte sequence"?
+//   ?UTF-8 ?Windows ?
 inline std::filesystem::path vox_fs_path(const std::string& s) {
 #if defined(_WIN32)
     return std::filesystem::path(
@@ -74,8 +75,8 @@ inline std::filesystem::path vox_fs_path(const std::string& s) {
 #endif
 }
 
-// ★ 反过来：把 filesystem::path 转回 UTF-8 的 std::string。
-//   Windows 的 path::string() 返回本地 ANSI，中文会乱码/抛异常。
+// ??filesystem::path  UTF-8 ?std::string?
+//   Windows ?path::string()  ANSI/?
 inline std::string vox_path_to_utf8(const std::filesystem::path& p) {
 #if defined(_WIN32)
     auto u8 = p.u8string();
@@ -85,19 +86,19 @@ inline std::string vox_path_to_utf8(const std::filesystem::path& p) {
 #endif
 }
 
-// 颜色开关（由 vox_init_console 检测）
+// ?vox_init_console 
 inline bool& vox_color_enabled() {
     static bool v = false;
     return v;
 }
 
-// ---------- 调用栈 ----------
+// ---------- ?----------
 struct Frame {
     std::string file;
     int line = 0;
     std::string sourceLine;
     int col1Start = 0, col1Len = 0;
-    int col2Start = -1, col2Len = 0;   // -1 表示无第二 span
+    int col2Start = -1, col2Len = 0;   // -1 ?span
     std::string funcName;
 };
 
@@ -121,7 +122,7 @@ struct FrameGuard {
     FrameGuard& operator=(const FrameGuard&) = delete;
 };
 
-// ★ optional 解引用（空时返回 T{}，不抛异常）
+// ?optional  T{}
 namespace vox_detail {
     template<typename T> struct is_vox_optional_impl : std::false_type {};
     template<typename T> struct is_vox_optional_impl<std::optional<T>> : std::true_type {};
@@ -132,9 +133,9 @@ inline T vox_opt_get(const std::optional<T>& o) {
     return o.has_value() ? *o : T{};
 }
 
-// ★ 非 optional 普通对象，非 const 版本 → 返回非 const 引用。
-//   让 vox_opt_get(x).add(...) / .setXxx(...) 这种 mutation 调用能通过，
-//   否则会得到 const T&，非 const 成员函数无法调用（'discards qualifiers'）。
+// ??optional 171?const  ?1?const 1?
+//   ?vox_opt_get(x).add(...) / .setXxx(...)  mutation ?
+//   ?const T& const ?discards qualifiers'?
 template<typename T,
          typename = std::enable_if_t<
              !vox_detail::is_vox_optional_impl<
@@ -143,8 +144,8 @@ inline T& vox_opt_get(T& v) {
     return v; 
 }
 
-// ★ 非 optional 普通对象，const 版本 → 返回 const 引用。
-//   临时对象 / const lvalue 只能命中这里（rvalue 不能绑定 T&）。
+// ??optional 17const  ? const 1?
+//    / const lvalue value  T&?
 template<typename T,
          typename = std::enable_if_t<
              !vox_detail::is_vox_optional_impl<
@@ -154,7 +155,7 @@ inline const T& vox_opt_get(const T& v) {
 }
 
 // ============================================================
-// ★ 异常类定义（Exception）
+// ?Exception?
 // ============================================================
 class Exception {
 public:
@@ -167,7 +168,7 @@ public:
 
     Exception(NoInit) : _line(0) {}
 
-    // ★ 单参便捷构造：运行时内部抛错用（throw vox::Exception("null-access: ...")）
+    // ?hrow vox::Exception("null-access: ...")?
     explicit Exception(std::string m)
         : _type("Exception"), _text(std::move(m)), _line(0) {
         _trace = vox_frames();
@@ -181,7 +182,7 @@ public:
 
     Exception(std::string t, std::string m)
         : _type(std::move(t)), _text(std::move(m)), _line(0) {
-        // ★★★ 核心：自动抓取调用栈，让底层越界也能显示文件和行号 ★★★
+        // ???
         _trace = vox_frames();
         if (!_trace.empty()) {
             const auto& top = _trace.back();
@@ -194,7 +195,7 @@ public:
     Exception(std::string t, std::string m, std::string p, std::string c, int l)
         : _type(std::move(t)), _text(std::move(m)),
           _path(std::move(p)), _exceptionCode(std::move(c)), _line(l) {
-        // 这个是从 Vox 显式 raise 来的，带有完整的 p,c,l，同样抓取一下上下文
+        //  Vox  raise  p,c,l
         _trace = vox_frames();
     }
 
@@ -220,7 +221,7 @@ public:
         _exceptionCode = std::move(srcLine);
     }
 
-    // 满足底层多态检查
+    // ?
     virtual bool vox_is_type(const std::string& t) const { return t == "Exception"; } 
 
     virtual ~Exception() = default;
@@ -258,16 +259,27 @@ public:
             }
             r += "\n";
 
-            int first = 0;
-            while (first < (int)fr.sourceLine.size() &&
-                   (fr.sourceLine[first] == ' ' || fr.sourceLine[first] == '\t')){
-                first++;
+            //  tab  4  caret 
+            std::string src;
+            int visualStart = 0;
+            int visualCol2 = 0;
+            {
+                int col1 = fr.col1Start;
+                int col2 = fr.col2Start;
+                for (int i = 0; i < (int)fr.sourceLine.size(); ++i){
+                    char ch = fr.sourceLine[i];
+                    int w = (ch == '\t') ? 4 : 1;
+                    if (i < col1) visualStart += w;
+                    if (col2 >= 0 && i < col2) visualCol2 += w;
+                    if (ch == '\t') src += "    ";
+                    else src += ch;
+                }
             }
-            std::string src = fr.sourceLine.substr(first);
 
             r += "    " + src + "\n";
 
             std::string ul(src.size(), ' ');
+
 
             if (fr.col2Start >= 0) {
                 int e1 = 5;
@@ -276,12 +288,7 @@ public:
                 if (p < (int)ul.size() && ul[p] == ' ') p++;
                 for (int i = p; i < (int)ul.size(); i++) ul[i] = '~';
             } else {
-                int start = fr.col1Start;
-
-                // sourceLine 去掉了行首缩进，列号也要同步调整。
-                if (first > 0 && start >= first) {
-                    start -= first;
-                }
+                int start = visualStart;
 
                 if (start < 0) {
                     start = 0;
@@ -306,6 +313,23 @@ public:
             r += "    ";
             r += UNDER; r += ul; r += RESET; r += "\n";
 
+            // 
+            if (fi + 1 < _trace.size()) {
+                const Frame& nxt = _trace[fi + 1];
+                if (!nxt.funcName.empty() &&
+                    (nxt.file != fr.file || nxt.funcName != fr.funcName)) {
+                    std::string nfile = nxt.file;
+                    auto slash = nfile.find_last_of("/\\");
+                    if (slash != std::string::npos) nfile = nfile.substr(slash + 1);
+                    r += "    ";
+                    r += LOCALS;
+                    r += "-> " + nxt.funcName + "()  [" + nfile + ":" +
+                         std::to_string(nxt.line) + "]";
+                    r += RESET;
+                    r += "\n";
+                }
+            }
+
             if (fi == _trace.size() - 1 && !_locals.empty()) {
                 for (std::map<std::string, std::string>::const_iterator it = _locals.begin();
                      it != _locals.end(); ++it) {
@@ -323,7 +347,7 @@ public:
         return r;
     }
 
-    // ★ exception() 直接复用 traceback()
+    // ?exception()  traceback()
     std::string exception() const {
         return traceback();
     }
@@ -335,7 +359,50 @@ public:
     int                line()    const { return _line; }
 };
 
-// ---------- 内置异常类 ----------
+// ---------- ?----------
+// ?runner ?runner ?LoadLibrary ?
+// ?DllMain  1114?
+inline void vox_dump_global_error(const std::string& text) {
+    const char* p = std::getenv("VOX_GLOBAL_ERROR_LOG");
+    if (!p || !*p) return;
+    FILE* f = std::fopen(p, "wb");
+    if (!f) return;
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fflush(f);
+    std::fclose(f);
+}
+
+// DLL ?Vox  traceback
+inline void vox_init_console();
+
+template <typename F>
+inline auto vox_global_init(F&& f, const char* file, int line, int col, int len, const char* src) -> decltype(f()) {
+    try {
+        return f();
+    } catch (const vox::Exception& e) {
+        //  main ?FrameGuard?
+        // ?frame?Exception::exception() ?Vox ?
+        vox::Exception ex = e;
+        Frame f;
+        f.file = file ? file : "?";
+        f.line = line;
+        f.sourceLine = src ? src : "";
+        f.col1Start = col;
+        f.col1Len = len > 0 ? len : ((src && *src) ? (int)std::string(src).size() : 1);
+        f.funcName = "<global init>";
+        ex._trace.push_back(f);
+        //  runner  DllMain ?
+        vox_dump_global_error(ex.exception() + "\n");
+        std::abort();
+    } catch (const std::exception& e) {
+        std::cerr << "std::exception during global initialization: " << e.what() << std::endl;
+        std::exit(2);
+    } catch (...) {
+        std::cerr << "unknown exception during global initialization" << std::endl;
+        std::exit(3);
+    }
+}
+
 #define VOX_DEFINE_EXCEPTION(name) \
     class name : public Exception { \
     public: \
@@ -364,7 +431,39 @@ VOX_DEFINE_EXCEPTION(FileNotFoundException)
 VOX_DEFINE_EXCEPTION(PermissionException)
 VOX_DEFINE_EXCEPTION(IOException)
 VOX_DEFINE_EXCEPTION(MemoryException)
+VOX_DEFINE_EXCEPTION(NullReferenceException)
 #undef VOX_DEFINE_EXCEPTION
+
+// ?/ std::shared_ptr 1?
+//    null ?traceback
+//   ?NullReferenceException?catch?
+template <class T>
+inline T* vox_ptr_check(const std::shared_ptr<T>& p, const char* what){
+    if (!p){
+        throw NullReferenceException(
+            "NullReferenceException",
+            std::string("null reference: '") +
+            ((what && *what) ? what : "?") +
+            "' is null (did you forget 'new'?)");
+    }
+    return p.get();
+}
+
+// delete obj: run the guarded Vox destructor once, then release this reference.
+template <class T>
+inline void vox_delete_shared(std::shared_ptr<T>& p) {
+    if (!p) return;
+    p->_vox_destroy_();
+    p.reset();
+}
+
+// FinalList<T> and const fields expose const shared_ptr<T>&; they cannot be
+// reset through the reference, so delete only runs the guarded destructor.
+template <class T>
+inline void vox_delete_shared(const std::shared_ptr<T>& p) {
+    if (!p) return;
+    p->_vox_destroy_();
+}
 
 inline void vox_set_color(bool on) { vox_color_enabled() = on; }
 
@@ -389,28 +488,33 @@ inline void vox_init_console() {
 template<typename... Args>
 class Signal {
 public:
-    std::vector<std::function<void(Args...)>> _handlers;
+    struct Entry {
+        int order = 0;
+        std::function<void(Args...)> fn;
+    };
+    std::vector<Entry> _handlers;
 
     Signal() = default;
-    Signal(NoInit) {}                          // ★ ClassNode 的 NoInit 构造用
+    Signal(NoInit) {}                          // ?ClassNode ?NoInit 
 
     Signal(const Signal&) = default;
     Signal& operator=(const Signal&) = default;
 
     template<typename F>
-    void connect(F&& fn) {
-        _handlers.emplace_back(std::forward<F>(fn));
+    void connect(F&& fn, int order = 0) {
+        _handlers.push_back(Entry{order, std::function<void(Args...)>(std::forward<F>(fn))});
     }
 
     void emit(Args... args) {
-        // ★ 快照迭代：允许 handler 在 emit 过程中修改 _handlers
         auto snapshot = _handlers;
+        std::stable_sort(snapshot.begin(), snapshot.end(),
+                         [](const Entry& a, const Entry& b) { return a.order < b.order; });
         for (auto& h : snapshot) {
-            if (h) h(args...);
+            if (h.fn) h.fn(args...);
         }
     }
 
-    // ★ 让 e(10) 也能直接触发（CallNode 生成 e(10) 而非 e.emit(10)）
+    // ??e(10) allNode  e(10)  e.emit(10)?
     void operator()(Args... args) {
         emit(args...);
     }
@@ -419,7 +523,7 @@ public:
     bool empty() const   { return _handlers.empty(); }
 };
 
-// ---------- 前置声明 ----------
+// ----------  ----------
 class String;
 class Any;
 template <class U> std::string vox_tag_of_type();
@@ -429,7 +533,7 @@ template<typename T> class FinalList;
 template<typename K, typename V> class Dict;
 template<typename K, typename V> class FinalDict;
 
-// ---------- vox_str：把任意值转成 vox::String ----------
+// ---------- vox_str?vox::String ----------
 template<typename T> String vox_str(const T& v);
 inline String vox_str(const String& s);
 inline String vox_str(const char* s);
@@ -437,25 +541,25 @@ inline String vox_str(char c);
 inline String vox_str(bool b);
 template<typename T> String vox_str(const std::optional<T>& opt);
 
-// ★ 核心修复：提前声明容器和 tuple 的打印函数
-//   让 List 打印时能找到元素的正确字符串化函数，而不是落入兜底打印地址
+// ? tuple ?
+//   ?List 
 template<typename T> String vox_str(const List<T>& list);
 template<typename T> String vox_str(const FinalList<T>& list);
 template<typename K, typename V> String vox_str(const Dict<K, V>& dict);
 template<typename K, typename V> String vox_str(const FinalDict<K, V>& dict);
 template<typename... Args> String vox_str(const std::tuple<Args...>& t);
 
-// ---------- UTF-8 字符长度 ----------
+// ---------- UTF-8  ----------
 inline int vox_utf8_char_len(char b){
     unsigned char c = static_cast<unsigned char>(b);
     if ((c & 0x80) == 0)     return 1;   // 0xxxxxxx
     if ((c & 0xE0) == 0xC0)  return 2;   // 110xxxxx
     if ((c & 0xF0) == 0xE0)  return 3;   // 1110xxxx
     if ((c & 0xF8) == 0xF0)  return 4;   // 11110xxx
-    return 1;                            // 无效字节，按 1 处理
+    return 1;                            //  1 
 }
 
-// ---------- UTF-8 字符级工具 ----------
+// ---------- UTF-8 ?----------
 inline int vox_utf8_count(const std::string& s) {
     int n = 0;
     for (size_t i = 0; i < s.size();) {
@@ -474,10 +578,20 @@ inline size_t vox_utf8_offset(const std::string& s, int n) {
     return i;
 }
 
+//  ???
+inline int vox_utf8_count_upto(const std::string& s, size_t end) {
+    int n = 0;
+    for (size_t i = 0; i < end && i < s.size();) {
+        i += vox_utf8_char_len(s[i]);
+        n++;
+    }
+    return n;
+}
+
 // ============================================================
-// Python 3 slice.indices() 语义：归一化成 [s, e) + st
-// 返回 false 表示 step == 0（调用方负责报错）
-// 注意：钳制，绝不抛 —— 和 List::check_index 的行为完全相反
+// Python 3 slice.indices()  [s, e) + st
+//  false  step == 0?
+// ???List::check_index ?
 // ============================================================
 inline bool vox_slice_indices(int n,
                               std::optional<int> start,
@@ -513,7 +627,7 @@ inline bool vox_slice_indices(int n,
 }
 
 // ============================================================
-// String  ——  Vox 的字符串类型
+// String  ? Vox 
 // ============================================================
 class String {
 public:
@@ -530,36 +644,61 @@ public:
     String(int64_t v) : _data(std::to_string(v)) {}
     String(unsigned int v) : _data(std::to_string(v)) {}
 
-    // ---- 与 C++ 标准库的桥接 ----
+    // ---- ?C++  ----
     const std::string& raw() const { return _data; }
     operator const std::string&() const { return _data; }
 
-    // ---- Vox 接口 ----
-    int  size()  const { return (int)_data.size(); }
+    // ---- Vox  ----
+    int  size()  const { return vox_utf8_count(_data); }
+    int  byteSize() const { return (int)_data.size(); }
+    int  byteAt(int i) const {
+        if (i < 0 || i >= (int)_data.size()) return -1;
+        return (int)(unsigned char)_data[(std::size_t)i];
+    }
     bool empty() const { return _data.empty(); }
     String substr(int start, int len) const {
+        int n = vox_utf8_count(_data);
         if (start < 0) start = 0;
-        if (start >= (int)_data.size()) return String();
-        return String(_data.substr(start, len));
+        if (start >= n || len <= 0) return String();
+        int end = start + len;
+        if (end > n) end = n;
+        std::size_t b = vox_utf8_offset(_data, start);
+        std::size_t e = vox_utf8_offset(_data, end);
+        return String(_data.substr(b, e - b));
     }
     String substr(int start) const {
+        int n = vox_utf8_count(_data);
+        if (start < 0) start = 0;
+        if (start >= n) return String();
+        std::size_t b = vox_utf8_offset(_data, start);
+        return String(_data.substr(b));
+    }
+    // ---- /?----
+    String byteSubstr(int start, int len) const {
         if (start < 0) start = 0;
         if (start >= (int)_data.size()) return String();
-        return String(_data.substr(start));
+        if (len < 0) len = 0;
+        return String(_data.substr((std::size_t)start, (std::size_t)len));
+    }
+    String byteSubstr(int start) const {
+        if (start < 0) start = 0;
+        if (start >= (int)_data.size()) return String();
+        return String(_data.substr((std::size_t)start));
     }
 
-    // ---- 查找 ----
+    // ----  ----
+    int _charIndex(std::size_t bytePos) const {
+        if (bytePos == std::string::npos) return -1;
+        return vox_utf8_count_upto(_data, bytePos);
+    }
     int find(const String& needle) const {
-        auto p = _data.find(needle._data);
-        return p == std::string::npos ? -1 : (int)p;
+        return _charIndex(_data.find(needle._data));
     }
     int find(const char* needle) const {
-        auto p = _data.find(needle);
-        return p == std::string::npos ? -1 : (int)p;
+        return _charIndex(_data.find(needle));
     }
     int find(char c) const {
-        auto p = _data.find(c);
-        return p == std::string::npos ? -1 : (int)p;
+        return _charIndex(_data.find(c));
     }
 
     double  toDouble() const {
@@ -591,11 +730,11 @@ public:
         return static_cast<int64_t>(std::hash<std::string>{}(_data));
     }
 
-    // ---- 运算符 ----
+    // ---- ?----
     String  operator+(const String& other) const { return String(_data + other._data); }
     String  operator+(const char* other)   const { return String(_data + other); }
     String operator+(char c) const { return String(_data + std::string(1, c)); }
-    // ★ std::optional 支持
+    // ?std::optional 
     template<typename T>
     String operator+(const std::optional<T>& other) const {
         return String(_data + vox_str(other)._data);
@@ -609,7 +748,7 @@ public:
     bool operator==(const char* o)   const { return _data == o; }
     bool operator!=(const char* o)   const { return _data != o; }
 
-    // ---- 排序运算符（Dict 的 key 需要） ----
+    // ---- Dict ?key  ----
     bool operator< (const String& o) const { return _data <  o._data; }
     bool operator> (const String& o) const { return _data >  o._data; }
     bool operator<=(const String& o) const { return _data <= o._data; }
@@ -619,18 +758,28 @@ public:
     bool operator<=(const char* o)   const { return _data <= std::string(o); }
     bool operator>=(const char* o)   const { return _data >= std::string(o); }
 
-    char&       operator[](int i)       { return _data[i]; }
-    const char& operator[](int i) const { return _data[i]; }
+    char&       operator[](int i)       { int n = (int)_data.size(); int k = i < 0 ? i + n : i; return _data[(std::size_t)k]; }
+    const char& operator[](int i) const { int n = (int)_data.size(); int k = i < 0 ? i + n : i; return _data[(std::size_t)k]; }
 
-    // ★ 防止 s == '-' 产生歧义
+    // ? s == '-' 
     bool operator==(char c) const { return _data.size() == 1 && _data[0] == c; }
     bool operator!=(char c) const { return !(*this == c); }
+    int _cmpChar(char c) const {
+        std::string o(1, c);
+        if (_data < o) return -1;
+        if (_data > o) return 1;
+        return 0;
+    }
+    bool operator< (char c) const { return _cmpChar(c) <  0; }
+    bool operator> (char c) const { return _cmpChar(c) >  0; }
+    bool operator<=(char c) const { return _cmpChar(c) <= 0; }
+    bool operator>=(char c) const { return _cmpChar(c) >= 0; }
 
     // ============================================================
-    // 字符串操作
+    // ?
     // ============================================================
 
-    // ---- 大小写（仅 ASCII，非 ASCII 字节原样保留） ----
+    // ---- ?ASCII ASCII ?----
     String toUpper() const {
         std::string r = _data;
         for (auto& c : r) {
@@ -646,7 +795,7 @@ public:
         return String(r);
     }
 
-    // ---- 修剪空白 ----
+    // ----  ----
     String trimStart() const {
         size_t i = 0;
         while (i < _data.size() && std::isspace((unsigned char)_data[i])) i++;
@@ -664,7 +813,7 @@ public:
         return String(_data.substr(i, j - i));
     }
 
-    // ---- 前缀 / 后缀 / 包含 ----
+    // ----  /  /  ----
     bool startsWith(const String& p) const {
         return _data.size() >= p._data.size()
             && _data.compare(0, p._data.size(), p._data) == 0;
@@ -678,17 +827,15 @@ public:
         return _data.find(p._data) != std::string::npos;
     }
 
-    // ---- 查找 ----
+    // ----  ----
     int indexOf(const String& p) const {
-        auto r = _data.find(p._data);
-        return r == std::string::npos ? -1 : (int)r;
+        return _charIndex(_data.find(p._data));
     }
     int lastIndexOf(const String& p) const {
-        auto r = _data.rfind(p._data);
-        return r == std::string::npos ? -1 : (int)r;
+        return _charIndex(_data.rfind(p._data));
     }
 
-    // ---- 重复 / 反转 ----
+    // ----  /  ----
     String repeat(int n) const {
         if (n <= 0) return String();
         std::string r;
@@ -697,7 +844,7 @@ public:
         return String(r);
     }
     String reverse() const {
-        // 字符级反转（保证 UTF-8 不乱码）
+        //  UTF-8 
         std::vector<std::string> chars;
         for (size_t i = 0; i < _data.size();) {
             int len = vox_utf8_char_len(_data[i]);
@@ -709,7 +856,7 @@ public:
         return String(r);
     }
 
-    // ---- 替换 ----
+    // ----  ----
     String replace(const String& oldStr, const String& newStr) const {
         if (oldStr._data.empty()) return *this;
         std::string r;
@@ -723,17 +870,22 @@ public:
         return String(r);
     }
 
-    // ---- 字符级 ----
+    // ---- ?----
     int charCount() const { return vox_utf8_count(_data); }
     String charAt(int i) const {
-        if (i < 0) return String();
+        int n = charCount();
+        if (i < 0) i += n;
+        if (i < 0 || i >= n) return String();
         size_t b = vox_utf8_offset(_data, i);
         if (b >= _data.size()) return String();
         int len = vox_utf8_char_len(_data[b]);
         return String(_data.substr(b, len));
     }
 
-    // ---- 填充 ----
+    // ?s[i] StringTF-8 ?
+    String _index_(int i) const { return charAt(i); }
+
+    // ----  ----
     String padLeft(int totalChars, char fill = ' ') const {
         int cur = charCount();
         if (cur >= totalChars) return *this;
@@ -750,27 +902,34 @@ public:
     }
 
     // ============================================================
-    // ① 插入 / 删除
+    // ? / 
     // ============================================================
     String insert(int pos, const String& s) const {
+        int n = vox_utf8_count(_data);
         if (pos < 0) pos = 0;
-        if (pos > (int)_data.size()) pos = _data.size();
+        if (pos > n) pos = n;
+        std::size_t b = vox_utf8_offset(_data, pos);
         std::string r = _data;
-        r.insert(pos, s._data);
+        r.insert(b, s._data);
         return String(r);
     }
 
     String erase(int start, int len) const {
+        int n = vox_utf8_count(_data);
         if (start < 0) start = 0;
-        if (start >= (int)_data.size()) return *this;
+        if (start >= n) return *this;
+        if (len < 0) len = n - start;
+        int end = start + len;
+        if (end > n) end = n;
+        std::size_t b = vox_utf8_offset(_data, start);
+        std::size_t e = vox_utf8_offset(_data, end);
         std::string r = _data;
-        if (len < 0) r.erase(start);
-        else r.erase(start, len);
+        r.erase(b, e - b);
         return String(r);
     }
 
     // ============================================================
-    // ② codeAt（返回 Unicode 码点）
+    // ?codeAt?Unicode ?
     // ============================================================
     int codeAt(int index) const {
         if (index < 0) return -1;
@@ -797,10 +956,10 @@ public:
     }
 
     // ============================================================
-    // ③ format（{} 占位，支持 {{ / }} 转义）
+    // ?format} ?{{ / }} ?
     // ============================================================
     String format() const {
-        // 无参数的 format：保持 {} 原样
+        //  format?{} 
         std::string r;
         size_t i = 0;
         while (i < _data.size()) {
@@ -826,7 +985,7 @@ public:
                 if (argIdx < argList.size()) {
                     r += argList[argIdx++]._data;
                 } else {
-                    r += "{}";   // 参数不足，保留占位
+                    r += "{}";   // ?
                 }
                 i += 2;
             } else if (_data[i] == '{' && i + 1 < _data.size() && _data[i + 1] == '{') {
@@ -840,7 +999,7 @@ public:
         return String(r);
     }
 
-    // ★ 按【码点】切片，和 reverse() / charAt() / charCount() 一致
+    // ??reverse() / charAt() / charCount() ?
     String slice(std::optional<int> start = std::nullopt,
                  std::optional<int> end   = std::nullopt,
                  std::optional<int> step  = std::nullopt) const
@@ -851,7 +1010,7 @@ public:
             throw ValueException("ValueException", "slice step cannot be zero");
         }
 
-        // 每个码点的字节起点，末尾补一个 size
+        // ?size
         std::vector<std::size_t> off;
         off.reserve(n + 1);
         for (std::size_t b = 0; b < _data.size(); ) {
@@ -870,21 +1029,21 @@ public:
         return _data.empty() ? '\0' : _data[0]; 
     }
 
-    // ★ 支持隐式转换为 char（方便处理 char c = s.charAt(i)）
+    // ??char?char c = s.charAt(i)?
     operator char() const { 
         return _char_(); 
     }
 
-    // ---- split（声明，实现在 List 之后） ----
+    // ---- split?List ?----
     List<String> split(const String& sep) const;
 
-    // ---- foreach 迭代 ----
+    // ---- foreach  ----
     auto begin()       { return _data.begin(); }
     auto end()         { return _data.end(); }
     auto begin() const { return _data.begin(); }
     auto end()   const { return _data.end(); }
 
-    // ---- 迭代协议（UTF-8 字符级） ----
+    // ---- UTF-8  ----
     struct _Iterator {
         const char* _ptr;
         const char* _end;
@@ -912,14 +1071,14 @@ inline String operator+(const char* lhs, const String& rhs){
 }
 inline String operator+(char lhs, const String& rhs) { return String(std::string(1, lhs) + rhs._data); }
 inline String vox_str(const std::string& s) { return String(s); }
-// ---------- std::optional 支持 ----------
+// ---------- std::optional  ----------
 template<typename T>
 String vox_str(const std::optional<T>& opt) {
     if (opt.has_value()) return vox_str(*opt);
     return String("null");
 }
 
-// optional 在左边
+// optional ?
 template<typename T>
 inline String operator+(const std::optional<T>& lhs, const String& rhs) {
     return vox_str(lhs) + rhs;
@@ -930,37 +1089,37 @@ inline String operator+(const std::optional<T>& lhs, const char* rhs) {
     return vox_str(lhs) + rhs;
 }
 
-// ★ List<T> 的类型名
+// ?List<T> 
 template <typename T>
 inline vox::String vox_typeof(const vox::List<T>&) {
     return "List";
 }
 
-// ★ FinalList<T>
+// ?FinalList<T>
 template <typename T>
 inline vox::String vox_typeof(const vox::FinalList<T>&) {
     return "FinalList";
 }
 
-// ★ Dict<K, V>
+// ?Dict<K, V>
 template <typename K, typename V>
 inline vox::String vox_typeof(const vox::Dict<K, V>&) {
     return "Dict";
 }
 
-// ★ FinalDict<K, V>
+// ?FinalDict<K, V>
 template <typename K, typename V>
 inline vox::String vox_typeof(const vox::FinalDict<K, V>&) {
     return "FinalDict";
 }
 
 // ============================================================
-// typeof / is —— 类型检测
+// typeof / is ??
 // ============================================================
 
-// ---- 1. SFINAE 检测器（必须先于使用者定义） ----
+// ---- 1. SFINAE 17 ----
 
-// 用户类有成员方法 vox_type_name()？
+//  vox_type_name()?
 template<typename T, typename = void>
 struct VoxHasTypeName : std::false_type {};
 
@@ -968,7 +1127,7 @@ template<typename T>
 struct VoxHasTypeName<T, std::void_t<decltype(std::declval<const T&>().vox_type_name())>>
     : std::true_type {};
 
-// 用户类有成员方法 vox_is_type(String)？
+//  vox_is_type(String)?
 template<typename T, typename = void>
 struct VoxHasIsType : std::false_type {};
 
@@ -976,7 +1135,7 @@ template<typename T>
 struct VoxHasIsType<T, std::void_t<decltype(std::declval<const T&>().vox_is_type(String()))>>
     : std::true_type {};
 
-// 枚举有自由函数 vox_type_name_of(T)？
+// ?vox_type_name_of(T)?
 template<typename T, typename = void>
 struct VoxHasFreeTypeName : std::false_type {};
 
@@ -984,7 +1143,7 @@ template<typename T>
 struct VoxHasFreeTypeName<T, std::void_t<decltype(vox_type_name_of(std::declval<const T&>()))>>
     : std::true_type {};
 
-// 检测是否有 toString() 成员方法
+//  toString() 
 template<typename T, typename = void>
 struct VoxHasToStringMethod : std::false_type {};
 
@@ -994,7 +1153,7 @@ struct VoxHasToStringMethod<T, std::void_t<decltype(std::declval<const T&>().toS
 
 
 
-// ---- 类的"魔法方法"检测 ----
+// ---- ""?----
 template<typename T, typename = void>
 struct VoxHasStringMagic : std::false_type {};
 template<typename T>
@@ -1032,7 +1191,7 @@ struct VoxHasDoubleMagic<T, std::void_t<decltype(std::declval<T&>()._double_())>
     : std::true_type {};
 
 
-// ★ 检测是否有 empty()（String / List / Dict 用）
+// ? empty()tring / List / Dict 
 template<typename T, typename = void>
 struct VoxHasEmpty : std::false_type {};
 
@@ -1040,7 +1199,7 @@ template<typename T>
 struct VoxHasEmpty<T, std::void_t<decltype(std::declval<const T&>().empty())>>
     : std::true_type {};
 
-// ★ 检测 T 是否支持 static_cast<bool>（即有没有 operator bool 或到 bool 的隐式转换）
+// ??T  static_cast<bool>?operator bool  bool 
 template<typename T, typename = void>
 struct VoxHasBoolConversion : std::false_type {};
 
@@ -1050,33 +1209,33 @@ struct VoxHasBoolConversion<
     std::void_t<decltype(static_cast<bool>(std::declval<const T&>()))>
 > : std::true_type {};
 
-// ★ 检测 weak_ptr
+// ??weak_ptr
 template <typename T>
 struct VoxIsWeakPtr : std::false_type {};
 template <typename T>
 struct VoxIsWeakPtr<std::weak_ptr<T>> : std::true_type {};
 
-// ★ 检测 shared_ptr
+// ??shared_ptr
 template <typename T>
 struct VoxIsSharedPtr : std::false_type {};
 template <typename T>
 struct VoxIsSharedPtr<std::shared_ptr<T>> : std::true_type {};
 
-// ★ 是不是 std::optional<T>？
+// ??std::optional<T>?
 template<typename T>
 struct VoxIsOptional : std::false_type {};
 
 template<typename T>
 struct VoxIsOptional<std::optional<T>> : std::true_type {};
 
-// ★ 是不是 std::tuple<T...>？
+// ??std::tuple<T...>?
 template<typename T>
 struct VoxIsTuple : std::false_type {};
 
 template<typename... Args>
 struct VoxIsTuple<std::tuple<Args...>> : std::true_type {};
 
-// 检测是否有自由函数 vox_to_string(T)（枚举用）
+//  vox_to_string(T)?
 template<typename T, typename = void>
 struct VoxHasFreeToString : std::false_type {};
 
@@ -1085,7 +1244,7 @@ struct VoxHasFreeToString<T, std::void_t<decltype(vox_to_string(std::declval<con
     : std::true_type {};
 
 
-// 用户类有成员方法 _hash_()？
+//  _hash_()?
 template<typename T, typename = void>
 struct VoxHasHashMagic : std::false_type {};
 template<typename T>
@@ -1122,13 +1281,13 @@ inline String vox_typeof(const T& v){
     else if constexpr (std::is_same_v<U, std::nullptr_t>)     return String("null");
     
 
-    // 用户类（有成员方法）
+    // 
     else if constexpr (VoxHasTypeName<U>::value)              return v.vox_type_name();
 
-    // 枚举（有自由函数）
+    // ?
     else if constexpr (VoxHasFreeTypeName<U>::value)          return vox_type_name_of(v);
 
-    // 其它
+    // 
     else return String("unknown");
 }
 
@@ -1138,15 +1297,15 @@ inline bool vox_is_type(const T& v, const String& target){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
 
     if constexpr (VoxHasIsType<U>::value){
-        return v.vox_is_type(target);         // 用户类：支持继承链
+        return v.vox_is_type(target);         // ?
     } else if constexpr (VoxHasTypeName<U>::value){
-        return v.vox_type_name() == target;   // 用户类：精确匹配
+        return v.vox_type_name() == target;   // 
     } else {
-        return vox_typeof(v) == target;       // 内置类型 + 枚举
+        return vox_typeof(v) == target;       //  + 
     }
 }
 
-// ★ 用 ?: 的公共类型 + decay，兼容字符串字面量 / 各种隐式转换
+// ???: ?+ decay?/ 
 template<typename T, typename U>
 inline auto vox_coalesce(const std::optional<T>& opt, const U& fallback) {
     using R = std::decay_t<decltype(
@@ -1154,20 +1313,20 @@ inline auto vox_coalesce(const std::optional<T>& opt, const U& fallback) {
     return opt.has_value() ? R(*opt) : R(fallback);
 }
 
-// 支持 optional 和 optional 合并
+//  optional ?optional 
 template<typename T, typename U>
 inline auto vox_coalesce(const std::optional<T>& opt, const std::optional<U>& fallback) {
     return opt.has_value() ? opt : fallback;
 }
 
-// 普通类型直接返回左边（防止误用）
+// ?
 template<typename T, typename U>
 inline auto vox_coalesce(const T& left, const U& fallback) {
     return left;
 }
 
 // ============================================================
-// Dict backend 选择：有 _hash_ 走 unordered_map，否则 map
+// Dict backend  _hash_ ?unordered_map?map
 // ============================================================
 
 template<typename K>
@@ -1191,9 +1350,9 @@ template<typename K, typename V>
 using VoxDictStorage = typename VoxDictStorageImpl<K, V, VoxHasHashMagic<K>::value>::type;
 
 // ============================================================
-// List<T>  ——  Vox 的动态数组
+// List<T>  ? Vox ?
 // ============================================================
-// ★ 检测类型 T 是否含有 element_type（即是不是 shared_ptr）
+// ??T  element_type?shared_ptr?
 template <typename T, typename = void>
 struct vox_element_type { using type = void; };
 template <typename T>
@@ -1210,26 +1369,26 @@ public:
     void add(const T& v) { _data.push_back(v); }
     void add(T&& v)      { _data.push_back(std::move(v)); }
 
-    // ★ 智能指针的多态自动装箱
+    // ??
     template <typename U>
     auto add(U&& v) -> std::enable_if_t<
         !std::is_same_v<std::decay_t<U>, T> &&
         std::is_base_of_v<typename vox_element_type<T>::type, std::decay_t<U>>
     >
     {
-        // 自动构造 shared_ptr 并 push_back
+        // ?shared_ptr ?push_back
         _data.push_back(std::make_shared<std::decay_t<U>>(std::forward<U>(v)));
     }
 
-    // 按索引删除
+    // ?
     void remove(int i)   { 
-        if (i < 0) i += (int)_data.size(); // 顺便支持一下负索引
+        if (i < 0) i += (int)_data.size(); // 
         if (i >= 0 && i < (int)_data.size()) {
             _data.erase(_data.begin() + i); 
         }
     }
     
-    // 按值删除（★ 修复：当 T 为 int 时禁用此重载，避免与按索引删除产生歧义）
+    // 1? T ?int 
     template <typename U = T>
     std::enable_if_t<!std::is_same_v<U, int>, void>
     remove(const U& v) {
@@ -1249,7 +1408,7 @@ public:
         return false;
     }
 
-    // ★ 辅助函数：处理负索引和越界检查
+    // ??
     int check_index(int i) const {
         int n = (int)_data.size();
         int idx = (i < 0) ? (n + i) : i;
@@ -1290,7 +1449,7 @@ public:
     auto end()   const { return _data.end(); }
 
     // ============================================================
-    // ④ join（用分隔符连接所有元素）
+    // ?join
     // ============================================================
     String join(const String& sep) const {
         std::string r;
@@ -1301,7 +1460,7 @@ public:
         return String(r);
     }
 
-    // ---- 迭代协议 ----
+    // ----  ----
     struct _Iterator {
         T* _ptr;
         T* _end;
@@ -1327,7 +1486,9 @@ public:
         return r;
     }
 
-    // ★ 泛型转换构造：允许 List<Any> 从 List<int> 隐式转换
+    String _string_() const { return toString(); }
+
+    // ? List<Any> ?List<int> 
     template<typename U, typename = std::enable_if_t<!std::is_same_v<T, U>>>
     List(const List<U>& other) {
         for (int i = 0; i < other.size(); ++i) {
@@ -1342,26 +1503,26 @@ public:
     }
 };
 
-// ★ 普通类型：完美转发（左值依然是左值，右值（临时对象）依然是右值）
+// ?
 template <typename T>
 decltype(auto) vox_deref(T&& val) { 
     return std::forward<T>(val); 
 }
 
-// ★ 智能指针左值：返回内部对象的引用
+// ??
 template <typename T>
 T& vox_deref(std::shared_ptr<T>& val) { 
     return *val; 
 }
 
-// ★ 智能指针右值（临时对象）：返回内部对象的引用（允许非 const 调用）
+// ??const ?
 template <typename T>
 T& vox_deref(std::shared_ptr<T>&& val) { 
     return *val; 
 }
 
 // ============================================================
-// FinalList<T>  ——  只读 List
+// FinalList<T>  ?  List
 // ============================================================
 template<typename T>
 class FinalList : private List<T> {
@@ -1381,8 +1542,8 @@ public:
     using List<T>::_begin_;
     using List<T>::join;
 
-    // ★ 最终列表：元素只能读，不能通过 [] / at() 改写。
-    //   add 仍然保留给构造期和标准库内部使用（例如先收集再返回 FinalList）。
+    // ? [] / at() ?
+    //   add ?FinalList?
     const T& operator[](int i) const { return this->List<T>::operator[](i); }
     const T& at(int i) const       { return this->List<T>::at(i); }
     auto begin() const { return this->List<T>::begin(); }
@@ -1407,22 +1568,27 @@ public:
     {
         return FinalList<T>(this->List<T>::slice(start, end, step));
     }
+
+    String toString() const { return this->List<T>::toString(); }
+    String _string_() const { return toString(); }
 };
 
 // ============================================================
-// Dict<K,V>  ——  Vox 的字典
+// Dict<K,V>  ? Vox ?
 // ============================================================
 template<typename K, typename V>
 class Dict {
 public:
-    VoxDictStorage<K, V> _data;   // ★ 自动选择
+    VoxDictStorage<K, V> _data;   // ?
 
     Dict() = default;
     Dict(std::initializer_list<std::pair<const K, V>> il) : _data(il) {}
 
     void add(const K& k, const V& v) { _data[k] = v; }
 
-    // ★ 智能指针的多态自动装箱（与 List 保持一致）
+    bool operator<(const Dict& o) const { return _data < o._data; }
+
+    // ??List 
     template <typename U>
     auto add(const K& k, U&& v) -> std::enable_if_t<
         !std::is_same_v<std::decay_t<U>, V> &&
@@ -1445,28 +1611,44 @@ public:
     V& operator[](const K& k) { 
         auto it = _data.find(k);
         if (it == _data.end()) {
-            throw IndexException("IndexException", "key not found in dict");
+            String keyText = vox_str(k);
+            String dictText = toString();
+            if (dictText.size() > 240) dictText = dictText.substr(0, 240) + "...";
+            throw IndexException("IndexException",
+                "key not found in dict (key: '" + keyText + "', dict: " + dictText + ")");
         }
         return it->second; 
     }
     const V& operator[](const K& k) const { 
         auto it = _data.find(k);
         if (it == _data.end()) {
-            throw IndexException("IndexException", "key not found in dict");
+            String keyText = vox_str(k);
+            String dictText = toString();
+            if (dictText.size() > 240) dictText = dictText.substr(0, 240) + "...";
+            throw IndexException("IndexException",
+                "key not found in dict (key: '" + keyText + "', dict: " + dictText + ")");
         }
         return it->second; 
     }
     V& at(const K& k) { 
         auto it = _data.find(k);
         if (it == _data.end()) {
-            throw IndexException("IndexException", "key not found in dict");
+            String keyText = vox_str(k);
+            String dictText = toString();
+            if (dictText.size() > 240) dictText = dictText.substr(0, 240) + "...";
+            throw IndexException("IndexException",
+                "key not found in dict (key: '" + keyText + "', dict: " + dictText + ")");
         }
         return it->second; 
     }
     const V& at(const K& k) const { 
         auto it = _data.find(k);
         if (it == _data.end()) {
-            throw IndexException("IndexException", "key not found in dict");
+            String keyText = vox_str(k);
+            String dictText = toString();
+            if (dictText.size() > 240) dictText = dictText.substr(0, 240) + "...";
+            throw IndexException("IndexException",
+                "key not found in dict (key: '" + keyText + "', dict: " + dictText + ")");
         }
         return it->second; 
     }
@@ -1494,7 +1676,7 @@ public:
     auto begin() const { return _data.begin(); }
     auto end()   const { return _data.end(); }
 
-    // ---- 迭代协议（遍历 key） ----
+    // ---- ?key?----
     struct _Iterator {
         typename std::map<K, V>::iterator _it;
         typename std::map<K, V>::iterator _end;
@@ -1520,10 +1702,12 @@ public:
         r += "}";
         return r;
     }
+
+    String _string_() const { return toString(); }
 };
 
 // ============================================================
-// FinalDict<K,V>  ——  只读 Dict
+// FinalDict<K,V>  ?  Dict
 // ============================================================
 template<typename K, typename V>
 class FinalDict : private Dict<K, V> {
@@ -1540,17 +1724,20 @@ public:
     using Dict<K, V>::_Iterator;
     using Dict<K, V>::_begin_;
 
-    // ★ 最终字典：值只能读，不能通过 [] / at() 改写。
-    //   add 保留给构造期和标准库内部使用。
+    // ? [] / at() ?
+    //   add ?
     const V& operator[](const K& k) const { return this->Dict<K, V>::operator[](k); }
     const V& at(const K& k) const         { return this->Dict<K, V>::at(k); }
     auto begin() const { return this->Dict<K, V>::begin(); }
     auto end()   const { return this->Dict<K, V>::end(); }
+
+    String toString() const { return this->Dict<K, V>::toString(); }
+    String _string_() const { return toString(); }
 };
 
-// ---------- String::split 实现 ----------
+// ---------- String::split  ----------
 // ============================================================
-// Set<T>  ——  hash-backed set (vector fallback for non-hashable T)
+// Set<T>  ? hash-backed set (vector fallback for non-hashable T)
 // ============================================================
 inline List<String> String::split(const String& sep) const {
     List<String> result;
@@ -1601,13 +1788,13 @@ inline List<String> String::split(const String& sep) const {
     return result;
 }
 
-// ★ 字面量列表构造辅助：允许 `["a", "b"].join(",")` 之类
+// ? `["a", "b"].join(",")` 
 template<typename T = String>
 inline List<T> vox_list(std::initializer_list<T> il) {
     return List<T>(il);
 }
 
-// ---- 真值（单模板 + if constexpr 分派） ----
+// ---- ?+ if constexpr ?----
 template<typename T>
 inline bool vox_truthy(const T& v) {
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -1619,39 +1806,39 @@ inline bool vox_truthy(const T& v) {
     } else if constexpr (std::is_pointer_v<U>) {
         return v != nullptr;
     } else if constexpr (VoxIsWeakPtr<U>::value) {
-        // ★ 核心：补全智能指针的真值判断
+        // ??
         return !v.expired();
     } else if constexpr (VoxIsSharedPtr<U>::value) {
         return v != nullptr;
     } else if constexpr (VoxHasEmpty<U>::value) {
         return !v.empty();                            // String / List / Dict
     } else if constexpr (VoxHasBoolMagic<U>::value) {
-        return const_cast<U&>(v)._bool_();            // Vox 类的 _bool_
+        return const_cast<U&>(v)._bool_();            // Vox  _bool_
     } else if constexpr (VoxHasBoolConversion<U>::value) {
-        return static_cast<bool>(v);                  // ★ std::function / shared_ptr / optional / 用户 C++ 类
+        return static_cast<bool>(v);                  // ?std::function / shared_ptr / optional /  C++ ?
     } else {
-        return true;                                  // 其它对象默认非空
+        return true;                                  // 
     }
 }
 
-// ★ with 语句的绑定对象：值类型直接返回引用，shared_ptr/unique_ptr 解引用
+// ?with shared_ptr/unique_ptr ?
 template<typename T>
 decltype(auto) vox_with_object(T& v) {
     if constexpr (requires { v.operator->(); }) return *v;
     else return (v);
 }
 
-// ★ optional<T> 的 truthy：engaged 且值本身 truthy
+// ?optional<T> ?truthyngaged ?truthy
 template<typename T>
 inline bool vox_truthy(const std::optional<T>& o) {
     return o.has_value() && vox_truthy(*o);
 }
 
 // ============================================================
-// _index_ / _call_ / _neg_ / _not_ —— SFINAE 分派
+// _index_ / _call_ / _neg_ / _not_ ?SFINAE 
 // ============================================================
 
-// ---------- 索引（★ 返回引用，必须 decltype(auto)） ----------
+// ----------  ?decltype(auto)?----------
 template<typename T, typename I>
 auto vox_index_impl(int, T&& obj, I&& idx)
     -> decltype(const_cast<std::remove_reference_t<T>&>(obj)._index_(std::forward<I>(idx)))
@@ -1666,7 +1853,7 @@ auto vox_index_impl(long, T&& obj, I&& idx)
     return std::forward<T>(obj)[std::forward<I>(idx)];
 }
 
-// ★ 辅助函数：把 tuple 展开成指针数组
+// ? tuple ?
 template<typename Tuple, std::size_t... Is>
 auto vox_tuple_index_impl(Tuple&& tup, std::size_t idx, std::index_sequence<Is...>)
     -> decltype(std::get<0>(tup))
@@ -1677,7 +1864,7 @@ auto vox_tuple_index_impl(Tuple&& tup, std::size_t idx, std::index_sequence<Is..
     return *ptrs[idx];
 }
 
-// ★ 针对 std::tuple 的重载（支持任意类型的元组）
+// ? std::tuple 
 template<typename Tuple, typename I>
 auto vox_index_impl(char, Tuple&& tup, I&& idx)
     -> decltype(std::get<0>(tup))
@@ -1688,7 +1875,7 @@ auto vox_index_impl(char, Tuple&& tup, I&& idx)
 }
 
 template<typename T, typename I>
-decltype(auto) vox_index(T&& obj, I&& idx) {         // ★ 改为 decltype(auto)
+decltype(auto) vox_index(T&& obj, I&& idx) {         // ? decltype(auto)
     return vox_index_impl('0', std::forward<T>(obj), std::forward<I>(idx));
 }
 template<typename K, typename V, typename I>
@@ -1702,7 +1889,7 @@ decltype(auto) vox_index_assign(T&& obj, I&& idx){
 }
 
 
-// ---------- 调用（支持左右值） ----------
+// ----------  ----------
 template<typename F, typename... Args>
 auto vox_invoke_impl(int, F&& fn, Args&&... args)
     -> decltype(std::forward<F>(fn)._call_(std::forward<Args>(args)...))
@@ -1722,7 +1909,7 @@ auto vox_invoke(F&& fn, Args&&... args) {
     return vox_invoke_impl(0, std::forward<F>(fn), std::forward<Args>(args)...);
 }
 
-// ---------- 调用（函数对象） ----------
+// ----------  ----------
 template<typename T, typename... Args>
 auto vox_invoke_impl(int, T& fn, Args&&... args)
     -> decltype(fn._call_(std::forward<Args>(args)...)) {
@@ -1738,7 +1925,7 @@ auto vox_invoke(T& fn, Args&&... args) {
     return vox_invoke_impl(0, fn, std::forward<Args>(args)...);
 }
 
-// ---------- 一元负号 ----------
+// ---------- ?----------
 template<typename T>
 auto vox_neg_impl(int, const T& v) -> decltype(const_cast<T&>(v)._neg_()) {
     return const_cast<T&>(v)._neg_();
@@ -1752,7 +1939,7 @@ auto vox_neg(const T& v) {
     return vox_neg_impl(0, v);
 }
 
-// ---------- 逻辑非 ----------
+// ---------- ?----------
 template<typename T>
 auto vox_not_impl(int, const T& v) -> decltype(const_cast<T&>(v)._not_()) {
     return const_cast<T&>(v)._not_();
@@ -1766,14 +1953,14 @@ auto vox_not(const T& v) {
     return vox_not_impl(0, v);
 }
 
-// ---- cast 系列 ----
+// ---- cast  ----
 template<typename T>
 int vox_cast_int(const T& v){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
     if constexpr (VoxHasIntMagic<U>::value) {
-        return const_cast<U&>(v)._int_();          // ★ 去 const 调
+        return const_cast<U&>(v)._int_();          // ??const ?
     } else if constexpr (std::is_same_v<U, String>) {
-        return v.toInt();                          // ★ 转换失败抛 TypeException
+        return v.toInt();                          // ??TypeException
     } else if constexpr (std::is_same_v<U, const char*> || std::is_same_v<U, char*>) {
         return String(v).toInt();
     } else if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U>) {
@@ -1841,11 +2028,31 @@ double vox_cast_double(const T& v){
 }
 
 // ============================================================
-// vox_str  ——  内置类型重载
+// vox_str  ? 
 // ============================================================
 inline String vox_str(const String& s) { return s; }
 inline String vox_str(const char* s)   { return String(s); }
 inline String vox_str(char c)          { return String(c); }
+
+//  traceback har  '\0' ?
+inline std::string vox_local_repr(char c) {
+    switch (c) {
+        case '\0': return "'\\0'";
+        case '\n': return "'\\n'";
+        case '\r': return "'\\r'";
+        case '\t': return "'\\t'";
+        case '\'': return "'\\''";
+        case '\\': return "'\\\\'";
+        default: break;
+    }
+    if ((unsigned char)c < 32 || (unsigned char)c == 127) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "'\\x%02X'", (unsigned char)c);
+        return std::string(buf);
+    }
+    return std::string("'") + c + "'";
+}
+
 inline String vox_str(bool b)          { return String(b); }
 inline String vox_str(std::nullptr_t)  { return String("null"); }
 
@@ -1866,11 +2073,11 @@ inline String vox_str(float f){
     return vox_str(static_cast<double>(f));
 }
 
-// ---- 智能指针的 vox_str 和 vox_typeof ----
+// ---- ?vox_str ?vox_typeof ----
 template<typename T>
 inline String vox_str(const std::shared_ptr<T>& v) {
     if (!v) return String("null");
-    return vox_str(*v); // 解引用后继续尝试
+    return vox_str(*v); // 
 }
 
 template<typename T>
@@ -1879,7 +2086,7 @@ inline String vox_typeof(const std::shared_ptr<T>& v) {
     return vox_typeof(*v);
 }
 
-// ★ 整数类型：非模板重载，避免模板实例化失败
+// ?
 inline String vox_str(int v)                { return String(std::to_string(v)); }
 inline String vox_str(long v)               { return String(std::to_string(v)); }
 inline String vox_str(long long v)          { return String(std::to_string(v)); }
@@ -1888,7 +2095,7 @@ inline String vox_str(unsigned long v)      { return String(std::to_string(v)); 
 inline String vox_str(unsigned long long v) { return String(std::to_string(v)); }
 
 // ============================================================
-// vox_str  ——  通用模板（★ 必须在容器重载之前定义！）
+// vox_str  1?  ?
 // ============================================================
 template<typename T>
 String vox_str(const T& v) {
@@ -1903,10 +2110,10 @@ String vox_str(const T& v) {
     } else if constexpr (std::is_arithmetic_v<U>) {
         return String(std::to_string(v));
     } else {
-        // ★ 终极兜底：未知类型打印 "类型名 + 内存地址"
+        // ??"?+ "
         String typeName = vox_typeof(v);
         
-        // 获取对象地址
+        // 
         char addrBuf[32];
         snprintf(addrBuf, sizeof(addrBuf), "%p", (const void*)&v);
         
@@ -1918,9 +2125,9 @@ String vox_str(const T& v) {
 }
 
 // ============================================================
-// vox_str  ——  容器类型
+// vox_str  ? 
 // ============================================================
-// ★ List<T> / FinalList<T> 的 vox_str
+// ?List<T> / FinalList<T> ?vox_str
 template<typename T>
 inline String vox_str(const List<T>& list){
     String r = "[";
@@ -1943,7 +2150,7 @@ inline String vox_str(const FinalList<T>& list){
     return r;
 }
 
-// ★ Dict<K, V> / FinalDict<K, V> 的 vox_str
+// ?Dict<K, V> / FinalDict<K, V> ?vox_str
 template<typename K, typename V>
 inline String vox_str(const Dict<K, V>& dict){
     String r = "{";
@@ -1961,7 +2168,7 @@ template<typename K, typename V>
 inline String vox_str(const FinalDict<K, V>& dict){
     String r = "{";
     bool first = true;
-    for (auto it = dict._data.begin(); it != dict._data.end(); ++it){
+    for (auto it = dict.begin(); it != dict.end(); ++it){
         if (!first) r += ", ";
         first = false;
         r += vox_str(it->first) + ": " + vox_str(it->second);
@@ -1970,7 +2177,7 @@ inline String vox_str(const FinalDict<K, V>& dict){
     return r;
 }
 
-// ★ 字符串转义（用于打印）
+// ??
 inline std::string vox_escape_for_print(const std::string& s) {
     std::string r;
     for (char c : s) {
@@ -1980,13 +2187,13 @@ inline std::string vox_escape_for_print(const std::string& s) {
     return r;
 }
 
-// ★ 判断元素类型，直接输出（不加引号，与 List 保持一致）
+// ? List 
 template<typename T>
 inline std::string vox_tuple_elem_str(const T& v) {
     return vox_str(v).raw();
 }
 
-// ★ std::tuple 的递归展开逻辑（使用 [] 包裹，与 List 保持视觉一致）
+// ?std::tuple ?[]  List 
 template<typename Tuple, std::size_t... Is>
 inline std::string vox_tuple_to_str(const Tuple& t, std::index_sequence<Is...>) {
     std::string r = "[";
@@ -1995,19 +2202,19 @@ inline std::string vox_tuple_to_str(const Tuple& t, std::index_sequence<Is...>) 
     return r;
 }
 
-// ★ 为 std::tuple 特化 vox_str
+// ??std::tuple  vox_str
 template<typename... Args>
 inline String vox_str(const std::tuple<Args...>& t) {
     return String(vox_tuple_to_str(t, std::index_sequence_for<Args...>{}));
 }
 
-// ★ 获取 tuple 元素个数
+// ? tuple 
 template<typename... Args>
 inline int vox_tuple_size(const std::tuple<Args...>&) {
     return sizeof...(Args);
 }
 
-// ★ 将 std::tuple 转换为任意指定的 ListType (如 vox::List<int>)
+// ??std::tuple  ListType (?vox::List<int>)
 template<typename ListType, typename TupleType>
 inline ListType vox_cast_tuple_to_list(const TupleType& t) {
     ListType res;
@@ -2016,8 +2223,57 @@ inline ListType vox_cast_tuple_to_list(const TupleType& t) {
 }
 
 // ============================================================
-// String + 任意有 _string_() 的类型
+// String + ?_string_() ?
 // ============================================================
+// ---- _list_ / _finalList_ / _dict_ / _finalDict_ ----
+template<typename T, typename = void>
+struct VoxHasListMagic : std::false_type {};
+template<typename T>
+struct VoxHasListMagic<T, std::void_t<decltype(std::declval<T&>()._list_())>>
+    : std::true_type {};
+
+template<typename T, typename = void>
+struct VoxHasFinalListMagic : std::false_type {};
+template<typename T>
+struct VoxHasFinalListMagic<T, std::void_t<decltype(std::declval<T&>()._finalList_())>>
+    : std::true_type {};
+
+template<typename T, typename = void>
+struct VoxHasDictMagic : std::false_type {};
+template<typename T>
+struct VoxHasDictMagic<T, std::void_t<decltype(std::declval<T&>()._dict_())>>
+    : std::true_type {};
+
+template<typename T, typename = void>
+struct VoxHasFinalDictMagic : std::false_type {};
+template<typename T>
+struct VoxHasFinalDictMagic<T, std::void_t<decltype(std::declval<T&>()._finalDict_())>>
+    : std::true_type {};
+
+template<typename Container, typename T>
+inline Container vox_cast_list(const T& v) {
+    if constexpr (VoxHasListMagic<T>::value) return Container(v._list_());
+    else return Container(v);
+}
+
+template<typename Container, typename T>
+inline Container vox_cast_final_list(const T& v) {
+    if constexpr (VoxHasFinalListMagic<T>::value) return Container(v._finalList_());
+    else return Container(v);
+}
+
+template<typename Container, typename T>
+inline Container vox_cast_dict(const T& v) {
+    if constexpr (VoxHasDictMagic<T>::value) return Container(v._dict_());
+    else return Container(v);
+}
+
+template<typename Container, typename T>
+inline Container vox_cast_final_dict(const T& v) {
+    if constexpr (VoxHasFinalDictMagic<T>::value) return Container(v._finalDict_());
+    else return Container(v);
+}
+
 template<typename T, typename = std::enable_if_t<VoxHasStringMagic<T>::value>>
 inline String operator+(const String& lhs, const T& rhs) {
     return String(lhs._data + const_cast<T&>(rhs)._string_()._data);
@@ -2034,16 +2290,16 @@ inline String operator+(const T& lhs, const char* rhs) {
 }
 
 // ============================================================
-// vox::Any —— 类型擦除的动态值（Python dynamic / C# dynamic）
+// vox::Any ?Python dynamic / C# dynamic?
 // ============================================================
 
 enum class AnyNumKind : uint8_t {
-    None,    // 非数值
-    Int,     // 整数类型（bool/char/int64/uint64 等）
+    None,    // ?
+    Int,     // bool/char/int64/uint64 
     Float,   // float / double
 };
 
-// 检测 U 是否支持 ==
+// ?U  ==
 template<typename U, typename = void>
 struct VoxHasEquals : std::false_type {};
 template<typename U>
@@ -2051,14 +2307,14 @@ struct VoxHasEquals<U, std::void_t<decltype(
     std::declval<const U&>() == std::declval<const U&>())>>
     : std::true_type {};
 
-// ★ 检测 std::function<R(Args...)>
+// ??std::function<R(Args...)>
 template<typename T>
 struct IsStdFunction : std::false_type {};
 
 template<typename R, typename... Args>
 struct IsStdFunction<std::function<R(Args...)>> : std::true_type {};
 
-// ★ 检测是否有 operator()
+// ? operator()
 template<typename T, typename = void>
 struct VoxHasOperatorCall : std::false_type {};
 
@@ -2066,7 +2322,7 @@ template<typename T>
 struct VoxHasOperatorCall<T, std::void_t<decltype(&T::operator())>>
     : std::true_type {};
 
-// ★ 提取 lambda / 函数对象的签名（返回类型 + 参数类型 tuple）
+// ? lambda /  +  tuple?
 template<typename T>
 struct VoxFunctionTraits : VoxFunctionTraits<decltype(&T::operator())> {};
 
@@ -2090,7 +2346,7 @@ public:
     std::shared_ptr<void> _ptr;
     const std::type_info* _type = nullptr;
 
-    // ★ 数值缓存（用于算术运算）
+    // ?1?
     AnyNumKind _numKind  = AnyNumKind::None;
     double     _numValue = 0;
 
@@ -2100,7 +2356,7 @@ public:
     bool   (*_to_bool)  (const void*) = nullptr;
     bool   (*_equals)   (const void*, const void*) = nullptr;
 
-    // ★ 类型擦除的函数调用器：存 vector<Any> 参数
+    // ? vector<Any> 
     std::function<Any(const std::vector<Any>&)> _caller;
 
     template<typename... Args>
@@ -2113,7 +2369,7 @@ public:
     Any() = default;
     Any(std::nullptr_t) {}
 
-    // C 字符串特化：自动转成 vox::String
+    // C  vox::String
     Any(const char* s)  : Any(String(s)) {}
     Any(char* s)        : Any(String(s)) {}
 
@@ -2129,7 +2385,7 @@ public:
     {
         using U = std::decay_t<T>;
 
-        // ★ 数值缓存
+        // ??
         if constexpr (std::is_arithmetic_v<U>) {
             if constexpr (std::is_same_v<U, bool>) {
                 _numKind = AnyNumKind::Int;
@@ -2151,7 +2407,7 @@ public:
                 return vox_typeof(U{});
             };
         } else {
-            // ★ lambda / 不可默认构造的闭包
+            // ?lambda / 
             _type_name = [](const void*) -> String {
                 return String("lambda");
             };
@@ -2167,7 +2423,7 @@ public:
                 return *static_cast<const U*>(a) == *static_cast<const U*>(b);
             };
         }
-        // ★ 检测是否 callable：lambda / std::function
+        // ??callableambda / std::function
         U* rawPtr = static_cast<U*>(_ptr.get());
         if constexpr (std::is_invocable_r_v<Any, U>) {
             _caller = [rawPtr](const std::vector<Any>& args) -> Any {
@@ -2190,11 +2446,11 @@ public:
                 return Any{};
             };
         }
-        // ★ std::function<R(Args...)> 专用：自动拆箱 Any → 具体参数
+        // ?std::function<R(Args...)> ?Any ?
         if constexpr (IsStdFunction<U>::value) {
             _caller = makeCallerFromStdFn<U>(_ptr.get());
         }
-        // ★ 通用 lambda / 函数对象：从 operator() 提取签名，自动拆箱
+        // ? lambda /  operator() ?
         if constexpr (VoxHasOperatorCall<U>::value) {
             using Traits = VoxFunctionTraits<U>;
             using R = typename Traits::return_type;
@@ -2203,13 +2459,13 @@ public:
                                           (ArgsTuple*)nullptr);
         }
 
-        // ★ 检测是否是 C 函数指针，比如 void(*)()、int(*)(int)
+        // ? C ?void(*)()nt(*)(int)
         if constexpr (std::is_pointer_v<U> && std::is_function_v<std::remove_pointer_t<U>>) {
             _caller = makeCallerForFnPtr(*static_cast<U*>(_ptr.get()));
         }
     }
 
-    // ---- 判定 ----
+    // ----  ----
     bool isNull() const { return _ptr == nullptr; }
     bool truthy() const { return _ptr ? _to_bool(_ptr.get()) : false; }
     String toString() const {
@@ -2219,13 +2475,13 @@ public:
         return _ptr ? _type_name(_ptr.get()) : String("null");
     }
 
-    // ---- 类型检测 ----
+    // ---- ?----
     template<typename T>
     bool is() const {
         return _type && *_type == typeid(std::decay_t<T>);
     }
 
-    // ---- 拆箱（失败返回 nullptr，不抛异常） ----
+    // ---- ?nullptr ----
     template<typename T>
     T* try_cast() const {
         using U = std::decay_t<T>;
@@ -2234,10 +2490,10 @@ public:
     }
 
     // ============================================================
-    // ★ std::function 支持：把 Any 参数拆箱成具体类型再调用
+    // ?std::function  Any 
     // ============================================================
 
-    // Any → 具体类型 T（拆箱，失败返回 T{}）
+    // Any ? T T{}?
     template<typename T>
     static T castAnyTo(const Any& a) {
         using U = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -2300,13 +2556,13 @@ public:
             return U{};
         }
         else {
-            // 用户类型 / 未覆盖的类型：精确匹配
+            //  / ?
             if (auto p = a.try_cast<U>()) return *p;
             return U{};
         }
     }
 
-    // 展开参数包：用 castAnyTo<Args> 拆每个 args[Is]
+    // ?castAnyTo<Args> ?args[Is]
     template<typename R, typename F, typename... Args, std::size_t... Is>
     static Any invokeWithCast(F& fn, const std::vector<Any>& args,
                               std::index_sequence<Is...>) {
@@ -2318,7 +2574,7 @@ public:
         }
     }
 
-    // 从 std::function<R(Args...)> 生成 _caller
+    // ?std::function<R(Args...)>  _caller
     template<typename R, typename... Args>
     static std::function<Any(const std::vector<Any>&)> makeCallerForStdFn(
         std::function<R(Args...)>* fnPtr)
@@ -2331,8 +2587,8 @@ public:
     }
 
     // ============================================================
-    // ★ 通用 lambda / 函数对象拆箱调用
-    //   通过 VoxFunctionTraits 提取参数类型，castAnyTo<Arg>(args[i])
+    // ? lambda / 
+    //    VoxFunctionTraits castAnyTo<Arg>(args[i])
     // ============================================================
 
     template<typename R, typename... Args, typename U, std::size_t... Is>
@@ -2357,7 +2613,7 @@ public:
         };
     }
 
-    // ★ 展开函数指针的调用
+    // ??
     template<typename R, typename... Args, std::size_t... Is>
     static Any invokeFnPtrImpl(R(*ptr)(Args...), const std::vector<Any>& args, std::index_sequence<Is...>) {
         if constexpr (std::is_void_v<R>) {
@@ -2376,13 +2632,13 @@ public:
         };
     }
 
-    // 包装：从 void* 分派到具体 std::function 实例
+    //  void* ?std::function 
     template<typename U>
     static std::function<Any(const std::vector<Any>&)> makeCallerFromStdFn(void* rawPtr) {
         return makeCallerForStdFn(static_cast<U*>(rawPtr));
     }
 
-    // ---- 比较 ----
+    // ----  ----
     bool operator==(const Any& o) const {
         if (isNull() && o.isNull()) return true;
         if (isNull() != o.isNull()) return false;
@@ -2391,11 +2647,11 @@ public:
     }
 
     // ============================================================
-    // ★ 下标访问（当 Any 里装的是 List 或 String 时生效）
+    // ? Any  List ?String 
     // ============================================================
-    // ★ 下标访问（支持 Any 作为 Key，适配字典）
+    // ??Any  Key?
     Any _index_(const Any& idx) const {
-        // 1. 尝试当作 List 访问
+        // 1.  List 
         if (auto p = try_cast<List<Any>>()) {
             if (auto i = idx.try_cast<int>()) {
                 if (*i >= 0 && *i < p->size()) return (*p)[*i];
@@ -2411,7 +2667,7 @@ public:
                 if (*i >= 0 && *i < p->size()) return Any((*p)[*i]);
             }
         }
-        // 2. 尝试当作 Dict 访问
+        // 2.  Dict 
         else if (auto p = try_cast<Dict<Any, Any>>()) {
             if (p->contains(idx)) return p->at(idx);
         }
@@ -2420,17 +2676,17 @@ public:
                 if (p->contains(*k)) return p->at(*k);
             }
         }
-        // 3. 尝试当作 String 访问
+        // 3.  String 
         else if (auto p = try_cast<String>()) {
             if (auto i = idx.try_cast<int>()) {
                 if (*i >= 0 && *i < p->charCount()) return Any(p->charAt(*i));
             }
         }
-        return Any{}; // 找不到返回 null
+        return Any{}; // ?null
     }
 
-    // ★ get 方法（字典查找，带默认值）
-    // ★ 带默认值的 get（2 个参数）
+    // ?get 
+    // ? get? 
     Any get(const Any& key, const Any& def) const {
         if (auto p = try_cast<Dict<Any, Any>>()) {
             if (p->contains(key)) return p->at(key);
@@ -2455,13 +2711,13 @@ public:
         return def;
     }
 
-    // ★ 无默认值的 get（1 个参数），在函数体内部使用 Any{} 是安全的
+    // ? get? ?Any{} 
     Any get(const Any& key) const {
         return get(key, Any{});
     }
 
     // ============================================================
-    // ★ List / Dict 的万能转发
+    // ?List / Dict ?
     // ============================================================
     bool contains(const Any& key) const {
         if (auto p = try_cast<Dict<Any, Any>>()) {
@@ -2473,7 +2729,7 @@ public:
         if (auto p = try_cast<List<Any>>()) {
             for (int i = 0; i < p->size(); ++i) { if ((*p)[i] == key) return true; }
         }
-        // ★ 补上对 String 类型的支持
+        // ??String ?
         if (auto p = try_cast<String>()) {
             if (auto k = key.try_cast<String>()) return p->contains(*k);
         }
@@ -2501,22 +2757,22 @@ public:
     }
 
     void add(const Any& v) {
-        // 动态添加，仅对 List<Any> 生效
+        //  List<Any> 
         if (auto p = try_cast<List<Any>>()) { p->add(v); }
     }
 
     void add(const Any& k, const Any& v) {
-        // 动态添加，仅对 Dict<Any, Any> 生效
+        //  Dict<Any, Any> 
         if (auto p = try_cast<Dict<Any, Any>>()) { p->add(k, v); }
     }
 
     // ============================================================
-    // ★ String 方法分派（运行时类型检查）
-    //   Any 装着 String 时正常分派；否则返回默认值或抛异常
+    // ?String 
+    //   Any  String ?
     // ============================================================
     
     // ============================================================
-    // ① 插入 / 删除 / codeAt / format / join（Any 的 String/List 派发）
+    // ? /  / codeAt / format / joinny ?String/List ?
     // ============================================================
     String insert(int pos, const String& s) const {
         if (auto p = try_cast<String>()) return p->insert(pos, s);
@@ -2538,7 +2794,7 @@ public:
     }
 
     String join(const String& sep) const {
-        // Any 里可能装着 List<T>，尝试常见 T
+        // Any  List<T>?T
         if (auto p = try_cast<List<String>>())          return p->join(sep);
         if (auto p = try_cast<List<const char*>>())     return p->join(sep);
         if (auto p = try_cast<List<int>>())             return p->join(sep);
@@ -2650,8 +2906,8 @@ public:
         if (auto p = try_cast<FinalList<String>>())   return p->size();
         if (auto p = try_cast<List<int>>())           return p->size();
         if (auto p = try_cast<List<double>>())        return p->size();
-        if (auto p = try_cast<Dict<Any, Any>>())      return p->size(); // ★ 必须有这行
-        if (auto p = try_cast<Dict<String, Any>>())   return p->size(); // ★ 必须有这行
+        if (auto p = try_cast<Dict<Any, Any>>())      return p->size(); // ??
+        if (auto p = try_cast<Dict<String, Any>>())   return p->size(); // ??
         return 0;
     }
     bool empty() const {
@@ -2659,9 +2915,9 @@ public:
         return true;
     }
 
-    // ---- 算术 ----
+    // ----  ----
     Any arith(const Any& o, char op) const {
-        // 字符串拼接优先
+        // ?
         if (op == '+' && (is<String>() || o.is<String>())) {
             return Any(toString() + o.toString());
         }
@@ -2708,9 +2964,9 @@ public:
 
     bool operator!=(const Any& o) const { return !(*this == o); }
 
-    // ★ 用于 std::map<Any, Any>（Dict 的 K 是 Any 时）
+    // ? std::map<Any, Any>ict ?K ?Any 
     bool operator<(const Any& o) const {
-        // 按类型名 + 字符串值排序，够用即可
+        //  + 
         if (_type != o._type) {
             String tn1 = typeName();
             String tn2 = o.typeName();
@@ -2718,19 +2974,19 @@ public:
             return reinterpret_cast<uintptr_t>(_type)
                  < reinterpret_cast<uintptr_t>(o._type);
         }
-        // 同类型 → 按 toString 比较
+        // ???toString 
         return toString() < o.toString();
     }
 };
 
-// ★ 实现 Any 的拆箱模板
+// ? Any ?
 template<typename T>
 inline T vox_from_any(const Any& a) {
     return Any::castAnyTo<T>(a);
 }
 
 // ============================================================
-// 容器的相等比较运算符重载（必须在 Any 定义之后，才能调用 Any 的 ==）
+//  Any ?Any ?==?
 // ============================================================
 
 template<typename T, typename U>
@@ -2781,13 +3037,19 @@ inline bool operator!=(const FinalList<T>& a, const List<U>& b) {
     return a != b;
 }
 
-// ---- 特化到运行时接口 ----
+// ----  ----
 inline String vox_str(const Any& a)     { return a.toString(); }
+
+template <typename T>
+inline std::string vox_local_repr(const T& v) {
+    return vox::vox_str(v).raw();
+}
+
 inline String vox_typeof(const Any& a)  { return a.typeName(); }
 inline bool   vox_truthy(const Any& a)  { return a.truthy(); }
 inline bool   vox_is_null(const Any& a) { return a.isNull(); }
 
-// ---- 从 Any 拆箱（优先于模板匹配） ----
+// ---- ?Any ?----
 inline int vox_cast_int(const Any& a) {
     if (auto p = a.try_cast<int>())        return *p;
     if (auto p = a.try_cast<long long>())  return (int)*p;
@@ -2798,7 +3060,7 @@ inline int vox_cast_int(const Any& a) {
     return 0;
 }
 
-// ★★★ 把这个插在这里 ★★★
+// ???
 inline int64_t vox_cast_int64(const Any& a) {
     if (auto p = a.try_cast<int64_t>())    return *p;
     if (auto p = a.try_cast<long long>())  return *p;
@@ -2810,7 +3072,7 @@ inline int64_t vox_cast_int64(const Any& a) {
     return 0;
 }
 
-// ★ 以及对应的泛型模板（也放这里）
+// ??
 template<typename T>
 inline int64_t vox_cast_int64(const T& v) {
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -2862,14 +3124,14 @@ inline double vox_cast_double(const Any& a) {
     return 0.0;
 }
 
-// ★ 检测 T 是否可判不等
+// ??T 
 template <class T, class = void> struct vox_has_ne : std::false_type {};
 template <class T>
 struct vox_has_ne<T, std::void_t<decltype(
     std::declval<const T&>() != std::declval<const T&>())>> : std::true_type {};
 
 // ============================================================
-// ★ Reactive<T> —— 响应式变量
+// ?Reactive<T> ??
 // ============================================================
 template <typename T>
 class Reactive {
@@ -2883,15 +3145,15 @@ class Reactive {
 public:
     Reactive(T initial = T{}) : _value(initial) {}
 
-    // 拦截赋值
+    // ?
     Reactive& operator=(const T& newValue) {
         if constexpr (vox_has_ne<T>::value) {
-            if (_value == newValue) return *this;     // 值没变 → 不触发
+            if (_value == newValue) return *this;     // ???
         } else {
-            // 用户类没定义 != ：无法判等，保守地每次都通知
+            //  != 
         }
         _value = newValue;
-        // 快照一份，允许回调里 removeChange / clearChange 而不让迭代器失效
+        // ?removeChange / clearChange 
         auto snapshot = _listeners;
         for (auto& listener : snapshot) {
             listener.fn(_value);
@@ -2901,7 +3163,7 @@ public:
 
     operator T() const { return _value; }
 
-    // 泛型监听器注册；返回一个可用于 removeChange 的句柄。
+    //  removeChange ?
     template <typename F>
     int onChange(F&& cb) {
         std::function<void(const T&)> wrapper = [cb = std::forward<F>(cb)](const T& val) {
@@ -2916,7 +3178,7 @@ public:
         return id;
     }
 
-    // 按句柄移除一个监听器；句柄不存在时什么也不做。
+    // ?
     void removeChange(int id) {
         for (auto it = _listeners.begin(); it != _listeners.end(); ++it) {
             if (it->id == id) {
@@ -2926,14 +3188,14 @@ public:
         }
     }
 
-    // onChange 的别名
+    // onChange ?
     void offChange(int id) { removeChange(id); }
 
-    // 移除全部监听器
+    // ?
     void clearChange() { _listeners.clear(); }
 };
 
-// ---- Any 算术自由函数（生成代码调用这些） ----
+// ---- Any  ----
 inline Any vox_any_add(const Any& a, const Any& b) {
     if (a.isNull()) return b;
     if (b.isNull()) return a;
@@ -2961,7 +3223,7 @@ inline Any vox_any_neg(const Any& a) {
 }
 
 
-// 与普通类型混合：隐式装箱
+// 
 template<typename T, typename = std::enable_if_t<!std::is_same_v<std::decay_t<T>, Any>>>
 inline Any vox_any_add(const Any& a, const T& b) { return vox_any_add(a, Any(b)); }
 template<typename T, typename = std::enable_if_t<!std::is_same_v<std::decay_t<T>, Any>>>
@@ -2988,10 +3250,10 @@ template<typename T, typename = std::enable_if_t<!std::is_same_v<std::decay_t<T>
 inline Any vox_any_mod(const T& a, const Any& b) { return vox_any_mod(Any(a), b); }
 
 // ============================================================
-// 真值判断 / null 判断
+// ?/ null 
 // ============================================================
 
-// ---- null 判断 ----
+// ---- null  ----
 template<typename T>
 inline bool vox_is_null(const T& v) {
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -3001,19 +3263,19 @@ inline bool vox_is_null(const T& v) {
     } else if constexpr (std::is_pointer_v<U>) {
         return v == nullptr;
     } 
-    // ★ 核心：补全智能指针的空判断
+    // ??
     else if constexpr (VoxIsWeakPtr<U>::value) {
         return v.expired();
     } else if constexpr (VoxIsSharedPtr<U>::value) {
         return v == nullptr;
-    } else if constexpr (VoxIsOptional<U>::value) {     // ★
+    } else if constexpr (VoxIsOptional<U>::value) {     // ?
         return !v.has_value();
     } else {
         return false;
     }
 }
 
-// ---- 除零检查 ----
+// ---- ?----
 template<typename T, typename U>
 inline auto vox_div(T a, U b) {
     using T_ = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -3028,11 +3290,11 @@ inline auto vox_div(T a, U b) {
         }
         return ra / rb;
     } else {
-        return a / b;   // 用户类走 operator/
+        return a / b;   //  operator/
     }
 }
 
-// 浮点特化：不做除零检查（IEEE 754 允许 inf/nan）
+// IEEE 754  inf/nan?
 inline double vox_div(double a, double b) { return a / b; }
 inline float  vox_div(float a, float b)   { return a / b; }
 
@@ -3048,17 +3310,21 @@ inline auto vox_mod(T a, U b) {
         if (rb == 0) {
             throw ZeroDivisionException("ZeroDivisionException", "modulo by zero");
         }
-        return ra % rb;
+        if constexpr (std::is_floating_point_v<R>) {
+            return std::fmod(ra, rb);
+        } else {
+            return ra % rb;
+        }
     } else {
-        return a % b;   // 用户类走 operator%
+        return a % b;   //  operator%
     }
 }
 
 // ============================================================
-// ★ in 运算符支持
+// ?in ?
 // ============================================================
 
-// 1. 字符串包含："a" in "abc"
+// 1. "a" in "abc"
 inline bool vox_in(const String& needle, const String& haystack) {
     return haystack.contains(needle);
 }
@@ -3066,19 +3332,19 @@ inline bool vox_in(const char* needle, const String& haystack) {
     return haystack.contains(String(needle));
 }
 
-// 2. 列表包含：T in List<T>
+// 2. T in List<T>
 template<typename T>
 bool vox_in(const T& item, const List<T>& list) {
     return list.contains(item);
 }
 
-// 3. 字典包含 Key：K in Dict<K,V>
+// 3.  KeyK in Dict<K,V>
 template<typename K, typename V>
 bool vox_in(const K& key, const Dict<K, V>& dict) {
     return dict.contains(key);
 }
 
-// 4. 万能兜底：支持用户自定义类，或者 any 等具备 contains 方法的容器
+// 4. ?any ?contains ?
 template<typename T, typename C>
 auto vox_in(const T& item, const C& container) -> decltype(container.contains(item)) {
     return container.contains(item);
@@ -3101,7 +3367,7 @@ using vox::IOException;
 using vox::MemoryException;
 
 // ============================================================
-// ★ 可执行文件 / 源文件路径（全局命名空间：extern 声明会生成到顶层）
+// ??/ xtern ?
 // ============================================================
 
 #ifdef _WIN32
@@ -3155,15 +3421,26 @@ inline vox::String vox_exe_name() {
 }
 
 // ============================================================
-// ★ 源文件路径（编译时注入）
+// ?
 // ============================================================
 inline std::string& vox_main_source_path() {
     static std::string s;
+    // ? DLL ?app DLL ?inline static?
+    //    Image/Font  DLL ?
+    if (s.empty()) {
+        const char* e = std::getenv("VOX_MAIN_SOURCE");
+        if (e && *e) s = e;
+    }
     return s;
 }
 
 inline void vox_set_main_source(const std::string& p) {
     vox_main_source_path() = p;
+#if defined(_WIN32)
+    _putenv_s("VOX_MAIN_SOURCE", p.c_str());
+#else
+    setenv("VOX_MAIN_SOURCE", p.c_str(), 1);
+#endif
 }
 
 inline vox::String vox_source_path() {
@@ -3176,6 +3453,22 @@ inline vox::String vox_source_dir() {
     return vox::String(pos == std::string::npos ? "." : p.substr(0, pos));
 }
 
+// ??
+//    `new File("../resources/logo.png")` ?
+inline std::string vox_resolve_path(const std::string& path) {
+    if (path.empty()) return path;
+    std::error_code ec;
+    std::filesystem::path p(path);
+    if (p.is_absolute()) return path;
+    if (std::filesystem::exists(p, ec)) return path;
+    std::string dir = vox_source_dir().raw();
+    if (!dir.empty()) {
+        auto cand = (std::filesystem::path(dir) / p).lexically_normal();
+        if (std::filesystem::exists(cand, ec)) return cand.string();
+    }
+    return path;
+}
+
 inline vox::String vox_source_name() {
     std::string p = vox_main_source_path();
     auto pos = p.find_last_of("/\\");
@@ -3183,10 +3476,10 @@ inline vox::String vox_source_name() {
 }
 
 // ============================================================
-// ★ 单文件资源打包读取（Standalone Bundle 支持）
+// ?Standalone Bundle ?
 // ============================================================
 inline bool vox_get_bundled_resource(const std::string& relPath, std::vector<char>& outData) {
-    // 直接复用文件里已有的跨平台 exe 路径获取函数
+    // ?exe 
     std::string exePath = vox_exe_path().raw();
     if (exePath.empty()) return false;
 
@@ -3197,23 +3490,23 @@ inline bool vox_get_bundled_resource(const std::string& relPath, std::vector<cha
     uint64_t fileSize = f.tellg();
     if (fileSize < 16) return false;
 
-    // 1. 读取尾部 8 字节魔数
+    // 1.  8 
     f.seekg(fileSize - 8);
     char magic[8];
     f.read(magic, 8);
     if (std::string(magic, 8) != std::string("VOXPACK\0", 8)) return false;
 
-    // 2. 读取 JSON 索引长度
+    // 2.  JSON 
     f.seekg(fileSize - 16);
     uint64_t jsonSize = 0;
     f.read(reinterpret_cast<char*>(&jsonSize), 8);
 
-    // 3. 读取 JSON 索引
+    // 3.  JSON 
     f.seekg(fileSize - 16 - jsonSize);
     std::string json(jsonSize, '\0');
     f.read(&json[0], jsonSize);
 
-    // 4. 简单粗暴的字符串匹配（规避引入 JSON 库）
+    // 4.  JSON 
     std::string searchKey = "\"" + relPath + "\": {\"offset\": ";
     size_t pos = json.find(searchKey);
     if (pos == std::string::npos) return false;
@@ -3224,14 +3517,14 @@ inline bool vox_get_bundled_resource(const std::string& relPath, std::vector<cha
     pos = json.find("size\": ", pos) + 6;
     uint64_t size = std::stoull(json.substr(pos, json.find("}", pos) - pos));
 
-    // 5. 读取真正的资源数据
+    // 5. ?
     f.seekg(offset);
     outData.resize(size);
     f.read(outData.data(), size);
     return true;
 }
 
-// ★ 提供给 Vox extern 调用的接口，参数和返回值必须与 Vox 生成的签名完全一致（按值传递）
+// ??Vox extern  Vox 
 inline bool vox_is_bundled_resource(vox::String relPath) {
     std::vector<char> dummy;
     return vox_get_bundled_resource(relPath.raw(), dummy);
@@ -3257,11 +3550,11 @@ inline vox::List<int> vox_read_bundled_bytes(vox::String relPath) {
 namespace vox {
 
 // ============================================================
-// Task —— C++20 协程 + 后台线程
-// 放在 vox_from_any 定义之后，namespace vox 内部
+// Task ?C++20  + 
+//  vox_from_any namespace vox 
 // ============================================================
 
-// 独立 State（不依赖 T，所有 Task<T> 共享同一种 State）
+//  State T?Task<T> ?State?
 struct TaskState {
     std::mutex mtx;
     std::condition_variable cv;
@@ -3281,9 +3574,9 @@ inline void vox_task_start(std::shared_ptr<TaskState> s) {
         std::lock_guard<std::mutex> lk(s->mtx);
         if (s->started) return;
         s->started = true;
-        needStart = (s->fn != nullptr);      // ★ 协程 task（fn 为 null）不启动线程
+        needStart = (s->fn != nullptr);      // ? taskn ?null
     }
-    if (!needStart) return;                  // ★ 等协程自己 resume 时设 done
+    if (!needStart) return;                  // ??resume  done
 
     auto st = s;
     st->th = std::thread([st]() {
@@ -3341,7 +3634,7 @@ public:
         std::unique_lock<std::mutex> lk(state_->mtx);
         state_->cv.wait(lk, [&]{ return state_->done; });
         if (state_->err) std::rethrow_exception(state_->err);
-        return vox_from_any<T>(state_->value);   // ★ 这里
+        return vox_from_any<T>(state_->value);   // ?
     }
 
     template<typename CB>
@@ -3373,7 +3666,7 @@ public:
         return *this;
     }
 
-    // C++20 协程
+    // C++20 
     struct promise_type {
         Any value;
         std::exception_ptr err;
@@ -3419,14 +3712,14 @@ public:
 
     bool await_ready() const noexcept { return state_ && state_->done; }
     void await_suspend(std::coroutine_handle<> h) {
-        vox_task_start(state_);         // ★ 先启动（fn 非空则开线程；协程 task 则空操作）
+        vox_task_start(state_);         // ?fn ?task ?
         bool done = false;
         {
             std::lock_guard<std::mutex> lk(state_->mtx);
             done = state_->done;
             if (!done) state_->callbacks.push_back([h](Any){ h.resume(); });
         }
-        if (done) h.resume();           // ★ 锁外 resume，避免死锁
+        if (done) h.resume();           // ? resume?
     }
     T await_resume() {
         if (state_->err) std::rethrow_exception(state_->err);
@@ -3548,8 +3841,8 @@ public:
 };
 
 // ============================================================
-// make_task —— vox_task_run 内部用的工厂
-// 接收一个返回 Any 的可调用体，解包后交给 Task<T>::run
+// make_task ?vox_task_run 
+// ?Any 1?Task<T>::run
 // ============================================================
 template<typename T, typename F>
 Task<T> make_task(F f) {
@@ -3567,7 +3860,7 @@ template <typename T>
 using Task = vox::Task<T>;
 
 // ============================================================
-// 提供给 Vox 的 extern 函数
+// ?Vox ?extern 
 // ============================================================
 template <typename T>
 vox::Task<T> vox_task_run(vox::Any fn_any) {
@@ -3594,12 +3887,12 @@ void vox_task_then(vox::Task<T> h, std::function<void(T)> cb) {
 }
 
 namespace vox {
-// ★ 取 optional 内部值的【左值引用】，供 `ref x` 传给 T& 形参使用。
-//   语义与读不同：空的 optional 会就地 emplace() 一个默认值，
-//   因为调用方（如 vin / 输入函数）是要往里写的。
+// ??optional ?`ref x`  T& ?
+//   ?optional ?emplace() 
+//   ?vin / ?
 template <class T>
 inline T& vox_opt_get_ref(std::optional<T>& o) {
-    if (!o) o.emplace();          // T 需可默认构造（String / 数值 / 类都能）
+    if (!o) o.emplace();          // T String / ?/ 
     return *o;
 }
 template <class T>
@@ -3613,20 +3906,20 @@ inline const T& vox_opt_get_ref(const std::optional<T>& o) {
 
 namespace vox {
 
-// ==================== weak_ptr 支持（全文件唯一一份）====================
-// 依赖：vox::Exception / vox::Reactive<T> / <memory> / <optional> / <type_traits>
-//       所以必须放在 Exception 和 Reactive 都定义完之后（= 文件末尾）
+// ==================== weak_ptr ====================
+// vox::Exception / vox::Reactive<T> / <memory> / <optional> / <type_traits>
+//       ?Exception ?Reactive ? ?
 
 template <class T>
 inline std::shared_ptr<T> vox_weak_lock(const std::weak_ptr<T>& w) noexcept {
     return w.lock();
 }
 
-// ★ 兜底：只对「非 weak_ptr」生效。
-//   必须排除 weak_ptr —— 否则 weak_ptr<Node>& 会被这条 T& 抢走：
-//     · 绑 T&              → identity 转换
-//     · 绑 const weak_ptr<T>& → 多一层 const，排名更差
-//   结果返回 weak_ptr&，-> 直接爆 "base operand of '->' has non-pointer type"
+// ? weak_ptr?
+//    weak_ptr ? weak_ptr<Node>&  T& ?
+//      ?T&              ?identity 
+//      ?const weak_ptr<T>& ??const?
+//    weak_ptr&?> ?"base operand of '->' has non-pointer type"
 template <class T,
           typename = std::enable_if_t<
               !VoxIsWeakPtr<std::remove_cv_t<std::remove_reference_t<T>>>::value>>
@@ -3639,7 +3932,7 @@ inline T* vox_weak_deref(const std::weak_ptr<T>& w) {
     return s.get();
 }
 
-// ---- 赋值：全部用 <T, U> 双模板，才能支持 weak<Base> ← shared<Derived> ----
+// ---- 1?<T, U>  weak<Base> ?shared<Derived> ----
 template <class T, class U>
 inline void vox_weak_assign(std::weak_ptr<T>& w, const std::shared_ptr<U>& s) noexcept {
     static_assert(std::is_convertible_v<U*, T*>, "weak assign: incompatible types");
@@ -3650,7 +3943,7 @@ inline void vox_weak_assign(std::weak_ptr<T>& w, const std::weak_ptr<U>& s) noex
     static_assert(std::is_convertible_v<U*, T*>, "weak assign: incompatible types");
     w = s;
 }
-// 兼容 optional<shared_ptr<T>> 这条老路径
+//  optional<shared_ptr<T>> ?
 template <class T, class U>
 inline void vox_weak_assign(std::weak_ptr<T>& w,
                             const std::optional<std::shared_ptr<U>>& s) noexcept {
@@ -3659,8 +3952,8 @@ inline void vox_weak_assign(std::weak_ptr<T>& w,
 template <class T>
 inline void vox_weak_assign(std::weak_ptr<T>& w, std::nullptr_t) noexcept { w.reset(); }
 
-// ★ Reactive<T> 必须放在最后：它内部要调用上面那几个，
-//   普通查找只认"定义点之前"的声明
+// ?Reactive<T> 
+//   ???
 template <class T, class U>
 inline void vox_weak_assign(std::weak_ptr<T>& w, const vox::Reactive<U>& r) {
     vox_weak_assign(w, static_cast<U>(r));     // Reactive<U>::operator U()
@@ -3685,9 +3978,9 @@ inline bool vox_truthy(const std::weak_ptr<T>& w) noexcept { return !w.expired()
 
 
 // ============================================================================
-//  ★ 编译期类型标签：把 C++ 类型映射成 Vox 类型名字符串
-//    只服务于 `is T<...>` 这种运行时判定，不动 vox_type_name_of / typeof
-//    未知类型 → "?"，匹配时当通配符
+//  ??C++ ?Vox 
+//     `is T<...>`  vox_type_name_of / typeof
+//     ?"?"?
 // ============================================================================
 namespace vox {
 
@@ -3697,7 +3990,7 @@ inline std::string vox_tag_trim(std::string s){
     return s;
 }
 
-// ---- 标量：用 is_same / 宽度判断，避免 int32_t == int 的平台性重定义 ----
+// ----  is_same / ?int32_t == int  ----
 template <class U>
 inline std::string vox_scalar_tag(){
     using T = std::remove_cv_t<std::remove_reference_t<U>>;
@@ -3708,7 +4001,7 @@ inline std::string vox_scalar_tag(){
     else if constexpr (std::is_same_v<T, float>)        return "float";
     else if constexpr (std::is_same_v<T, double>)       return "double";
     else if constexpr (std::is_integral_v<T>){
-        // ★ int 必须在宽度分支之前判，否则 x86 上 int 会被当成 int32
+        // ?int ?x86 ?int  int32
         if constexpr (std::is_same_v<T, int>)           return "int";
         else if constexpr (std::is_signed_v<T>){
             if constexpr (sizeof(T) == 1) return "int8";
@@ -3725,7 +4018,7 @@ inline std::string vox_scalar_tag(){
     else return "?";
 }
 
-// ---- 容器 / 元组：偏特化递归 ----
+// ----  /  ----
 template <class T> struct VoxTagOf {
     static std::string get(){ return vox_scalar_tag<T>(); }
 };
@@ -3770,7 +4063,7 @@ template <class T> struct VoxTagOf<std::optional<T>> {
     static std::string get(){ return VoxTagOf<T>::get(); }
 };
 
-// ---- "Dict<string, int>" → base="Dict", args={"string","int"} ----
+// ---- "Dict<string, int>" ?base="Dict", args={"string","int"} ----
 inline void vox_tag_split(const std::string& s,
                           std::string& base, std::vector<std::string>& args){
     args.clear();
@@ -3795,7 +4088,7 @@ inline void vox_tag_split(const std::string& s,
     if (start < end) args.push_back(vox_tag_trim(s.substr(start, end - start)));
 }
 
-// ---- 递归匹配：base 必须相同，参数个数相同，逐个递归；"?" 是通配 ----
+// ---- ase ??"  ----
 inline bool vox_tag_match(const std::string& a, const std::string& b){
     if (a == b) return true;
     if (a == "?" || b == "?") return true;
@@ -3813,24 +4106,24 @@ inline bool vox_tag_match(const std::string& a, const std::string& b){
     return true;
 }
 
-// ---- `is` 的唯一入口 ----
+// ---- `is`  ----
 template <class T>
 inline bool vox_is_type_ex(const T& v, const String& want){
     const std::string w(want.raw());
 
-    // 1) 不带泛型 → 完全走老逻辑（继承链 / 容器种类 / 标量）
+    // 1)  ? /  / ?
     if (w.find('<') == std::string::npos){
         return vox_is_type(v, want);
     }
 
-    // 2) 带泛型 → 编译期 tag 精确比
+    // 2) ???tag ?
     const std::string full = vox_type_tag<T>().raw();
     if (full != "?"){
         return vox_tag_match(full, w);
     }
 
-    // 3) 静态类型不可知（any / 模板参数 / 未登记类）
-    //    ★ 明确降级：只比种类，跟旧行为一致（不是"忘了"，是唯一的合理选择）
+    // 3) ny /  / ?
+    //    ?""?
     std::string kind = w.substr(0, w.find('<'));
     return vox_is_type(v, String(kind.c_str()));
 }
@@ -3843,18 +4136,18 @@ namespace vox {
 template <class U>
 inline std::string vox_tag_of_type(){ return VoxTagOf<U>::get(); }
 
-// ★ Any 专用重载（非模板精确匹配，优先于下面的泛型模板）
+// ?Any 
 inline bool vox_is_type_ex(const Any& a, const String& want){
     const std::string w(want.raw());
 
-    // 不带泛型：种类 / 继承链老逻辑
+    // ?/ 
     if (w.find('<') == std::string::npos){
         return vox_is_type(a, want);
     }
 
     if (a.isNull()) return false;
 
-    // 用装箱时记下的真实类型 tag
+    // ?tag
     const std::string full = a._tag_full
                            ? a._tag_full(a._ptr.get()).raw()
                            : std::string("?");
@@ -3863,7 +4156,7 @@ inline bool vox_is_type_ex(const Any& a, const String& want){
         return vox_tag_match(full, w);
     }
 
-    // 真拿不到 → 只比种类
+    //  ?
     std::string kind = w.substr(0, w.find('<'));
     return vox_is_type(a, String(kind.c_str()));
 }
@@ -3872,7 +4165,7 @@ inline bool vox_is_type_ex(const Any& a, const String& want){
 
 
 // ============================================================
-// CLI 参数桥接（供 Vox 的 extern 声明使用，全局命名空间）
+// CLI  Vox ?extern ?
 // ============================================================
 void vox_cli_init(int argc, char** argv);
 

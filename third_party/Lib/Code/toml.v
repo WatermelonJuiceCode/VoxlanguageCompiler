@@ -242,7 +242,7 @@ class TomlParser {
     public void _init_(string t) {
         self.text = t;
         self.pos = 0;
-        self.len = t.size();
+        self.len = t.byteSize();
         self.currentPath = {};
         self.currentIsArrayTable = false;
     }
@@ -250,8 +250,8 @@ class TomlParser {
     // ---------- 底层 ----------
 
     private bool eof() { return self.pos >= self.len; }
-    private char peek() { if (self.eof()) { return '\0'; } return self.text[self.pos]; }
-    private char next() { if (self.eof()) { return '\0'; } char c = self.text[self.pos]; self.pos = self.pos + 1; return c; }
+    private char peek() { if (self.eof()) { return '\0'; } return (char)self.text.byteAt(self.pos); }
+    private char next() { if (self.eof()) { return '\0'; } char c = (char)self.text.byteAt(self.pos); self.pos = self.pos + 1; return c; }
     private bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
     private void skipWs() {
@@ -407,8 +407,8 @@ class TomlParser {
         FinalList<string> r = {};
         string cur = "";
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c == '.') {
                 if (cur.size() > 0) { r.add(cur); cur = ""; }
             } else {
@@ -482,16 +482,16 @@ class TomlParser {
 
         if (c == '"') {
             if (self.pos + 2 < self.len &&
-                self.text[self.pos+1] == '"' &&
-                self.text[self.pos+2] == '"') {
+                (char)self.text.byteAt(self.pos+1) == '"' &&
+                (char)self.text.byteAt(self.pos+2) == '"') {
                 return TomlValue.makeString(self.readMultilineBasicString());
             }
             return TomlValue.makeString(self.readBasicString());
         }
         if (c == '\'') {
             if (self.pos + 2 < self.len &&
-                self.text[self.pos+1] == '\'' &&
-                self.text[self.pos+2] == '\'') {
+                (char)self.text.byteAt(self.pos+1) == '\'' &&
+                (char)self.text.byteAt(self.pos+2) == '\'') {
                 return TomlValue.makeString(self.readMultilineLiteralString());
             }
             return TomlValue.makeString(self.readLiteralString());
@@ -503,7 +503,7 @@ class TomlParser {
         if (c >= '0' && c <= '9') {
             int dtLen = self.matchDateTime();
             if (dtLen > 0) {
-                string dt = self.text.substr(self.pos - dtLen, dtLen);
+                string dt = self.text.byteSubstr(self.pos - dtLen, dtLen);
                 return TomlValue.makeDateTime(dt);
             }
         }
@@ -559,9 +559,9 @@ class TomlParser {
         string r = "";
         while (!self.eof()) {
             if (self.pos + 2 < self.len &&
-                self.text[self.pos] == '"' &&
-                self.text[self.pos+1] == '"' &&
-                self.text[self.pos+2] == '"') {
+                (char)self.text.byteAt(self.pos) == '"' &&
+                (char)self.text.byteAt(self.pos+1) == '"' &&
+                (char)self.text.byteAt(self.pos+2) == '"') {
                 self.next(); self.next(); self.next();
                 return r;
             }
@@ -597,9 +597,9 @@ class TomlParser {
         string r = "";
         while (!self.eof()) {
             if (self.pos + 2 < self.len &&
-                self.text[self.pos] == '\'' &&
-                self.text[self.pos+1] == '\'' &&
-                self.text[self.pos+2] == '\'') {
+                (char)self.text.byteAt(self.pos) == '\'' &&
+                (char)self.text.byteAt(self.pos+1) == '\'' &&
+                (char)self.text.byteAt(self.pos+2) == '\'') {
                 self.next(); self.next(); self.next();
                 return r;
             }
@@ -738,10 +738,10 @@ class TomlParser {
     // ---------- 数字 / bool ----------
 
     private TomlValue parseBool() {
-        if (self.pos + 4 <= self.len && self.text.substr(self.pos, 4) == "true") {
+        if (self.pos + 4 <= self.len && self.text.byteSubstr(self.pos, 4) == "true") {
             self.pos = self.pos + 4; return TomlValue.makeBool(true);
         }
-        if (self.pos + 5 <= self.len && self.text.substr(self.pos, 5) == "false") {
+        if (self.pos + 5 <= self.len && self.text.byteSubstr(self.pos, 5) == "false") {
             self.pos = self.pos + 5; return TomlValue.makeBool(false);
         }
         raise ValueException("TOML: bad boolean literal");
@@ -777,11 +777,11 @@ class TomlParser {
             }
         }
 
-        string tok = self.text.substr(start, self.pos - start);
+        string tok = self.text.byteSubstr(start, self.pos - start);
         string cleaned = "";
         int i = 0;
-        while (i < tok.size()) {
-            if (tok[i] != '_') { cleaned = cleaned + string(tok[i]); }
+        while (i < tok.byteSize()) {
+            if (tok[i] != '_') { cleaned = cleaned + string((char)tok.byteAt(i)); }
             i = i + 1;
         }
 

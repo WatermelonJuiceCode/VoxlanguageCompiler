@@ -168,10 +168,11 @@ static bool init_console_color() {
 // ============================================================
 namespace fs = std::filesystem;
 
-static const char* VOX_VERSION = "2.3.0";
+static const char* VOX_VERSION = "2.4.0";
 // ?ABImanifest ?"abi" ?
 static const int VOX_EXTENSION_ABI = 1;
 static std::vector<std::string> g_extraSearchDirs;
+static std::vector<std::string> g_programArgs;  // arguments passed to the Vox program by `vox run`
 static int g_errorLimit = 50;
 
 // ??C++20?string ?
@@ -428,6 +429,49 @@ static fs::path vox_cache_root() {
     const char* d = std::getenv("VOX_CACHE_DIR");
     if (d && *d) return fs::path(d);
     return fs::temp_directory_path() / "vox_cache";
+}
+
+static std::string vox_quote_program_arg(const std::string& arg) {
+#ifdef _WIN32
+    if (arg.empty()) return "\"\"";
+    bool needQuote = false;
+    for (char c : arg) if (c == ' ' || c == '\t' || c == '"' || c == '\n') { needQuote = true; break; }
+    if (!needQuote) return arg;
+    std::string out = "\"";
+    std::size_t backslashes = 0;
+    for (char c : arg) {
+        if (c == '\\') { ++backslashes; }
+        else if (c == '"') {
+            out.append(backslashes * 2 + 1, '\\');
+            out += '"';
+            backslashes = 0;
+        } else {
+            out.append(backslashes, '\\');
+            backslashes = 0;
+            out += c;
+        }
+    }
+    out.append(backslashes * 2, '\\');
+    out += '"';
+    return out;
+#else
+    std::string out = "'";
+    for (char c : arg) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+#endif
+}
+
+static std::string vox_program_args_cmdline() {
+    std::string r;
+    for (const auto& arg : g_programArgs) {
+        r += ' ';
+        r += vox_quote_program_arg(arg);
+    }
+    return r;
 }
 
 static int run_process(const std::string& cmd,
@@ -981,6 +1025,17 @@ static double vox_lap(std::chrono::steady_clock::time_point& t) {
 // ============================================================
 // compileToExe
 // ============================================================
+static bool g_vox_build_progress = false;
+static std::chrono::steady_clock::time_point g_vox_build_progress_start;
+static void voxBuildProgress(const std::string& step) {
+    if (!g_vox_build_progress) return;
+    double secs = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - g_vox_build_progress_start).count();
+    char elapsed[48];
+    std::snprintf(elapsed, sizeof(elapsed), "%.2fs", secs);
+    std::cout << "[vox build] " << step << " (" << elapsed << ")\n" << std::flush;
+}
+
 static bool compileToExe(const std::string& generated,
                          const fs::path& outExe,
                          const fs::path& includeDir,
@@ -992,7 +1047,9 @@ static bool compileToExe(const std::string& generated,
                          bool optimize,
                          bool standalone,
                          const ProjectConfig& pc,
-                         bool debug) {
+                         bool debug,
+                         bool copyRuntimeDlls) {
+    voxBuildProgress("  Checking build cache");
 
     // 1. 
     fs::path cacheExe;
@@ -1016,6 +1073,7 @@ static bool compileToExe(const std::string& generated,
             fs::copy_file(cacheExe, outExe, fs::copy_options::overwrite_existing, ec);
             if (!ec) {
                 if (verbose) std::cout << "[Cache hit] Using cached binary for Hash " << codeHash << std::endl;
+                voxBuildProgress("  Using cached executable");
                 skipCompile = true;
             }
         }
@@ -1027,6 +1085,7 @@ static bool compileToExe(const std::string& generated,
     fs::path tmpCpp = tmpDir / ("vox_" + std::to_string(std::rand()) + ".cpp");
 
     if (!skipCompile) {
+        voxBuildProgress("  Writing generated C++ source");
         std::ofstream out(tmpCpp);
         if (!out){
             errOut = "Cannot write " + to_str(tmpCpp);
@@ -1064,6 +1123,7 @@ static bool compileToExe(const std::string& generated,
         return false;
     }
 
+    voxBuildProgress("  Preparing runtime and dependencies");
     // Lib/Code ??UI ABI ?
     {
         fs::path stampFile = vox_cache_root() / ".libstamp";
@@ -1223,6 +1283,7 @@ static bool compileToExe(const std::string& generated,
     //    ?Lib?.gch ?
     //    1?
 
+    voxBuildProgress("  Preparing module cache");
     bool useModulePCH = false;
     fs::path moduleHpp, moduleGch;
     {
@@ -1264,6 +1325,7 @@ static bool compileToExe(const std::string& generated,
                         + " -o \"" + to_str(tmpGch) + "\"";
 
                     if (verbose) std::cout << "[PCH] building module cache ...\n";
+                    voxBuildProgress("  Building precompiled header");
                     if (run_process(pchCmd) != 0) {
                         std::error_code e2;
                         fs::remove(tmpGch, e2);
@@ -1372,6 +1434,7 @@ static bool compileToExe(const std::string& generated,
                            + pchFlags + includeFlags + " -c \"" + to_str(src) + "\""
                            + " -o \"" + to_str(obj) + "\"";
         if (verbose) std::cout << "[Extension] compiling " << to_str(src) << "\n";
+        voxBuildProgress("  Compiling extension source: " + to_str(src));
         if (run_process(extCmd) != 0) {
             errOut = "Failed to compile extension source: " + to_str(src);
             return false;
@@ -1502,6 +1565,8 @@ static bool compileToExe(const std::string& generated,
             }
             extensionObjects.push_back(cachedAppObj);
         }
+        if (!compileJobs.empty())
+            voxBuildProgress("  Compiling " + std::to_string(compileJobs.size()) + " module unit(s)");
         if (!vox_compile_jobs_parallel(compileJobs, gxx, pchFlags, includeFlags,
                                        vox_compile_workers(), "Failed to compile module implementation", errOut)) {
             return false;
@@ -1620,6 +1685,7 @@ static bool compileToExe(const std::string& generated,
         if (resCached) {
             cmd += " \"" + to_str(tmpRes) + "\"";
         } else if (fs::exists(windres)) {
+            voxBuildProgress("  Embedding Windows resources");
             fs::path errFile = tmpDir / ("vox_windres_" + std::to_string(std::rand()) + ".txt");
 
             fs::path gcc = gxx.parent_path() / "gcc.exe";
@@ -2137,6 +2203,7 @@ int main(int argc, char** argv) {
     int ret = 0;
     if (!skipCompile) {
         if (verbose) std::cout << "\nCompiling: " << cmd << std::endl;
+        voxBuildProgress("  Compiling and linking with g++");
         ret = runCompileCmd(cmd);
 
         // ?17 PCH ?g++ ?flags ?
@@ -2153,6 +2220,7 @@ int main(int argc, char** argv) {
             if (p != std::string::npos) fallbackCmd.erase(p, invalidFlag.size());
 
             if (verbose) std::cout << "[PCH] fallback: compiling without module cache\n";
+            voxBuildProgress("  Retrying without precompiled header");
             ret = runCompileCmd(fallbackCmd);
 
             //  .gch?
@@ -2240,6 +2308,8 @@ int main(int argc, char** argv) {
     }
 
     // 10. ?DLL
+    if (copyDlls || copyRuntimeDlls)
+        voxBuildProgress("  Copying runtime DLLs");
     if (copyDlls) {
         for (const auto& binDir : dllDirs) {
             for (const auto& entry : fs::directory_iterator(binDir)){
@@ -2250,7 +2320,22 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (copyRuntimeDlls) {
+        for (const char* dllName : {"libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"}) {
+            fs::path srcDll = gxx.parent_path() / dllName;
+            std::error_code dec;
+            if (!fs::exists(srcDll, dec)) continue;
+            fs::copy_file(srcDll, outExe.parent_path() / dllName,
+                          fs::copy_options::overwrite_existing, dec);
+            if (dec) {
+                std::cerr << "[vox] warning: cannot copy " << dllName << ": "
+                          << dec.message() << "\n";
+            }
+        }
+    }
+
     // 11. 
+    if (!debug) voxBuildProgress("  Updating build cache");
     if (!debug && ret == 0 && fs::exists(outExe) && !cacheExe.empty()) {
         fs::copy_file(outExe, cacheExe, fs::copy_options::overwrite_existing, ec);
     }
@@ -2772,7 +2857,7 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
 
     std::string err;
     auto tCompile = std::chrono::steady_clock::now();
-    if (!compileToExe(generated, outExe, includeDir, searchDirs, err, verbose, window, gui, optimize, standalone, pc, debug)){
+    if (!compileToExe(generated, outExe, includeDir, searchDirs, err, verbose, window, gui, optimize, standalone, pc, debug, !doRun)){
         std::cerr << err << "\n"; return 1;
     }
     if (vox_timing_on()) {
@@ -2794,7 +2879,7 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
         void* hotHost = nullptr;
         auto launchHost = [&]() -> void* {
 #if defined(_WIN32)
-            std::string hs = "\"" + to_str(outExe) + "\"";
+            std::string hs = "\"" + to_str(outExe) + "\"" + vox_program_args_cmdline();
             int wlen = MultiByteToWideChar(CP_UTF8, 0, hs.c_str(), -1, NULL, 0);
             std::wstring wcmd(wlen, 0);
             MultiByteToWideChar(CP_UTF8, 0, hs.c_str(), -1, &wcmd[0], wlen);
@@ -2912,7 +2997,7 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
         std::string target = pc.meta.targetSystem.empty() ? currentSys : pc.meta.targetSystem;
         if (target == currentSys) {
             if (verbose) std::cout << "Running...\n";
-            std::string runCommand = "\"" + to_str(outExe) + "\"";
+            std::string runCommand = "\"" + to_str(outExe) + "\"" + vox_program_args_cmdline();
 
 #if defined(_WIN32)
             // ?exe  vendor ?DLL  PATH
@@ -2950,6 +3035,7 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
 static int cmdBuildBundle(const fs::path& outFile, const fs::path& exePath, 
                           const std::vector<fs::path>& folders, const std::vector<fs::path>& files) {
     std::cout << "Bundling resources into standalone executable...\n";
+    voxBuildProgress("  Reading executable for bundling");
     
     std::ifstream inExe(exePath, std::ios::binary);
     if (!inExe) { std::cerr << "Cannot open input executable: " << to_str(exePath) << "\n"; return 1; }
@@ -3001,6 +3087,7 @@ static int cmdBuildBundle(const fs::path& outFile, const fs::path& exePath,
         }
     };
 
+    voxBuildProgress("  Collecting resource folders");
     for (const auto& folder : folders) {
         std::string folderStr = to_str(folder);
         if (folderStr.find('*') != std::string::npos || folderStr.find('?') != std::string::npos) {
@@ -3034,6 +3121,7 @@ static int cmdBuildBundle(const fs::path& outFile, const fs::path& exePath,
         }
     }
 
+    voxBuildProgress("  Collecting resource files");
     for (const auto& file : files) {
         std::string fileStr = to_str(file);
         if (fileStr.find('*') != std::string::npos || fileStr.find('?') != std::string::npos) {
@@ -3056,6 +3144,7 @@ static int cmdBuildBundle(const fs::path& outFile, const fs::path& exePath,
         }
     }
 
+    voxBuildProgress("  Writing bundle index");
     std::string json = "{\n";
     for (size_t i = 0; i < index.size(); ++i) {
         json += "  \"" + index[i].path + "\": {\"offset\": " + std::to_string(index[i].offset) 
@@ -3073,6 +3162,7 @@ static int cmdBuildBundle(const fs::path& outFile, const fs::path& exePath,
     out.write(magic, 8);
     
     out.close();
+    voxBuildProgress("  Bundle complete");
     std::cout << "?Standalone executable created: " << to_str(outFile) << "\n";
     std::cout << "   Bundled " << index.size() << " resources.\n";
     return 0;
@@ -3691,6 +3781,7 @@ int main(int argc, char** argv){
         bool debug = false;
         bool showSource = false, showAst = false, showC = false;
         g_extraSearchDirs.clear();
+        g_programArgs.clear();
         MetaData cliMeta;
         
         fs::path bundleExeName;
@@ -3724,7 +3815,8 @@ int main(int argc, char** argv){
                              "  vox build main.v --folder resources --file config.ini\n"
                              "  vox build main.exe --folder resources\n";
             } else {
-                std::cout << "Usage: vox run <file.vox> [options]\n\n"
+                std::cout << "Usage: vox run <file.vox> [options] [--] [program args...]\n\n"
+                            "Arguments after the source file that are not Vox options are passed to the program.\n\n"
                             "Options:\n"
                             "  -g, --gui             Build as GUI app\n"
                             "  -w, --window          Copy dependency DLLs\n"
@@ -3737,8 +3829,17 @@ int main(int argc, char** argv){
             return 0;
         }
 
+        bool programArgsStarted = false;
         for (int i = 2; i < argc; ++i) {
             std::string a = ansiToUtf8(argv[i]);
+            if (programArgsStarted) {
+                g_programArgs.push_back(a);
+                continue;
+            }
+            if (!isBuild && !file.empty() && a == "--") {
+                programArgsStarted = true;
+                continue;
+            }
             if (a == "-v" || a == "--verbose") {
                 verbose = true;
                 showSource = true;
@@ -3791,9 +3892,21 @@ int main(int argc, char** argv){
             else if (a == "--keepgoing" || a == "-k" || a == "--keep-going")
                 g_keepGoing = true;                                                 // ?
             else if (file.empty()) file = a;
+            else if (!isBuild) {
+                // Python-style: arguments after the source file (once they are not
+                // Vox options) belong to the Vox program, including subsequent flags.
+                g_programArgs.push_back(a);
+                programArgsStarted = true;
+            }
             else { std::cerr << "Unexpected arg: " << a << "\n"; return 1; }
         }
         
+        // Windows tools/terminals often leave a trailing space inside a quoted
+        // source path (e.g. "main.v "). Windows ignores trailing spaces when
+        // opening files, but std::filesystem::path::extension() keeps them, so
+        // `vox build` would reject it as an unknown extension. Normalize it.
+        while (!file.empty() && (file.back() == ' ' || file.back() == '\t')) file.pop_back();
+
         if (file.empty()) { 
             std::cerr << "Usage: vox " << sub << " <file.vox> [options]\n"; 
             return 1; 
@@ -3809,6 +3922,9 @@ int main(int argc, char** argv){
 
         if (ext == exeSuffix()) {
             if (!fs::exists(targetFile)) { std::cerr << "File not found: " << to_str(targetFile) << "\n"; return 1; }
+            g_vox_build_progress = true;
+            g_vox_build_progress_start = std::chrono::steady_clock::now();
+            voxBuildProgress("Packaging executable: " + to_str(targetFile));
             fs::path bundleOut = (bundleExeName.empty() ? targetFile : fs::current_path() / bundleExeName);
             return cmdBuildBundle(bundleOut, targetFile, addFolders, addFiles);
         }
@@ -3821,6 +3937,9 @@ int main(int argc, char** argv){
         fs::path src = fs::absolute(targetFile);
         fs::path srcDir = src.parent_path();
         fs::path srcAbs = fs::absolute(src);
+        g_vox_build_progress = true;
+        g_vox_build_progress_start = std::chrono::steady_clock::now();
+        voxBuildProgress("[1/6] Reading source: " + to_str(targetFile));
         std::string code = readFileText(src);
         if (code.empty()) { std::cerr << "Empty file.\n"; return 1; }
 
@@ -3837,6 +3956,7 @@ int main(int argc, char** argv){
                 std::cout << "\nSource Code:\n" << code << std::endl;
             }
 
+            voxBuildProgress("[2/6] Parsing source");
             Lexer lexer(code, to_str(srcAbs));
             std::vector<Token> tokens = lexer.tokenize();
             Parser parser(tokens, code, to_str(srcAbs), to_str(srcDir), nullptr, searchDirs);
@@ -3846,12 +3966,14 @@ int main(int argc, char** argv){
             // ??`vox run` ?
             //   E vox_g_xxx C++ ?
             //   'xxx was not declared in this scope'?
+            voxBuildProgress("[3/6] Type checking");
             parser.typeCheckProgram(ast);
 
             if (showAst) {
                 std::cout << "\nAST:\n" << ast->toString() << std::endl;
             }
 
+            voxBuildProgress("[4/6] Generating C++");
             generated = ast->toC();
             
             if (showC) {
@@ -3906,9 +4028,11 @@ int main(int argc, char** argv){
         outExe.replace_extension(exeSuffix());
 
         std::string err;
-        if (!compileToExe(generated, outExe, srcDir, searchDirs, err, verbose, window, gui, optimize, standalone, pc, false)) {
+        voxBuildProgress("[5/6] Compiling C++");
+        if (!compileToExe(generated, outExe, srcDir, searchDirs, err, verbose, window, gui, optimize, standalone, pc, false, true)) {
             std::cerr << err << "\n"; return 1;
         }
+        voxBuildProgress("[6/6] Finalizing output");
         
         std::cout << "Build succeeded: " << to_str(outExe) << "\n";
 

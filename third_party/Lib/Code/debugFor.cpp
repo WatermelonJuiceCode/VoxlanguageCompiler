@@ -127,10 +127,10 @@ inline void writeToConsoleAndGet(vox::String text, vox::String& variable) {
 }
 
 inline void writeToConsoleError(vox::String s, vox::String end = "\n"){
-    std::cout << "\033[31m" << s.raw() << "\033[0m" << end.raw();
+    std::cerr << "\033[31m" << s.raw() << "\033[0m" << end.raw();
 }
 inline void writeToConsoleWarning(vox::String s, vox::String end = "\n"){
-    std::cout << "\033[33m" << s.raw() << "\033[0m" << end.raw();
+    std::clog << "\033[33m" << s.raw() << "\033[0m" << end.raw();
 }
 inline void writeToConsoleSuc(vox::String s, vox::String end = "\n"){
     std::cout << "\033[32m" << s.raw() << "\033[0m" << end.raw();
@@ -363,13 +363,13 @@ inline void vox_mutex_unlock(int64_t h){
 // ============================================================
 // CLI 参数桥接
 // ============================================================
-namespace {
-    int g_argc = 0;
-    char** g_argv = nullptr;
+// Inline variables (external linkage): the app DLL and separately compiled
+// module objects must all observe the same CLI argument state.
+inline int vox_cli_argc = 0;
+inline char** vox_cli_argv = nullptr;
 #ifdef _WIN32
-    std::vector<std::string> g_utf8Argv;
+inline std::vector<std::string> vox_cli_utf8Argv;
 #endif
-}
 
 inline void vox_cli_init(int argc, char** argv){
 #ifdef _WIN32
@@ -379,46 +379,46 @@ inline void vox_cli_init(int argc, char** argv){
     int wargc = 0;
     LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
     if (wargv){
-        g_utf8Argv.clear();
+        vox_cli_utf8Argv.clear();
         for (int i = 0; i < wargc; ++i){
-            g_utf8Argv.push_back(vox_wide_to_utf8(wargv[i]));
+            vox_cli_utf8Argv.push_back(vox_wide_to_utf8(wargv[i]));
         }
         LocalFree(wargv);
-        g_argc = wargc;
-        g_argv = nullptr;
+        vox_cli_argc = wargc;
+        vox_cli_argv = nullptr;
         return;
     }
 #endif
-    g_argc = argc;
-    g_argv = argv;
+    vox_cli_argc = argc;
+    vox_cli_argv = argv;
 }
 
 inline vox::FinalList<vox::String> vox_arg_list(){
     vox::FinalList<vox::String> r;
 #ifdef _WIN32
-    if (!g_utf8Argv.empty()){
-        for (int i = 1; i < (int)g_utf8Argv.size(); ++i){
-            r.add(vox::String(g_utf8Argv[i]));
+    if (!vox_cli_utf8Argv.empty()){
+        for (int i = 1; i < (int)vox_cli_utf8Argv.size(); ++i){
+            r.add(vox::String(vox_cli_utf8Argv[i]));
         }
         return r;
     }
 #endif
-    for (int i = 1; i < g_argc; ++i){
-        r.add(vox::String(g_argv[i]));
+    for (int i = 1; i < vox_cli_argc; ++i){
+        r.add(vox::String(vox_cli_argv[i]));
     }
     return r;
 }
 
 inline vox::String vox_arg_program(){
 #ifdef _WIN32
-    if (!g_utf8Argv.empty()) return vox::String(g_utf8Argv[0]);
+    if (!vox_cli_utf8Argv.empty()) return vox::String(vox_cli_utf8Argv[0]);
 #endif
-    if (g_argc > 0 && g_argv) return vox::String(g_argv[0]);
+    if (vox_cli_argc > 0 && vox_cli_argv) return vox::String(vox_cli_argv[0]);
     return vox::String("");
 }
 
 inline int vox_arg_count(){
-    return g_argc > 0 ? g_argc - 1 : 0;
+    return vox_cli_argc > 0 ? vox_cli_argc - 1 : 0;
 }
 
 inline vox::String vox_env_get(vox::String name){

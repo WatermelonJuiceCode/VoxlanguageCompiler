@@ -11,9 +11,7 @@ using Code;
 // ===================== 工具 =====================
 
 private int _hashByteAt(string s, int i) {
-    int b = int(s[i]);
-    if (b < 0) { b = b + 256; }
-    return b;
+    return s.byteAt(i);
 }
 
 private uint32 _rotl32(uint32 x, int n) {
@@ -73,7 +71,7 @@ uint32 crc32(string s) {
     _ensureCrc32Table();
     uint32 c = 0xFFFFFFFF;
     int i = 0;
-    int n = s.size();
+    int n = s.byteSize();
     while (i < n) {
         int b = _hashByteAt(s, i);
         c = _crc32Table[(c ^ (uint32)b) & 0xFF] ^ (c >> 8);
@@ -154,7 +152,7 @@ string md5(string s) {
     // 1) 填充消息（小端编码）
     List<uint8> msg = {};
     int i = 0;
-    int n = s.size();
+    int n = s.byteSize();
     while (i < n) {
         msg.add((uint8)_hashByteAt(s, i));
         i = i + 1;

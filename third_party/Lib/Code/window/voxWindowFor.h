@@ -19,10 +19,11 @@
 #include <deque>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <freetype/ftsynth.h>
 
 #include "vox_runtime.h"
 
-// 引入跨平台 SDL3 及 OpenGL
+//  SDL3  OpenGL
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include <SDL3/SDL_system.h>
@@ -32,6 +33,9 @@
     #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <shobjidl.h>
+#include <commdlg.h>
+#include <shlobj.h>
 
 #if defined(RGB)
 #undef RGB
@@ -50,7 +54,7 @@
 #endif
 #endif
 
-// 放在所有 #include 之后
+//  #include 
 #ifdef roundRect
 #undef roundRect
 #endif
@@ -82,7 +86,7 @@ inline double vox_math_pi() { return 3.14159265358979323846; }
 
 
 // =========================================================================
-// ========================= 基础结构体定义 =================================
+// =========================  =================================
 // =========================================================================
 
 struct VoxClipRect {
@@ -93,8 +97,129 @@ struct VoxClipRect {
 struct VoxImageInstance {
 	int width = 0;
 	int height = 0;
-	std::vector<uint32_t> pixels; // 格式: RGBA (0xAABBGGRR)
+	std::vector<uint32_t> pixels; // : RGBA (0xAABBGGRR)
+
+	//  mipmap  + 
+	std::vector<std::vector<uint32_t>> mips;
+	std::vector<int> mipW;
+	std::vector<int> mipH;
 };
+
+static inline uint32_t vox_img_blend4(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3) {
+	int a0 = (int)(c0 >> 24), a1 = (int)(c1 >> 24), a2 = (int)(c2 >> 24), a3 = (int)(c3 >> 24);
+	int sa = a0 + a1 + a2 + a3;
+	if (sa <= 0) return 0;
+	int r = (int)(((c0 & 0xFF) * a0 + (c1 & 0xFF) * a1 + (c2 & 0xFF) * a2 + (c3 & 0xFF) * a3) / sa);
+	int g = (int)((((c0 >> 8) & 0xFF) * a0 + ((c1 >> 8) & 0xFF) * a1 + ((c2 >> 8) & 0xFF) * a2 + ((c3 >> 8) & 0xFF) * a3) / sa);
+	int b = (int)((((c0 >> 16) & 0xFF) * a0 + ((c1 >> 16) & 0xFF) * a1 + ((c2 >> 16) & 0xFF) * a2 + ((c3 >> 16) & 0xFF) * a3) / sa);
+	int a = sa / 4;
+	return ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+}
+
+static inline void vox_image_build_mips(VoxImageInstance* img) {
+	if (!img) return;
+	img->mips.clear();
+	img->mipW.clear();
+	img->mipH.clear();
+	int w = img->width, h = img->height;
+	const std::vector<uint32_t>* src = &img->pixels;
+	while (w > 1 || h > 1) {
+		int nw = (w > 1) ? (w / 2) : 1;
+		int nh = (h > 1) ? (h / 2) : 1;
+		std::vector<uint32_t> dst((size_t)nw * nh);
+		for (int y = 0; y < nh; ++y) {
+			int sy0 = std::min(y * 2, h - 1);
+			int sy1 = std::min(y * 2 + 1, h - 1);
+			for (int x = 0; x < nw; ++x) {
+				int sx0 = std::min(x * 2, w - 1);
+				int sx1 = std::min(x * 2 + 1, w - 1);
+				uint32_t c0 = (*src)[(size_t)sy0 * w + sx0];
+				uint32_t c1 = (*src)[(size_t)sy0 * w + sx1];
+				uint32_t c2 = (*src)[(size_t)sy1 * w + sx0];
+				uint32_t c3 = (*src)[(size_t)sy1 * w + sx1];
+				dst[(size_t)y * nw + x] = vox_img_blend4(c0, c1, c2, c3);
+			}
+		}
+		img->mips.push_back(std::move(dst));
+		img->mipW.push_back(nw);
+		img->mipH.push_back(nh);
+		src = &img->mips.back();
+		w = nw;
+		h = nh;
+	}
+}
+
+static inline uint32_t vox_img_texel(const VoxImageInstance* img, int level, int x, int y) {
+	int w = img->width, h = img->height;
+	const std::vector<uint32_t>* data = &img->pixels;
+	if (level > 0 && level <= (int)img->mips.size()) {
+		w = img->mipW[level - 1];
+		h = img->mipH[level - 1];
+		data = &img->mips[level - 1];
+	}
+	if (x < 0) x = 0;
+	if (y < 0) y = 0;
+	if (x >= w) x = w - 1;
+	if (y >= h) y = h - 1;
+	return (*data)[(size_t)y * w + x];
+}
+
+static inline int vox_img_pick_level(const VoxImageInstance* img, int drawW, int drawH) {
+	if (!img || drawW <= 0 || drawH <= 0) return 0;
+	double sx = (double)img->width / (double)drawW;
+	double sy = (double)img->height / (double)drawH;
+	double s = sx > sy ? sx : sy;
+	if (s < 1.0) s = 1.0;
+	int level = (int)std::floor(std::log2(s));
+	if (level < 0) level = 0;
+	if (level > (int)img->mips.size()) level = (int)img->mips.size();
+	return level;
+}
+
+static inline uint32_t vox_img_sample(const VoxImageInstance* img, int level, double u, double v) {
+	int w = img->width, h = img->height;
+	if (level > 0 && level <= (int)img->mips.size()) {
+		w = img->mipW[level - 1];
+		h = img->mipH[level - 1];
+	}
+	double fx = u * (double)w - 0.5;
+	double fy = v * (double)h - 0.5;
+	int x0 = (int)std::floor(fx);
+	int y0 = (int)std::floor(fy);
+	double tx = fx - (double)x0;
+	double ty = fy - (double)y0;
+
+	uint32_t c00 = vox_img_texel(img, level, x0, y0);
+	uint32_t c10 = vox_img_texel(img, level, x0 + 1, y0);
+	uint32_t c01 = vox_img_texel(img, level, x0, y0 + 1);
+	uint32_t c11 = vox_img_texel(img, level, x0 + 1, y0 + 1);
+
+	double w00 = (1.0 - tx) * (1.0 - ty);
+	double w10 = tx * (1.0 - ty);
+	double w01 = (1.0 - tx) * ty;
+	double w11 = tx * ty;
+
+	double a00 = (c00 >> 24) / 255.0;
+	double a10 = (c10 >> 24) / 255.0;
+	double a01 = (c01 >> 24) / 255.0;
+	double a11 = (c11 >> 24) / 255.0;
+	double wa = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11;
+	if (wa <= 1e-9) return 0;
+
+	double r = ((c00 & 0xFF) * a00 * w00 + (c10 & 0xFF) * a10 * w10 +
+	            (c01 & 0xFF) * a01 * w01 + (c11 & 0xFF) * a11 * w11) / wa;
+	double g = (((c00 >> 8) & 0xFF) * a00 * w00 + ((c10 >> 8) & 0xFF) * a10 * w10 +
+	            ((c01 >> 8) & 0xFF) * a01 * w01 + ((c11 >> 8) & 0xFF) * a11 * w11) / wa;
+	double b = (((c00 >> 16) & 0xFF) * a00 * w00 + ((c10 >> 16) & 0xFF) * a10 * w10 +
+	            ((c01 >> 16) & 0xFF) * a01 * w01 + ((c11 >> 16) & 0xFF) * a11 * w11) / wa;
+	double a = wa * 255.0;
+
+	uint32_t ri = (uint32_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
+	uint32_t gi = (uint32_t)(g < 0 ? 0 : (g > 255 ? 255 : g));
+	uint32_t bi = (uint32_t)(b < 0 ? 0 : (b > 255 ? 255 : b));
+	uint32_t ai = (uint32_t)(a < 0 ? 0 : (a > 255 ? 255 : a));
+	return (ai << 24) | (bi << 16) | (gi << 8) | ri;
+}
 
 struct VoxSvgElement {
 	enum Type { RECT, CIRCLE, ELLIPSE, LINE, POLYGON, PATH } type;
@@ -104,6 +229,9 @@ struct VoxSvgElement {
 	struct Point { float x, y; };
 	std::vector<Point> points;
 	std::string pathData;
+	// 
+	mutable float tessScale = -1.0f;
+	mutable std::vector<std::vector<Point>> tessContours;
 	uint32_t fillColor = 0xFF000000;
 	bool hasFill = false;
 	uint32_t strokeColor = 0;
@@ -126,18 +254,18 @@ struct VoxFontInstance {
     bool bold = false;
     bool italic = false;
 
-	// 持久化保存字体数据，防止内存加载后析构
+	// 
 	std::vector<unsigned char> ttfBuffer; 
 
     FT_Face face = nullptr;
     bool isLoaded = false;
-    int ascent = 0;  // 1/64 像素单位
-    int descent = 0; // 1/64 像素单位
-    int lineGap = 0; // 1/64 像素单位
+    int ascent = 0;  // 1/64 
+    int descent = 0; // 1/64 
+    int lineGap = 0; // 1/64 
 };
 
 // =========================================================================
-// ========================= 跨平台 Gamepad / Joystick =====================
+// =========================  Gamepad / Joystick =====================
 // =========================================================================
 
 struct VoxGamepadInstance {
@@ -146,10 +274,10 @@ struct VoxGamepadInstance {
 };
 
 // =========================================================================
-// ========================= 跨平台 Video 视频实例 =========================
+// =========================  Video  =========================
 // =========================================================================
 
-static void vox_free_input_smart(AVFormatContext** fmtCtx, AVIOContext** avio, void** opaque, bool isMem);
+inline void vox_free_input_smart(AVFormatContext** fmtCtx, AVIOContext** avio, void** opaque, bool isMem);
 
 struct VoxVideoInstance {
     std::string path;
@@ -170,41 +298,41 @@ struct VoxVideoInstance {
 
     std::thread decodeThread;
 
-    // 内存资源打包支持
+    // 
     std::vector<char> memVideoData;
 
-    // FFmpeg 上下文
+    // FFmpeg 
     AVFormatContext* fmtCtx = nullptr;
     AVCodecContext*  codecCtx = nullptr;
     int              videoStreamIndex = -1;
 
-	// ---------- 音频 ----------
-	// ---------- 音画同步 ----------
-	std::atomic<int64_t> audioBytesPushed{0};   // 累计推给 SDL 的音频字节
-	double audioStartPts  = -1.0;                // 第一个音频帧的 PTS（秒）
-	double videoStartPts  = -1.0;                // 第一个视频帧的 PTS（秒）
-	double audioTimeBaseSec = 1.0 / 1000.0;      // 音频流时间基
-	double videoTimeBaseSec = 1.0 / 1000.0;      // 视频流时间基
-	double wallStartSec   = -1.0;                // 无音频时的挂钟起点
-	double maxVideoLag    = 0.10;                // 视频落后 >100ms 就丢帧
-	// ---------- 查询与控制 ----------
-	std::atomic<double> currentPtsSec{0.0};      // 当前显示帧的 PTS（秒）
-	std::atomic<bool>   seekRequested{false};     // 主线程置 true，解码线程消费
-	std::atomic<double> seekTargetSec{0.0};       // seek 目标（秒）
-	// ---------- 音量与倍速 ----------
-	std::atomic<float> volume{1.0f};   // 0.0 ~ N，1.0 原始音量
-	std::atomic<float> speed{1.0f};    // 0.1 ~ 8.0，1.0 原速
+	// ----------  ----------
+	// ----------  ----------
+	std::atomic<int64_t> audioBytesPushed{0};   //  SDL 
+	double audioStartPts  = -1.0;                //  PTS
+	double videoStartPts  = -1.0;                //  PTS
+	double audioTimeBaseSec = 1.0 / 1000.0;      // 
+	double videoTimeBaseSec = 1.0 / 1000.0;      // 
+	double wallStartSec   = -1.0;                // 
+	double maxVideoLag    = 0.10;                //  >100ms 
+	// ----------  ----------
+	std::atomic<double> currentPtsSec{0.0};      //  PTS
+	std::atomic<bool>   seekRequested{false};     //  true
+	std::atomic<double> seekTargetSec{0.0};       // seek 
+	// ----------  ----------
+	std::atomic<float> volume{1.0f};   // 0.0 ~ N1.0 
+	std::atomic<float> speed{1.0f};    // 0.1 ~ 8.01.0 
 
     AVCodecContext*  audioCodecCtx = nullptr;
     int              audioStreamIndex = -1;
     SwrContext*      swrCtx = nullptr;
     SDL_AudioStream* audioStream = nullptr;
-    int              audioSampleRate = 48000;   // 输出采样率
-    int              audioChannels   = 2;        // 输出声道（固定立体声）
+    int              audioSampleRate = 48000;   // 
+    int              audioChannels   = 2;        // 
 
-    // 自定义 IO 需要额外持有这两个资源，析构时释放（现在全平台通用）
+    //  IO 
     AVIOContext*     customAvio = nullptr;
-    void*            customOpaque = nullptr;  // VoxIOHandle* 或 VoxMemIOHandle*
+    void*            customOpaque = nullptr;  // VoxIOHandle*  VoxMemIOHandle*
 
     void close() {
         threadRunning = false;
@@ -224,14 +352,35 @@ struct VoxVideoInstance {
 };
 
 // =========================================================================
-// ========================= 游戏时钟 Timer ================================
+// =========================  Audio playback ================================
+// A decoded stereo float32 clip.  Music and Sound share the same playback
+// object; the only difference is that Music keeps its position when stopped
+// by pause and Sound restarts from zero on every play().
 // =========================================================================
-struct VoxClockInstance {
-    double last_time = -1.0; // 上一帧的时间戳（秒）
+struct VoxAudioInstance {
+    std::vector<float> pcm;              // interleaved stereo float32
+    int sampleRate = 44100;
+    SDL_AudioStream* stream = nullptr;
+    std::thread feedThread;
+    std::atomic<bool> quit{false};
+    std::atomic<bool> playing{false};
+    std::atomic<bool> paused{false};
+    std::atomic<bool> loop{false};
+    std::atomic<float> gain{1.0f};
+    std::atomic<size_t> cursor{0};        // byte offset into pcm
+    std::mutex streamMutex;
+    ~VoxAudioInstance() = default;
 };
 
 // =========================================================================
-// ======================== SDL3 窗口与光栅上下文 ==========================
+// =========================  Timer ================================
+// =========================================================================
+struct VoxClockInstance {
+    double last_time = -1.0; // 
+};
+
+// =========================================================================
+// ======================== SDL3  ==========================
 // =========================================================================
 
 struct VoxWinInstance {
@@ -240,7 +389,7 @@ struct VoxWinInstance {
 	int width = 0;
 	int height = 0;
 	std::vector<uint32_t> bufferPixels;
-	GLuint textureId = 0; // 保留以备后用
+	GLuint textureId = 0; // 
 
 	bool shouldQuit = false;
 	int mouseX = 0;
@@ -249,10 +398,14 @@ struct VoxWinInstance {
 	bool isFullscreen = false;
 	VoxClipRect clip;
 
-	// Windows 原生标题栏/边框拖动会进入系统 modal loop，阻塞游戏循环。
-	// 这里用消息钩子改成每帧自绘拖动，默认开启；可调用 setNonBlockingFrame(false) 关闭。
+	// Windows / modal loop
+	//  setNonBlockingFrame(false) 
 	bool manualFrame = true;
 	int manualMode = 0; // 1=move, 2..9=resize
+	int minW = 160;     //  resizing setMinSize 
+	int minH = 100;
+	int maxW = 0;       // 0 = 
+	int maxH = 0;
 	int manualMouseStartX = 0;
 	int manualMouseStartY = 0;
 	int manualWinX = 0;
@@ -263,7 +416,7 @@ struct VoxWinInstance {
 	WNDPROC origWndProc = nullptr;
 #endif
 
-	// 🌟 跨平台渲染核心 (替代 glBegin/glEnd)
+	//   ( glBegin/glEnd)
 	SDL_Renderer* renderer = nullptr;
 	SDL_Texture* pixelTexture = nullptr;
 
@@ -276,13 +429,24 @@ struct VoxWinInstance {
 
 	void resizeBuffer(int newW, int newH) {
 		if (newW <= 0 || newH <= 0) return;
+		if (newW == width && newH == height) return;
+		int oldW = width, oldH = height;
+		std::vector<uint32_t> old = std::move(bufferPixels);
 		width = newW;
 		height = newH;
 
-		// 用 assign 而不是 resize：每次都重新分配 + 全部填黑
+		// 
 		bufferPixels.assign((size_t)width * height, 0xFF000000);
+		int copyW = std::min(oldW, width);
+		int copyH = std::min(oldH, height);
+		for (int y = 0; y < copyH; ++y) {
+			if (y >= (int)old.size() / (oldW > 0 ? oldW : 1)) break;
+			for (int x = 0; x < copyW; ++x) {
+				bufferPixels[(size_t)y * width + x] = old[(size_t)y * oldW + x];
+			}
+		}
 
-		// 同步重建纹理，避免纹理尺寸和 buffer 尺寸不一致
+		//  buffer 
 		if (pixelTexture) {
 			SDL_DestroyTexture(pixelTexture);
 			pixelTexture = nullptr;
@@ -314,7 +478,7 @@ struct VoxWinInstance {
 };
 
 // =========================================================================
-// ==================== 全局状态访问器（解决静态初始化顺序） =================
+// ====================  =================
 // =========================================================================
 
 inline std::map<int64_t, VoxWinInstance*>&  vox_a_windows()  { static std::map<int64_t, VoxWinInstance*>  m; return m; }
@@ -322,6 +486,8 @@ inline std::map<int64_t, VoxFontInstance*>& vox_a_fonts()    { static std::map<i
 inline std::map<int64_t, VoxImageInstance*>& vox_a_images()  { static std::map<int64_t, VoxImageInstance*> m; return m; }
 inline std::map<int64_t, VoxSvgInstance*>&  vox_a_svgs()     { static std::map<int64_t, VoxSvgInstance*>  m; return m; }
 inline std::map<int64_t, VoxVideoInstance*>& vox_a_videos()  { static std::map<int64_t, VoxVideoInstance*> m; return m; }
+inline std::map<int64_t, VoxAudioInstance*>& vox_a_music()   { static std::map<int64_t, VoxAudioInstance*> m; return m; }
+inline std::map<int64_t, VoxAudioInstance*>& vox_a_sounds()  { static std::map<int64_t, VoxAudioInstance*> m; return m; }
 inline std::map<int64_t, VoxGamepadInstance*>& vox_a_gamepads(){ static std::map<int64_t, VoxGamepadInstance*> m; return m; }
 
 inline std::map<int64_t, VoxClockInstance*>& vox_a_clocks() { static std::map<int64_t, VoxClockInstance*> m; return m; }
@@ -336,6 +502,7 @@ inline int64_t& vox_a_soundIdCounter()    { static int64_t c = 1; return c; }
 inline int64_t& vox_a_videoIdCounter()    { static int64_t c = 1; return c; }
 inline int64_t& vox_a_gamepadIdCounter()  { static int64_t c = 1; return c; }
 inline int64_t& vox_a_historyIdCounter()  { static int64_t c = 1; return c; }
+
 
 inline bool&          vox_a_lastQuitSignal()   { static bool v = false; return v; }
 inline std::string&   vox_a_charInputBuffer()  { static std::string v; return v; }
@@ -355,14 +522,27 @@ inline uint64_t (&vox_a_keyLastRepeatTimes())[512]{ static uint64_t a[512] = {};
 inline double& vox_a_mouseWheelX() { static double v = 0.0; return v; }
 inline double& vox_a_mouseWheelY() { static double v = 0.0; return v; }
 
-// -------- 宏桥接：旧名字自动展开成访问器 --------
+// --------  --------
 #define g_mouseWheelX vox_a_mouseWheelX()
 #define g_mouseWheelY vox_a_mouseWheelY()
 #define g_windows          vox_a_windows()
+
+inline void vox_window_reset_quit_state() {
+    vox_a_lastQuitSignal() = false;
+    for (auto& p : vox_a_windows()) {
+        if (p.second) p.second->shouldQuit = false;
+    }
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_QUIT) continue;
+    }
+}
 #define g_fonts            vox_a_fonts()
 #define g_images           vox_a_images()
 #define g_svgs             vox_a_svgs()
 #define g_videos           vox_a_videos()
+#define g_musics           vox_a_music()
+#define g_sounds           vox_a_sounds()
 #define g_gamepads         vox_a_gamepads()
 
 #define g_winIdCounter     vox_a_winIdCounter()
@@ -467,11 +647,11 @@ inline double vox_get_mouse_wheel_x() { return g_mouseWheelX; }
 inline double vox_get_mouse_wheel_y() { return g_mouseWheelY; }
 
 // =========================================================================
-// ============================== 系统生命周期 =============================
+// ==============================  =============================
 // =========================================================================
 
 #ifdef _WIN32
-static VoxWinInstance* vox_window_by_hwnd(HWND hwnd) {
+inline VoxWinInstance* vox_window_by_hwnd(HWND hwnd) {
 	for (auto& pair : g_windows) {
 		VoxWinInstance* inst = pair.second;
 		if (!inst || !inst->window) continue;
@@ -483,8 +663,8 @@ static VoxWinInstance* vox_window_by_hwnd(HWND hwnd) {
 	return nullptr;
 }
 
-// 拦截原生标题栏/边框按下，禁止 DefWindowProc 进入 modal move/size loop。
-static LRESULT CALLBACK vox_window_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+// / DefWindowProc  modal move/size loop
+inline LRESULT CALLBACK vox_window_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	VoxWinInstance* inst = vox_window_by_hwnd(hwnd);
 	if (inst && inst->manualFrame && msg == WM_NCLBUTTONDOWN) {
 		int mode = 0;
@@ -537,7 +717,7 @@ static LRESULT CALLBACK vox_window_proc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 	}
 	return DefWindowProc(hwnd, msg, wParam, lParam);
 }
-static bool vox_window_apply_snap(HWND hwnd) {
+inline bool vox_window_apply_snap(HWND hwnd) {
 	POINT p;
 	GetCursorPos(&p);
 	MONITORINFO mi;
@@ -637,8 +817,8 @@ inline void vox_window_manual_update(VoxWinInstance* inst) {
 		default: inst->manualMode = 0; return;
 	}
 
-	const int minW = 160;
-	const int minH = 100;
+	const int minW = inst->minW > 0 ? inst->minW : 1;
+	const int minH = inst->minH > 0 ? inst->minH : 1;
 	if (w < minW) {
 		if (inst->manualMode == 2 || inst->manualMode == 5 || inst->manualMode == 8) {
 			x = inst->manualWinX + (inst->manualWinW - minW);
@@ -650,6 +830,18 @@ inline void vox_window_manual_update(VoxWinInstance* inst) {
 			y = inst->manualWinY + (inst->manualWinH - minH);
 		}
 		h = minH;
+	}
+	if (inst->maxW > 0 && w > inst->maxW) {
+		if (inst->manualMode == 2 || inst->manualMode == 5 || inst->manualMode == 8) {
+			x = inst->manualWinX + (inst->manualWinW - inst->maxW);
+		}
+		w = inst->maxW;
+	}
+	if (inst->maxH > 0 && h > inst->maxH) {
+		if (inst->manualMode == 4 || inst->manualMode == 5 || inst->manualMode == 6) {
+			y = inst->manualWinY + (inst->manualWinH - inst->maxH);
+		}
+		h = inst->maxH;
 	}
 	SetWindowPos(hwnd, NULL, x, y, w, h,
 		SWP_NOZORDER | SWP_NOACTIVATE);
@@ -744,7 +936,7 @@ inline void vox_window_manual_update(VoxWinInstance* inst);
 
 inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 	if (msgType == 1) { // QUIT
-        // ★ 核心：一帧内只清空一次全局输入状态，但所有窗口都能读取到
+        //  
         if (!g_eventsPolledThisFrame) {
             g_eventsPolledThisFrame = true;
             
@@ -762,7 +954,7 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
             while (SDL_PollEvent(&event)) {
 				switch (event.type) {
 					case SDL_EVENT_QUIT: {
-						// 全局强制退出 (Alt+F4)
+						//  (Alt+F4)
 						g_lastQuitSignal = true;
 						for (auto& pair : g_windows) {
 							if (pair.second) pair.second->shouldQuit = true;
@@ -772,20 +964,19 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 					case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
 						for (auto& pair : g_windows) {
 							if (pair.second && pair.second->window && SDL_GetWindowID(pair.second->window) == event.window.windowID) {
-								// 只标记对应窗口的退出状态，不引发全局退出
+								// 
 								pair.second->shouldQuit = true;
 							}
 						}
 						break;
 					}
 					case SDL_EVENT_WINDOW_FOCUS_LOST: {
-						// ★ 只释放按键长按状态，绝不清空这一帧的单次点击状态
+						//  
 						for (int i = 0; i < 512; i++) {
 							g_keysPressed[i] = false;
 						}
 						break;
 					}
-					case SDL_EVENT_WINDOW_RESIZED:
 					case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 						for (auto& pair : g_windows) {
 							if (pair.second && pair.second->window && SDL_GetWindowID(pair.second->window) == event.window.windowID) {
@@ -803,7 +994,7 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 						}
 						break;
 					case SDL_EVENT_MOUSE_WHEEL: {
-						// SDL3 中，y > 0 是向上滚，y < 0 是向下滚
+						// SDL3 y > 0 y < 0 
 						g_mouseWheelX += event.wheel.x;
 						g_mouseWheelY += event.wheel.y;
 						break;
@@ -815,7 +1006,7 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 						else if (event.button.button == SDL_BUTTON_MIDDLE) vk = 4;
 						vox_record_key_down(vk);
 						
-						// ★ 核心：按下鼠标时，强制把当前坐标同步到对应窗口
+						//  
 						for (auto& p : g_windows) {
 							if (p.second && p.second->window && SDL_GetWindowID(p.second->window) == event.button.windowID) {
 								p.second->mouseX = (int)event.button.x;
@@ -831,7 +1022,7 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 						else if (event.button.button == SDL_BUTTON_MIDDLE) vk = 4;
 						vox_record_key_up(vk);
 
-						// ★ 核心：抬起鼠标时同样同步
+						//  
 						for (auto& p : g_windows) {
 							if (p.second && p.second->window && SDL_GetWindowID(p.second->window) == event.button.windowID) {
 								p.second->mouseX = (int)event.button.x;
@@ -904,7 +1095,7 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 		}
 
 		if (winHandle != 0) {
-			// 只检查指定窗口
+			// 
 			auto it = g_windows.find(winHandle);
 			if (it != g_windows.end() && it->second) {
 				if (it->second->shouldQuit) {
@@ -914,7 +1105,7 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 			}
 			return false;
 		} else {
-			// 全局检查
+			// 
 			if (g_lastQuitSignal) {
 				g_lastQuitSignal = false;
 				return true;
@@ -938,16 +1129,16 @@ inline bool vox_window_poll_message(int msgType, int64_t winHandle = 0) {
 }
 
 // =========================================================================
-// 强制泵一次事件（供自绘模态循环用：MessageBox / ColorPicker 拖拽等）
+// MessageBox / ColorPicker 
 //
-// 为什么需要：g_eventsPolledThisFrame 只在 vox_clock_tick() 里复位。
-// 模态循环里没有 clock.tick()，window.message 从第二帧起就不会再
-// SDL_PollEvent，导致 mouseX/mouseY/keysPressed 全部冻结、
-// Windows 消息也不处理（窗口"未响应"）。
+// g_eventsPolledThisFrame  vox_clock_tick() 
+//  clock.tick()window.message 
+// SDL_PollEvent mouseX/mouseY/keysPressed 
+// Windows ""
 // =========================================================================
 inline bool vox_pump_os_messages() {
-    g_eventsPolledThisFrame = false;      // ★ 打开门闸
-    return vox_window_poll_message(1, 0); // ★ 复用现成的泵 + 顺便返回"是否要关窗"
+    g_eventsPolledThisFrame = false;      //  
+    return vox_window_poll_message(1, 0); //   + ""
 }
 
 inline vox::String vox_get_drop_path() {
@@ -959,7 +1150,7 @@ inline int vox_get_any_key() {
 }
 
 // =========================================================================
-// ============================= 系统剪贴板 =================================
+// =============================  =================================
 // =========================================================================
 
 inline void vox_set_clipboard(vox::String text) {
@@ -977,7 +1168,7 @@ inline vox::String vox_get_clipboard() {
 }
 
 // =========================================================================
-// ======================= Gamepad / Joystick 控制器 =======================
+// ======================= Gamepad / Joystick  =======================
 // =========================================================================
 
 inline int64_t vox_joystick_create(int index) {
@@ -1050,7 +1241,7 @@ inline void vox_window_sleep(int ms) {
 	}
 }
 
-// ---- 时钟控制 ----
+// ----  ----
 inline int64_t vox_clock_create() {
     VoxClockInstance* clk = new VoxClockInstance();
     int64_t id = g_clockIdCounter++;
@@ -1059,9 +1250,9 @@ inline int64_t vox_clock_create() {
 }
 
 inline void vox_clock_destroy(int64_t handle) {
-    // ⚠️ 和 Video 一样，Vox 编译器可能会拷贝 Clock 对象并销毁临时对象，
-    // 这里如果真删了，游戏里的 clock.handle 就会失效，永远返回 0。
-    // 统一由 vox_window_system_quit 清理。
+    //   Video Vox  Clock 
+    //  clock.handle  0
+    //  vox_window_system_quit 
     (void)handle;
 }
 
@@ -1072,7 +1263,7 @@ inline void vox_clock_reset(int64_t handle) {
     }
 }
 
-// 返回 dt（秒）。如果 target_fps > 0，则阻塞直到达到目标帧时间。
+//  dt target_fps > 0
 inline double vox_clock_tick(int64_t handle, double target_fps) {
 	g_eventsPolledThisFrame = false;
     auto it = g_clocks.find(handle);
@@ -1083,7 +1274,7 @@ inline double vox_clock_tick(int64_t handle, double target_fps) {
     auto now = steady_clock::now();
     double now_sec = duration<double>(now.time_since_epoch()).count();
 
-    // 第一次调用，初始化时间并返回 0
+    //  0
     if (clk->last_time < 0.0) {
         clk->last_time = now_sec;
         return 0.0;
@@ -1094,35 +1285,35 @@ inline double vox_clock_tick(int64_t handle, double target_fps) {
     if (target_fps > 0.0) {
         double target_dt = 1.0 / target_fps;
         
-        // 如果跑得太快，精确休眠补足差额
+        // 
         if (dt < target_dt) {
             auto target_time = now + duration_cast<steady_clock::duration>(duration<double>(target_dt - dt));
             std::this_thread::sleep_until(target_time);
             
-            // 重新获取精确时间
+            // 
             now = steady_clock::now();
             now_sec = duration<double>(now.time_since_epoch()).count();
             dt = now_sec - clk->last_time;
         }
 
-        // ★ 修正长时间运行的累积误差：
-        // 不要直接让 last_time = now_sec（会累积误差），而是按理论时间步长累加
+        //  
+        //  last_time = now_sec
         clk->last_time += target_dt;
 
-        // 但如果因为系统卡顿导致大幅落后（比如加载大文件），直接重置防"追帧风暴"
+        // ""
         if (now_sec - clk->last_time > target_dt * 2.0) {
             clk->last_time = now_sec;
         }
     } else {
-        // 不限帧（target_fps <= 0），直接更新为当前时间
+        // target_fps <= 0
         clk->last_time = now_sec;
     }
 
-	// ★ 核心：限制最大 dt，防止拖拽窗口恢复后“追帧风暴”
-    // 0.1 秒代表 10 帧/秒，如果系统阻塞超过 100ms，直接视为 1 帧
+	//   dt
+    // 0.1  10 / 100ms 1 
     if (dt > 0.1) {
-        dt = 1.0 / 60.0; // 强制重置为标准的 60FPS 帧间隔
-        // 同时重置底层的时间记录，防止下次计算又出错
+        dt = 1.0 / 60.0; //  60FPS 
+        // 
         clk->last_time = now_sec; 
     }
 
@@ -1141,7 +1332,7 @@ inline void vox_set_ime_pos(int64_t winHandle, int x, int y) {
 	}
 }
 
-// ---- 系统原生弹窗 ----
+// ----  ----
 inline vox::String vox_system_messagebox(int64_t winHandle, int type, vox::String title, vox::String message, vox::List<vox::String> buttons) {
     SDL_MessageBoxData data = {};
     data.flags = (SDL_MessageBoxFlags)type;
@@ -1149,16 +1340,16 @@ inline vox::String vox_system_messagebox(int64_t winHandle, int type, vox::Strin
     data.message = message.raw().c_str();
     data.numbuttons = buttons.size();
     
-    // 转换按钮列表
+    // 
     SDL_MessageBoxButtonData* btnData = new SDL_MessageBoxButtonData[buttons.size()];
     for (int i = 0; i < buttons.size(); i++) {
         btnData[i].buttonID = i;
         btnData[i].text = buttons[i].raw().c_str();
-        btnData[i].flags = 0; // 可以设置默认按钮等
+        btnData[i].flags = 0; // 
     }
     data.buttons = btnData;
     
-    // 关联父窗口
+    // 
     auto it = g_windows.find(winHandle);
     if (it != g_windows.end() && it->second) {
         data.window = it->second->window;
@@ -1176,8 +1367,66 @@ inline vox::String vox_system_messagebox(int64_t winHandle, int type, vox::Strin
     return vox::String("TYPE_OFF"); 
 }
 
+
+#ifdef _WIN32
+static inline std::wstring vox_utf8_to_wide(const std::string& s);
+static inline std::string vox_dialog_wide_to_utf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+#endif
+
+inline vox::String vox_open_file_dialog(bool folder, vox::List<vox::String> extensions, vox::String title) {
+#ifdef _WIN32
+    std::wstring wtitle = vox_utf8_to_wide(title.raw());
+    if (folder) {
+        BROWSEINFOW bi = {};
+        bi.hwndOwner = GetActiveWindow();
+        bi.lpszTitle = wtitle.empty() ? L"Select folder" : wtitle.c_str();
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
+        if (!pidl) return vox::String("");
+        wchar_t path[MAX_PATH] = {};
+        std::string result;
+        if (SHGetPathFromIDListW(pidl, path)) result = vox_dialog_wide_to_utf8(std::wstring(path));
+        CoTaskMemFree(pidl);
+        return vox::String(result);
+    }
+
+    std::wstring filter;
+    std::wstring patterns;
+    for (int i = 0; i < extensions.size(); ++i) {
+        std::string e = extensions[i].raw();
+        if (e.empty()) continue;
+        if (!patterns.empty()) patterns += L";";
+        patterns += vox_utf8_to_wide(e);
+    }
+    if (patterns.empty()) patterns = L"*.*";
+    filter = L"Files (" + patterns + L")\0" + patterns + L"\0All files (*.*)\0*.*\0\0";
+
+    wchar_t file[32768] = {};
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
+    ofn.lpstrFilter = filter.c_str();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
+    ofn.lpstrTitle = wtitle.empty() ? L"Open" : wtitle.c_str();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) return vox::String("");
+    return vox::String(vox_dialog_wide_to_utf8(std::wstring(file)));
+#else
+    (void)folder; (void)extensions; (void)title;
+    return vox::String("");
+#endif
+}
+
 // =========================================================================
-// ========================= 撤销与重做历史管理器 ==========================
+// =========================  ==========================
 // =========================================================================
 
 struct VoxSnapshotItem {
@@ -1190,8 +1439,8 @@ struct VoxInputHistoryManager {
 	std::vector<VoxSnapshotItem> redoStack;
 };
 
-// ★ 因为 VoxInputHistoryManager 在这个位置才定义，所以它的访问器和宏
-//   必须放在这里。其余访问器（不依赖此类型的）都在文件前半段。
+//   VoxInputHistoryManager 
+//   
 inline std::map<int64_t, VoxInputHistoryManager*>& vox_a_histories() {
     static std::map<int64_t, VoxInputHistoryManager*> m;
     return m;
@@ -1273,7 +1522,7 @@ inline int vox_history_redo_cursor(int64_t id) {
 }
 
 // =========================================================================
-// ========================= 字符串与 UTF-8 辅助函数 =======================
+// =========================  UTF-8  =======================
 // =========================================================================
 
 static inline size_t vox_utf8_next_char_len(const std::string& s, size_t i) {
@@ -1389,12 +1638,12 @@ inline vox::String vox_text_get_line(vox::String text, int lineIndex) {
 }
 
 // =========================================================================
-// ============================== 键盘与鼠标 ==============================
+// ==============================  ==============================
 // =========================================================================
 
-// ANY_KEY 是 Vox 侧的伪键码（const int ANY_KEY = 3，同时复用作
-// message(ANY_KEY) 的“本帧有任意按键按下”）。它不对应任何真实 VK，
-// 因此这里在三个查询函数里统一做特殊处理，而不是去查 g_keysXxx[3]。
+// ANY_KEY  Vox const int ANY_KEY = 3
+// message(ANY_KEY)  VK
+//  g_keysXxx[3]
 static constexpr int VOX_ANY_KEY_CODE = 3;
 
 inline bool vox_any_key_down_once() {
@@ -1532,31 +1781,193 @@ inline void vox_apply_frame_cursor(VoxWinInstance* inst) {
 }
 
 // =========================================================================
-// ============================= 窗口管理实现 ==============================
+// =============================  ==============================
 // =========================================================================
+
+#ifdef _WIN32
+static inline std::wstring vox_utf8_to_wide(const std::string& s) {
+	if (s.empty()) return L"";
+	int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+	std::wstring w(n, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), n);
+	return w;
+}
+#endif
+
+static inline bool vox_ends_with_ci(const std::string& s, const std::string& suffix) {
+	if (s.size() < suffix.size()) return false;
+	for (std::size_t i = 0; i < suffix.size(); ++i) {
+		char a = (char)std::tolower((unsigned char)s[s.size() - suffix.size() + i]);
+		char b = (char)std::tolower((unsigned char)suffix[i]);
+		if (a != b) return false;
+	}
+	return true;
+}
+
+// .ico  Win32png/jpg/... stb + SDL
+static inline void vox_apply_window_icon(SDL_Window* win, const std::string& iconPath) {
+	if (!win || iconPath.empty()) return;
+	std::string path = vox_resolve_path(iconPath);
+	if (path.empty()) return;
+
+	if (vox_ends_with_ci(path, ".ico")) {
+		//  Win32 LoadImageW app DLL 
+		// ICO  PNG  stb + SDL_SetWindowIcon
+		std::ifstream in(path, std::ios::binary);
+		if (!in) return;
+		std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)),
+		                                 std::istreambuf_iterator<char>());
+		if (bytes.size() < 22) return;
+		unsigned count = (unsigned)bytes[4] | ((unsigned)bytes[5] << 8);
+		long bestOff = -1, bestSize = -1;
+		for (unsigned i = 0; i < count; ++i) {
+			std::size_t e = 6 + (std::size_t)i * 16;
+			if (e + 16 > bytes.size()) break;
+			long sz = (long)bytes[e + 8] | ((long)bytes[e + 9] << 8) |
+			          ((long)bytes[e + 10] << 16) | ((long)bytes[e + 11] << 24);
+			long off = (long)bytes[e + 12] | ((long)bytes[e + 13] << 8) |
+			           ((long)bytes[e + 14] << 16) | ((long)bytes[e + 15] << 24);
+			if (off > 0 && sz > 0 && (std::size_t)off + (std::size_t)sz <= bytes.size() && sz > bestSize) {
+				bestSize = sz; bestOff = off;
+			}
+		}
+		if (bestOff < 0) return;
+		const unsigned char* p = bytes.data() + bestOff;
+		if (p[0] == 0x89 && p[1] == 'P' && p[2] == 'N' && p[3] == 'G') {
+			int iw = 0, ih = 0, ic = 0;
+			unsigned char* data = stbi_load_from_memory(p, (int)bestSize, &iw, &ih, &ic, 4);
+			if (!data) return;
+			SDL_Surface* surface = SDL_CreateSurfaceFrom(iw, ih, SDL_PIXELFORMAT_RGBA32, data, iw * 4);
+			if (surface) {
+				SDL_SetWindowIcon(win, surface);
+				SDL_DestroySurface(surface);
+			}
+			stbi_image_free(data);
+			return;
+		}
+
+		// Classic ICO entries store an uncompressed DIB (BITMAPINFOHEADER),
+		// not PNG.  Decode BITMAPINFOHEADER + palette + XOR/AND masks here.
+		if (bestSize < 40) return;
+		auto rd16 = [&](std::size_t o) -> unsigned int {
+			return (unsigned int)p[o] | ((unsigned int)p[o + 1] << 8);
+		};
+		auto rd32 = [&](std::size_t o) -> unsigned int {
+			return (unsigned int)p[o] | ((unsigned int)p[o + 1] << 8) |
+			       ((unsigned int)p[o + 2] << 16) | ((unsigned int)p[o + 3] << 24);
+		};
+		unsigned int biSize = rd32(0);
+		int iw = (int)rd32(4);
+		int rawHeight = (int)rd32(8);
+		unsigned int bpp = rd16(14);
+		unsigned int compression = rd32(16);
+		unsigned int clrUsed = rd32(32);
+		if (biSize < 40 || biSize > bestSize || iw <= 0 || rawHeight <= 0) return;
+		if (compression != 0) return;
+		int ih = rawHeight / 2;
+		if (ih <= 0) return;
+		if (!(bpp == 32 || bpp == 24 || bpp == 8 || bpp == 4 || bpp == 1)) return;
+		unsigned int paletteCount = (bpp <= 8) ? (clrUsed ? clrUsed : (1u << bpp)) : 0;
+		std::size_t pixelOff = (std::size_t)biSize + (std::size_t)paletteCount * 4;
+		std::size_t rowStride = (((std::size_t)iw * bpp + 31) / 32) * 4;
+		std::size_t maskStride = (((std::size_t)iw + 31) / 32) * 4;
+		std::size_t xorSize = rowStride * (std::size_t)ih;
+		if (pixelOff > bestSize || xorSize > bestSize - pixelOff) return;
+
+		std::vector<unsigned char> rgba((std::size_t)iw * (std::size_t)ih * 4, 0);
+		bool anyAlpha = false;
+		for (int dy = 0; dy < ih; ++dy) {
+			const unsigned char* row = p + pixelOff + rowStride * (std::size_t)(ih - 1 - dy);
+			unsigned char* dst = rgba.data() + (std::size_t)dy * (std::size_t)iw * 4;
+			for (int dx = 0; dx < iw; ++dx) {
+				unsigned char cr = 0, cg = 0, cb = 0, ca = 255;
+				if (bpp == 32) {
+					const unsigned char* q = row + dx * 4;
+					cb = q[0]; cg = q[1]; cr = q[2]; ca = q[3];
+					if (ca != 0) anyAlpha = true;
+				} else if (bpp == 24) {
+					const unsigned char* q = row + dx * 3;
+					cb = q[0]; cg = q[1]; cr = q[2];
+				} else {
+					unsigned int idx = 0;
+					if (bpp == 8) idx = row[dx];
+					else if (bpp == 4) idx = (row[dx / 2] >> ((dx % 2) ? 0 : 4)) & 0x0F;
+					else idx = (row[dx / 8] >> (7 - (dx % 8))) & 0x01;
+					if ((std::size_t)idx < paletteCount) {
+						const unsigned char* q = p + biSize + (std::size_t)idx * 4;
+						cb = q[0]; cg = q[1]; cr = q[2];
+					}
+				}
+				dst[dx * 4 + 0] = cr;
+				dst[dx * 4 + 1] = cg;
+				dst[dx * 4 + 2] = cb;
+				dst[dx * 4 + 3] = ca;
+			}
+		}
+		if (bpp == 32 && !anyAlpha) {
+			for (std::size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;
+		}
+		std::size_t maskOff = pixelOff + xorSize;
+		if (maskStride * (std::size_t)ih <= bestSize - maskOff) {
+			for (int dy = 0; dy < ih; ++dy) {
+				const unsigned char* row = p + maskOff + maskStride * (std::size_t)(ih - 1 - dy);
+				unsigned char* dst = rgba.data() + (std::size_t)dy * (std::size_t)iw * 4;
+				for (int dx = 0; dx < iw; ++dx) {
+					if (row[dx / 8] & (0x80u >> (dx % 8))) dst[dx * 4 + 3] = 0;
+				}
+			}
+		}
+		SDL_Surface* surface = SDL_CreateSurfaceFrom(iw, ih, SDL_PIXELFORMAT_RGBA32, rgba.data(), iw * 4);
+		if (surface) {
+			SDL_SetWindowIcon(win, surface);
+			SDL_DestroySurface(surface);
+		}
+		return;
+	}
+
+	int w = 0, h = 0, channels = 0;
+	unsigned char* data = stbi_load(path.c_str(), &w, &h, &channels, 4);
+	if (!data) return;
+	SDL_Surface* surface = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, data, w * 4);
+	if (surface) {
+		SDL_SetWindowIcon(win, surface);
+		SDL_DestroySurface(surface);
+	}
+	stbi_image_free(data);
+}
 
 inline int64_t vox_window_create(int width, int height, vox::String title, vox::String iconPath, bool resizable = true) {
 	vox_window_system_init();
 
-	// 基础 Flags（高 DPI）
+	//  Flags DPI
 	SDL_WindowFlags windowFlags = (SDL_WindowFlags)(SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	
-	// ★ 核心：如果 resizable 为 true，才追加允许缩放的 Flag
+	//   resizable  true Flag
 	if (resizable) {
 		windowFlags = (SDL_WindowFlags)(windowFlags | SDL_WINDOW_RESIZABLE);
 	}
 
 	SDL_Window* win = SDL_CreateWindow(title.raw().c_str(), width, height, windowFlags);
-	if (!win) return 0;
+	if (!win) {
+		std::fprintf(stderr, "[Window] SDL_CreateWindow failed (%dx%d): %s\n", width, height, SDL_GetError());
+		//  Windows /
+		SDL_PumpEvents();
+		win = SDL_CreateWindow(title.raw().c_str(), width, height, windowFlags);
+		if (!win) {
+			std::fprintf(stderr, "[Window] SDL_CreateWindow retry failed (%dx%d): %s\n", width, height, SDL_GetError());
+			return 0;
+		}
+	}
 
-	// 🌟 为每个窗口创建独立的 Renderer (底层自动选 GLES/Metal/Vulkan)
-	SDL_Renderer* rend = SDL_CreateRenderer(win, nullptr);
+	//   Renderer ( GLES/Metal/Vulkan)
+	SDL_Renderer* rend = SDL_CreateRenderer(win, "software");
 	if (!rend) {
+		std::fprintf(stderr, "[Window] SDL_CreateRenderer failed: %s\n", SDL_GetError());
 		SDL_DestroyWindow(win);
 		return 0;
 	}
 
-	// ★ 开启垂直同步（VSync），彻底消除画面撕裂和残影
+	//  VSync
     SDL_SetRenderVSync(rend, 1); 
 
 	SDL_StartTextInput(win);
@@ -1564,11 +1975,62 @@ inline int64_t vox_window_create(int width, int height, vox::String title, vox::
 	VoxWinInstance* inst = new VoxWinInstance();
 	inst->window = win;
 	inst->renderer = rend;
-	inst->glContext = nullptr; // 不再需要 GL Context
+	inst->glContext = nullptr; //  GL Context
 	inst->resizeBuffer(width, height);
 	inst->initTexture();
 
 	int64_t id = g_winIdCounter++;
+	//  id 
+	{
+		SDL_DisplayID disp = SDL_GetPrimaryDisplay();
+		SDL_Rect usable{0, 0, 0, 0};
+		if (!SDL_GetDisplayUsableBounds(disp, &usable) || usable.w <= 0 || usable.h <= 0) {
+			usable = SDL_Rect{0, 0, 1280, 720};
+		}
+		for (auto& kv : g_windows) {
+			if (kv.second && kv.second->window &&
+			    (SDL_GetWindowFlags(kv.second->window) & SDL_WINDOW_FULLSCREEN)) {
+				SDL_SetWindowFullscreen(kv.second->window, false);
+			}
+		}
+		const int margin = 60;
+		int x = usable.x + margin;
+		int y = usable.y + margin;
+		struct Occ { int x, y, w, h; };
+		std::vector<Occ> occ;
+		for (auto& kv : g_windows) {
+			if (!kv.second || !kv.second->window) continue;
+			SDL_WindowFlags f = SDL_GetWindowFlags(kv.second->window);
+			if (f & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN)) continue;
+			int wx = 0, wy = 0, ww = 0, wh = 0;
+			SDL_GetWindowPosition(kv.second->window, &wx, &wy);
+			SDL_GetWindowSize(kv.second->window, &ww, &wh);
+			occ.push_back({wx, wy, ww, wh + 32});
+		}
+		bool found = false;
+		for (int yy = usable.y + margin; yy + height <= usable.y + usable.h && !found; yy += 16) {
+			for (int xx = usable.x + margin; xx + width <= usable.x + usable.w; xx += 16) {
+				bool hit = false;
+				for (const auto& r : occ) {
+					if (!(xx + width <= r.x || xx >= r.x + r.w ||
+					      yy + height + 32 <= r.y || yy >= r.y + r.h)) { hit = true; break; }
+				}
+				if (!hit) { x = xx; y = yy; found = true; break; }
+			}
+		}
+		if (!found) {
+			int k = (int)(id % 6) * 40;
+			x = usable.x + margin + k;
+			y = usable.y + margin + k;
+		}
+		if (x + width > usable.x + usable.w) x = usable.x + usable.w - width;
+		if (y + height > usable.y + usable.h) y = usable.y + usable.h - height;
+		if (x < usable.x) x = usable.x;
+		if (y < usable.y) y = usable.y;
+		SDL_SetWindowPosition(win, x, y);
+		SDL_ShowWindow(win);
+		SDL_RaiseWindow(win);
+	}
 	g_windows[id] = inst;
 
 #ifdef _WIN32
@@ -1580,21 +2042,34 @@ inline int64_t vox_window_create(int width, int height, vox::String title, vox::
 			hwnd, GWLP_WNDPROC, (LONG_PTR)vox_window_proc);
 	}
 #endif
+	if (!iconPath.raw().empty()) {
+		vox_apply_window_icon(win, iconPath.raw());
+	}
 
 	return id;
 }
 
-// ============================= 窗口状态控制 ==============================
+// =============================  ==============================
+
+inline void vox_window_set_icon(int64_t handle, vox::String path) {
+	auto it = g_windows.find(handle);
+	if (it != g_windows.end() && it->second && it->second->window) {
+		vox_apply_window_icon(it->second->window, path.raw());
+	}
+}
 
 inline void vox_window_hide(int64_t handle) {
     auto it = g_windows.find(handle);
     if (it != g_windows.end() && it->second && it->second->window) {
         SDL_HideWindow(it->second->window);
-        // 只清空长按，防止切回时角色一直走
         for (int i = 0; i < 512; i++) {
             g_keysPressed[i] = false;
+            g_keysDownOnce[i] = false;
+            g_keysUpOnce[i] = false;
         }
-        g_currentFrameCursor = 0; 
+        g_currentFrameCursor = 0;
+        //  hover 
+        vox_apply_frame_cursor(it->second);
     }
 }
 
@@ -1610,14 +2085,21 @@ inline void vox_window_show(int64_t handle) {
     auto it = g_windows.find(handle);
     if (it != g_windows.end() && it->second && it->second->window) {
         SDL_ShowWindow(it->second->window);
-        SDL_RaiseWindow(it->second->window); // 强制置顶
+        SDL_RaiseWindow(it->second->window); // 
+        // 
+        float gx = 0.0f, gy = 0.0f;
+        SDL_GetGlobalMouseState(&gx, &gy);
+        int wx = 0, wy = 0;
+        SDL_GetWindowPosition(it->second->window, &wx, &wy);
+        it->second->mouseX = (int)gx - wx;
+        it->second->mouseY = (int)gy - wy;
 
-        // ★ 核心：针对 Windows 强制夺取系统焦点
+        //   Windows 
 #if defined(_WIN32)
-        // 获取底层的 Win32 窗口句柄
+        //  Win32 
         HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(it->second->window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
         if (hwnd) {
-            SetForegroundWindow(hwnd); // 强行激活该窗口
+            SetForegroundWindow(hwnd); // 
             SetActiveWindow(hwnd);
         }
 #endif
@@ -1646,6 +2128,58 @@ inline void vox_window_set_size(int64_t handle, int w, int h) {
     if (w <= 0 || h <= 0) return;
     SDL_SetWindowSize(it->second->window, w, h);
     vox_window_sync_size(it->second);
+}
+
+inline void vox_window_set_min_size(int64_t handle, int w, int h) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second || !it->second->window) return;
+    if (w < 0) w = 0;
+    if (h < 0) h = 0;
+    it->second->minW = w;
+    it->second->minH = h;
+    SDL_SetWindowMinimumSize(it->second->window, w, h);
+}
+
+inline void vox_window_set_max_size(int64_t handle, int w, int h) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second || !it->second->window) return;
+    if (w < 0) w = 0;
+    if (h < 0) h = 0;
+    it->second->maxW = w;
+    it->second->maxH = h;
+    SDL_SetWindowMaximumSize(it->second->window, w, h);
+}
+
+inline int vox_window_get_min_width(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second || !it->second->window) return 0;
+    int w = 0, h = 0;
+    SDL_GetWindowMinimumSize(it->second->window, &w, &h);
+    return w;
+}
+
+inline int vox_window_get_min_height(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second || !it->second->window) return 0;
+    int w = 0, h = 0;
+    SDL_GetWindowMinimumSize(it->second->window, &w, &h);
+    return h;
+}
+
+inline int vox_window_get_max_width(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second || !it->second->window) return 0;
+    int w = 0, h = 0;
+    SDL_GetWindowMaximumSize(it->second->window, &w, &h);
+    return w;
+}
+
+inline int vox_window_get_max_height(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second || !it->second->window) return 0;
+    int w = 0, h = 0;
+    SDL_GetWindowMaximumSize(it->second->window, &w, &h);
+    return h;
 }
 
 inline void vox_window_set_resizable(int64_t handle, bool resizable) {
@@ -1709,7 +2243,7 @@ inline void vox_window_set_skip_taskbar(int64_t handle, bool skip) {
     if (skip) ex |= WS_EX_TOOLWINDOW;
     else      ex &= ~WS_EX_TOOLWINDOW;
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
-    // 切换 tool window 后需要刷新一次窗口，任务栏按钮才会立即消失/恢复
+    //  tool window /
     ShowWindow(hwnd, SW_HIDE);
     ShowWindow(hwnd, SW_SHOW);
 #else
@@ -1734,7 +2268,7 @@ inline void vox_window_set_click_through(int64_t handle, bool through) {
 #endif
 }
 
-// 顺便加上动态修改窗口位置（用于做无边框拖拽）
+// 
 inline void vox_window_set_pos(int64_t handle, int x, int y) {
     auto it = g_windows.find(handle);
     if (it != g_windows.end() && it->second && it->second->window) {
@@ -1765,7 +2299,7 @@ inline void vox_window_fill(int64_t handle, int r, int g, int b, int a) {
     if (it == g_windows.end() || !it->second) return;
 
     VoxWinInstance* inst = it->second;
-    // ★ 强制 Alpha 为 255（不透明），防止 Vox 默认 RGB 产生透明黑
+    //   Alpha  255 Vox  RGB 
     uint32_t color = (255u << 24) | 
                      ((uint32_t)(uint8_t)b << 16) |
                      ((uint32_t)(uint8_t)g << 8)  |
@@ -1781,7 +2315,7 @@ inline void vox_window_update(int64_t handle) {
 	VoxWinInstance* inst = it->second;
 	vox_apply_frame_cursor(inst);
 
-	// 重新查询高分屏缩放后的实际像素尺寸
+	// 
 	int fbW = inst->width, fbH = inst->height;
 	SDL_GetWindowSizeInPixels(inst->window, &fbW, &fbH);
 
@@ -1789,7 +2323,7 @@ inline void vox_window_update(int64_t handle) {
 		inst->resizeBuffer(fbW, fbH);
 	}
 
-	//  极速把 CPU 内存像素直接推入 GPU 纹理
+	//   CPU  GPU 
 	if (inst->pixelTexture) {
 		SDL_UpdateTexture(inst->pixelTexture, NULL, inst->bufferPixels.data(), inst->width * sizeof(uint32_t));
 	}
@@ -1803,9 +2337,9 @@ inline void vox_window_update(int64_t handle) {
 	
 	SDL_RenderPresent(inst->renderer);
 
-	// ★ 帧结束 → 允许下一帧重新收事件。
-	//   这样任何循环只要画了 update() 就能自动收到鼠标/键盘，
-	//   不必再手动调 vox_pump_os_messages()。
+	//    
+	//    update() /
+	//    vox_pump_os_messages()
 	g_eventsPolledThisFrame = false;
 }
 
@@ -1828,7 +2362,7 @@ inline void vox_window_close(int64_t handle) {
 }
 
 // =========================================================================
-// ============================ 光栅化基础图形 =============================
+// ============================  =============================
 // =========================================================================
 
 static inline void vox_put_pixel_blend(VoxWinInstance* inst, int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -1860,12 +2394,12 @@ static inline void vox_put_pixel_blend(VoxWinInstance* inst, int x, int y, uint8
 	inst->bufferPixels[idx] = 0xFF000000 | ((uint32_t)outB << 16) | ((uint32_t)outG << 8) | (uint32_t)outR;
 }
 
-// 基于亚像素覆盖率的抗锯齿像素写入
+// 
 static inline void vox_put_pixel_aa(VoxWinInstance* inst, int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a, float cover) {
     if (!inst || cover <= 0.0f) return;
     if (cover > 1.0f) cover = 1.0f;
     
-    // 将覆盖率叠加到原本的 Alpha 通道上
+    //  Alpha 
     uint8_t finalA = (uint8_t)(a * cover);
     vox_put_pixel_blend(inst, x, y, r, g, b, finalA);
 }
@@ -1924,7 +2458,7 @@ inline void vox_draw_round_rect(int64_t handle, int x, int y, int w, int h, int 
 
             float cover = 1.0f;
 
-            // 如果进入了圆角区域（x和y都超出直线范围）
+            // xy
 			if (dx > 0 && dy > 0) {
                 float distSq = (float)(dx * dx + dy * dy);
 				if (fill) {
@@ -1965,30 +2499,30 @@ inline void vox_draw_circle(int64_t handle, int x, int y, int radius, int r, int
 	float innerRSq = (float)((radius - thickness) * (radius - thickness));
 	if (innerRSq < 0) innerRSq = 0;
 
-	// 扩大 1 像素的扫描范围，用于处理抗锯齿边缘
+	//  1 
 	for (int dy = -radius - 1; dy <= radius + 1; ++dy) {
 		for (int dx = -radius - 1; dx <= radius + 1; ++dx) {
 			float distSq = (float)(dx * dx + dy * dy);
 			
 			if (fill) {
-				// 填充圆：计算覆盖面积
+				// 
 				float cover = 1.0f;
 				if (distSq > rSq) {
-					// 平滑边缘：距离边缘 1 像素内衰减
+					//  1 
 					float dist = std::sqrt(distSq);
 					if (dist > radius + 1.0f) continue;
 					cover = radius + 1.0f - dist;
 				}
 				vox_put_pixel_aa(win, x + dx, y + dy, (uint8_t)r, (uint8_t)g, (uint8_t)b, (uint8_t)a, cover);
 			} else {
-				// 描边圆
+				// 
 				if (distSq <= rSq + radius && distSq >= innerRSq - radius) {
 					float dist = std::sqrt(distSq);
 					float cover = 0.0f;
 					
-					// 外边缘
+					// 
 					float outerCover = radius + 1.0f - dist;
-					// 内边缘
+					// 
 					float innerRadius = radius - thickness;
 					float innerCover = dist - (innerRadius - 1.0f);
 
@@ -2004,12 +2538,54 @@ inline void vox_draw_circle(int64_t handle, int x, int y, int radius, int r, int
 	}
 }
 
+// Ellipse centered at (x, y) with radii rx and ry.
+inline void vox_draw_ellipse(int64_t handle, int x, int y, int rx, int ry, int r, int g, int b, int a, bool fill, int thickness) {
+	auto it = g_windows.find(handle);
+	if (it == g_windows.end() || !it->second || rx <= 0 || ry <= 0) return;
+	VoxWinInstance* win = it->second;
+
+	auto coverage = [](int dx, int dy, int erx, int ery) -> float {
+		if (erx <= 0 || ery <= 0) return 0.0f;
+		float nx = (float)dx / (float)erx;
+		float ny = (float)dy / (float)ery;
+		float nd = std::sqrt(nx * nx + ny * ny);
+		if (nd <= 1.0f) return 1.0f;
+		if (nd <= 0.0f) return 1.0f;
+		float gx = (float)dx / ((float)erx * (float)erx);
+		float gy = (float)dy / ((float)ery * (float)ery);
+		float grad = std::sqrt(gx * gx + gy * gy) / nd;
+		if (grad <= 0.0f) return nd <= 1.0f ? 1.0f : 0.0f;
+		float dist = (nd - 1.0f) / grad;
+		if (dist >= 1.0f) return 0.0f;
+		return 1.0f - dist;
+	};
+
+	if (thickness < 1) thickness = 1;
+	int irx = rx - thickness;
+	int iry = ry - thickness;
+
+	for (int dy = -ry - 1; dy <= ry + 1; ++dy) {
+		for (int dx = -rx - 1; dx <= rx + 1; ++dx) {
+			float outer = coverage(dx, dy, rx, ry);
+			if (outer <= 0.0f) continue;
+			float cover = outer;
+			if (!fill) {
+				float inner = (irx > 0 && iry > 0) ? coverage(dx, dy, irx, iry) : 0.0f;
+				cover = outer - inner;
+				if (cover <= 0.0f) continue;
+			}
+			if (cover > 1.0f) cover = 1.0f;
+			vox_put_pixel_aa(win, x + dx, y + dy, (uint8_t)r, (uint8_t)g, (uint8_t)b, (uint8_t)a, cover);
+		}
+	}
+}
+
 inline void vox_draw_line(int64_t handle, int x1, int y1, int x2, int y2, int r, int g, int b, int a, int thickness) {
 	auto it = g_windows.find(handle);
 	if (it == g_windows.end() || !it->second) return;
 	VoxWinInstance* win = it->second;
 
-    // 为避免多重循环带来的性能损耗，如果是粗线条，仅绘制主心骨并加粗，边缘依然使用抗锯齿
+    // 
     int halfT = thickness / 2;
 
     auto plot = [&](int x, int y, float c) {
@@ -2039,7 +2615,7 @@ inline void vox_draw_line(int64_t handle, int x1, int y1, int x2, int y2, int r,
     float dy = (float)(y2 - y1);
     float gradient = (dx == 0.0f) ? 1.0f : dy / dx;
 
-    // 处理第一个端点
+    // 
     float xend = round((float)x1);
     float yend = y1 + gradient * (xend - x1);
     float xgap = rfpart((float)x1 + 0.5f);
@@ -2056,7 +2632,7 @@ inline void vox_draw_line(int64_t handle, int x1, int y1, int x2, int y2, int r,
     
     float intery = yend + gradient;
 
-    // 处理第二个端点
+    // 
     xend = round((float)x2);
     yend = y2 + gradient * (xend - x2);
     xgap = fpart((float)x2 + 0.5f);
@@ -2071,7 +2647,7 @@ inline void vox_draw_line(int64_t handle, int x1, int y1, int x2, int y2, int r,
         plot(xpxl2, ypxl2 + 1, fpart(yend) * xgap);
     }
 
-    // 处理中间
+    // 
     if (steep) {
         for (int x = xpxl1 + 1; x <= xpxl2 - 1; ++x) {
             plot(ipart(intery), x, rfpart(intery));
@@ -2093,19 +2669,19 @@ inline void vox_draw_triangle(int64_t handle, int x1, int y1, int x2, int y2, in
     VoxWinInstance* win = it->second;
 
     if (fill) {
-        // 1. 找到包围盒，减少遍历范围
+        // 1. 
         int minX = std::min({x1, x2, x3});
         int maxX = std::max({x1, x2, x3});
         int minY = std::min({y1, y2, y3});
         int maxY = std::max({y1, y2, y3});
 
-        // 计算三角形有向面积的两倍 (叉乘)
+        //  ()
         auto edge = [](int ax, int ay, int bx, int by, int px, int py) {
             return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
         };
 
         int area = edge(x1, y1, x2, y2, x3, y3);
-        // 如果面积为正，说明顶点顺序不同，为了统一，内部判断时不区分顺逆时针
+        // 
         if (area != 0) {
             bool isCCW = area > 0;
 
@@ -2115,7 +2691,7 @@ inline void vox_draw_triangle(int64_t handle, int x1, int y1, int x2, int y2, in
                     int w1 = edge(x2, y2, x3, y3, x, y);
                     int w2 = edge(x3, y3, x1, y1, x, y);
 
-                    // 点在三角形内的条件：三个叉乘结果符号相同
+                    // 
                     bool inside = isCCW ? (w0 >= 0 && w1 >= 0 && w2 >= 0) 
                                         : (w0 <= 0 && w1 <= 0 && w2 <= 0);
                     
@@ -2126,7 +2702,7 @@ inline void vox_draw_triangle(int64_t handle, int x1, int y1, int x2, int y2, in
             }
         }
     } else {
-        // 2. 描边模式：直接画三条抗锯齿线段
+        // 2. 
         vox_draw_line(handle, x1, y1, x2, y2, r, g, b, a, thickness);
         vox_draw_line(handle, x2, y2, x3, y3, r, g, b, a, thickness);
         vox_draw_line(handle, x3, y3, x1, y1, r, g, b, a, thickness);
@@ -2152,7 +2728,7 @@ inline void vox_reset_clip(int64_t handle) {
 	}
 }
 
-// 生成 HSV 调色板（横轴色相，纵轴饱和度）
+//  HSV 
 inline int64_t vox_image_create_hsv_palette(int w, int h) {
     VoxImageInstance* img = new VoxImageInstance();
     img->width = w; img->height = h;
@@ -2172,7 +2748,7 @@ inline int64_t vox_image_create_hsv_palette(int w, int h) {
             else if (hp < 5) { r = x_val; g = 0; b = c; }
             else { r = c; g = 0; b = x_val; }
             
-            // ★ 补上 m（基础亮度）！由于 V=1，m = 1 - c
+            //   m V=1m = 1 - c
             float m = 1.0f - c;
             uint8_t R = (uint8_t)((r + m) * 255), G = (uint8_t)((g + m) * 255), B = (uint8_t)((b + m) * 255);
             
@@ -2184,7 +2760,7 @@ inline int64_t vox_image_create_hsv_palette(int w, int h) {
     return id;
 }
 
-// 生成单色亮度图（根据传入的 RGB 基础色，从上到下渐变到黑）
+//  RGB 
 inline int64_t vox_image_create_value_bar(int w, int h, int r, int g, int b) {
     VoxImageInstance* img = new VoxImageInstance();
     img->width = w; img->height = h;
@@ -2201,7 +2777,7 @@ inline int64_t vox_image_create_value_bar(int w, int h, int r, int g, int b) {
     return id;
 }
 
-// 销毁生成的图像（避免每次滑动亮度条导致内存泄漏）
+// 
 inline void vox_image_destroy_handle(int64_t handle) {
     auto it = g_images.find(handle);
     if (it != g_images.end()) {
@@ -2211,7 +2787,7 @@ inline void vox_image_destroy_handle(int64_t handle) {
 }
 
 // =========================================================================
-// ============================= 图像 (Image) ==============================
+// =============================  (Image) ==============================
 // =========================================================================
 
 inline int64_t vox_image_load(vox::String path) {
@@ -2223,13 +2799,14 @@ inline int64_t vox_image_load(vox::String path) {
 	int w = 0, h = 0, channels = 0;
 	unsigned char* data = nullptr;
 	std::vector<char> memData;
+	std::string resolved = vox_resolve_path(p);
 
-	// 1. 检查是否在打包资源中
+	// 1. 
 	if (vox_get_bundled_resource(p, memData)) {
 		data = stbi_load_from_memory((unsigned char*)memData.data(), (int)memData.size(), &w, &h, &channels, 4);
 	} else {
-		// 2. 从磁盘读取
-		data = stbi_load(p.c_str(), &w, &h, &channels, 4);
+		// 2. 
+		data = stbi_load(resolved.c_str(), &w, &h, &channels, 4);
 	}
 
 	if (!data) {
@@ -2251,6 +2828,7 @@ inline int64_t vox_image_load(vox::String path) {
 	}
 
 	stbi_image_free(data);
+	vox_image_build_mips(img);
 
 	int64_t id = g_imgIdCounter++;
 	g_images[id] = img;
@@ -2281,7 +2859,7 @@ inline int64_t vox_image_crop(int64_t handle, int x, int y, int w, int h) {
 
 	VoxImageInstance* src = it->second;
 
-	// 边界限制
+	// 
 	if (x < 0) { w += x; x = 0; }
 	if (y < 0) { h += y; y = 0; }
 	if (x >= src->width || y >= src->height || w <= 0 || h <= 0) return 0;
@@ -2300,6 +2878,7 @@ inline int64_t vox_image_crop(int64_t handle, int x, int y, int w, int h) {
 			cropped->pixels[dstIdx] = src->pixels[srcIdx];
 		}
 	}
+	vox_image_build_mips(cropped);
 
 	int64_t id = g_imgIdCounter++;
 	g_images[id] = cropped;
@@ -2317,11 +2896,12 @@ inline void vox_draw_image(int64_t handle, int64_t imgHandle, int x, int y, int 
 	int drawW = (w > 0) ? w : img->width;
 	int drawH = (h > 0) ? h : img->height;
 
+	int level = vox_img_pick_level(img, drawW, drawH);
 	for (int dy = 0; dy < drawH; ++dy) {
-		int srcY = (dy * img->height) / drawH;
+		double v = ((double)dy + 0.5) / (double)drawH;
 		for (int dx = 0; dx < drawW; ++dx) {
-			int srcX = (dx * img->width) / drawW;
-			uint32_t c = img->pixels[(size_t)srcY * img->width + srcX];
+			double u = ((double)dx + 0.5) / (double)drawW;
+			uint32_t c = vox_img_sample(img, level, u, v);
 			uint8_t r = c & 0xFF;
 			uint8_t g = (c >> 8) & 0xFF;
 			uint8_t b = (c >> 16) & 0xFF;
@@ -2331,8 +2911,8 @@ inline void vox_draw_image(int64_t handle, int64_t imgHandle, int x, int y, int 
 	}
 }
 
-// ★ 带方向（翻转 + 顺时针旋转）的图片绘制。
-//   flipX/flipY 在图片本地空间翻转，angle 围绕绘制矩形中心旋转（单位：度）。
+//   + 
+//   flipX/flipY angle 
 inline void vox_draw_image_ex(int64_t handle, int64_t imgHandle,
                               int x, int y, int w, int h,
                               bool flipX, bool flipY, double angleDeg) {
@@ -2347,16 +2927,16 @@ inline void vox_draw_image_ex(int64_t handle, int64_t imgHandle,
 	int drawH = (h > 0) ? h : img->height;
 	if (drawW <= 0 || drawH <= 0 || img->width <= 0 || img->height <= 0) return;
 
-	// 无旋转：直接翻转采样
+	// 
 	if (std::fabs(angleDeg) < 1e-9) {
+		int level = vox_img_pick_level(img, drawW, drawH);
 		for (int dy = 0; dy < drawH; ++dy) {
-			int sy = (int)((int64_t)dy * img->height / drawH);
-			if (flipY) sy = img->height - 1 - sy;
+			double v = ((double)dy + 0.5) / (double)drawH;
+			if (flipY) v = 1.0 - v;
 			for (int dx = 0; dx < drawW; ++dx) {
-				int sx = (int)((int64_t)dx * img->width / drawW);
-				if (flipX) sx = img->width - 1 - sx;
-				if (sx < 0 || sx >= img->width || sy < 0 || sy >= img->height) continue;
-				uint32_t c = img->pixels[(size_t)sy * img->width + sx];
+				double u = ((double)dx + 0.5) / (double)drawW;
+				if (flipX) u = 1.0 - u;
+				uint32_t c = vox_img_sample(img, level, u, v);
 				uint8_t r = c & 0xFF;
 				uint8_t g = (c >> 8) & 0xFF;
 				uint8_t b = (c >> 16) & 0xFF;
@@ -2376,7 +2956,7 @@ inline void vox_draw_image_ex(int64_t handle, int64_t imgHandle,
 	const double hw = drawW * 0.5;
 	const double hh = drawH * 0.5;
 
-	// 旋转后包围盒（逆变换时只需要落在旋转矩形内的目标像素）
+	// 
 	double minX = 1e30, minY = 1e30, maxX = -1e30, maxY = -1e30;
 	const double cornersX[4] = { -hw, hw, hw, -hw };
 	const double cornersY[4] = { -hh, -hh, hh, hh };
@@ -2397,7 +2977,7 @@ inline void vox_draw_image_ex(int64_t handle, int64_t imgHandle,
 			double dxp = (px + 0.5) - cx;
 			double dyp = (py + 0.5) - cy;
 
-			// 逆旋转回绘制矩形的本地坐标
+			// 
 			double u =  ca * dxp + sa * dyp;
 			double v = -sa * dxp + ca * dyp;
 
@@ -2408,14 +2988,8 @@ inline void vox_draw_image_ex(int64_t handle, int64_t imgHandle,
 			if (flipX) nx = 1.0 - nx;
 			if (flipY) ny = 1.0 - ny;
 
-			int sx = (int)(nx * img->width);
-			int sy = (int)(ny * img->height);
-			if (sx < 0) sx = 0;
-			if (sx >= img->width)  sx = img->width - 1;
-			if (sy < 0) sy = 0;
-			if (sy >= img->height) sy = img->height - 1;
-
-			uint32_t c = img->pixels[(size_t)sy * img->width + sx];
+			int level = vox_img_pick_level(img, drawW, drawH);
+			uint32_t c = vox_img_sample(img, level, nx, ny);
 			uint8_t r = c & 0xFF;
 			uint8_t g = (c >> 8) & 0xFF;
 			uint8_t b = (c >> 16) & 0xFF;
@@ -2426,7 +3000,7 @@ inline void vox_draw_image_ex(int64_t handle, int64_t imgHandle,
 }
 
 // =========================================================================
-// =============================== SVG 支持 ================================
+// =============================== SVG  ================================
 // =========================================================================
 
 static inline uint32_t vox_parse_svg_color(const std::string& colorStr) {
@@ -2498,7 +3072,17 @@ static inline std::string vox_get_svg_attr(const std::string& tag, const std::st
 	return "";
 }
 
-static inline void vox_eval_cubic_bezier(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, std::vector<VoxSvgElement::Point>& outPts, int segments = 12) {
+static inline void vox_eval_cubic_bezier(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, std::vector<VoxSvgElement::Point>& outPts, int segments = 0, float curveScale = 1.0f) {
+	//  
+	if (segments <= 0) {
+		float len = std::fabs(x1 - x0) + std::fabs(y1 - y0) +
+		            std::fabs(x2 - x1) + std::fabs(y2 - y1) +
+		            std::fabs(x3 - x2) + std::fabs(y3 - y2);
+		// curveScale =  / SVG 
+		segments = (int)(len * curveScale * 1.5f);
+		if (segments < 16) segments = 16;
+		if (segments > 512) segments = 512;
+	}
 	for (int i = 1; i <= segments; ++i) {
 		float t = (float)i / (float)segments;
 		float it = 1.0f - t;
@@ -2508,7 +3092,7 @@ static inline void vox_eval_cubic_bezier(float x0, float y0, float x1, float y1,
 	}
 }
 
-static inline std::vector<std::vector<VoxSvgElement::Point>> vox_parse_svg_path_contours(const std::string& d) {
+static inline std::vector<std::vector<VoxSvgElement::Point>> vox_parse_svg_path_contours(const std::string& d, float curveScale = 1.0f) {
 	std::vector<std::vector<VoxSvgElement::Point>> contours;
 	std::vector<VoxSvgElement::Point> curContour;
 
@@ -2584,7 +3168,7 @@ static inline std::vector<std::vector<VoxSvgElement::Point>> vox_parse_svg_path_
 				x2 += curX; y2 += curY;
 				x3 += curX; y3 += curY;
 			}
-			vox_eval_cubic_bezier(curX, curY, x1, y1, x2, y2, x3, y3, curContour);
+			vox_eval_cubic_bezier(curX, curY, x1, y1, x2, y2, x3, y3, curContour, 0, curveScale);
 			curX = x3; curY = y3;
 		} else if (lastCmd == 'Z' || lastCmd == 'z') {
 			curX = startX; curY = startY;
@@ -2604,33 +3188,95 @@ static inline std::vector<std::vector<VoxSvgElement::Point>> vox_parse_svg_path_
 	return contours;
 }
 
+// 
+static inline void vox_draw_thick_line_aa(VoxWinInstance* win, float x1, float y1, float x2, float y2,
+                                          uint8_t r, uint8_t g, uint8_t b, uint8_t a, float halfWidth) {
+	if (!win || halfWidth <= 0.0f) return;
+	float minXf = std::min(x1, x2) - halfWidth - 1.0f;
+	float maxXf = std::max(x1, x2) + halfWidth + 1.0f;
+	float minYf = std::min(y1, y2) - halfWidth - 1.0f;
+	float maxYf = std::max(y1, y2) + halfWidth + 1.0f;
+	int minX = (int)std::floor(minXf);
+	int maxX = (int)std::ceil(maxXf);
+	int minY = (int)std::floor(minYf);
+	int maxY = (int)std::ceil(maxYf);
+	if (minX < 0) minX = 0;
+	if (minY < 0) minY = 0;
+	if (maxX >= win->width) maxX = win->width - 1;
+	if (maxY >= win->height) maxY = win->height - 1;
+
+	float dx = x2 - x1, dy = y2 - y1;
+	float len2 = dx * dx + dy * dy;
+	for (int y = minY; y <= maxY; ++y) {
+		for (int x = minX; x <= maxX; ++x) {
+			float px = (float)x + 0.5f, py = (float)y + 0.5f;
+			float t = 0.0f;
+			if (len2 > 1e-6f) {
+				t = ((px - x1) * dx + (py - y1) * dy) / len2;
+				if (t < 0.0f) t = 0.0f;
+				if (t > 1.0f) t = 1.0f;
+			}
+			float cx = x1 + t * dx, cy = y1 + t * dy;
+			float dist = std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+			float cover = halfWidth + 0.5f - dist;
+			if (cover <= 0.0f) continue;
+			if (cover > 1.0f) cover = 1.0f;
+			vox_put_pixel_aa(win, x, y, r, g, b, a, cover);
+		}
+	}
+}
+
 static inline void vox_fill_polygon(VoxWinInstance* win, const std::vector<VoxSvgElement::Point>& pts, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
 	if (pts.size() < 3 || !win) return;
-	int minY = win->height, maxY = 0;
+
+	float minYf = 1e9f, maxYf = -1e9f;
 	for (const auto& p : pts) {
-		int py = (int)p.y;
-		if (py < minY) minY = py;
-		if (py > maxY) maxY = py;
+		if (p.y < minYf) minYf = p.y;
+		if (p.y > maxYf) maxYf = p.y;
 	}
+	int minY = (int)std::floor(minYf);
+	int maxY = (int)std::ceil(maxYf);
 	if (minY < 0) minY = 0;
 	if (maxY >= win->height) maxY = win->height - 1;
 
+	// 4x  + 
+	const int SS = 4;
+	std::vector<float> coverage(win->width);
 	for (int y = minY; y <= maxY; ++y) {
-		std::vector<int> nodeX;
-		size_t j = pts.size() - 1;
-		for (size_t i = 0; i < pts.size(); ++i) {
-			if ((pts[i].y < (float)y && pts[j].y >= (float)y) || (pts[j].y < (float)y && pts[i].y >= (float)y)) {
-				int nx = (int)(pts[i].x + ((float)y - pts[i].y) / (pts[j].y - pts[i].y) * (pts[j].x - pts[i].x));
-				nodeX.push_back(nx);
+		std::fill(coverage.begin(), coverage.end(), 0.0f);
+		for (int sy = 0; sy < SS; ++sy) {
+			float sampleY = (float)y + ((float)sy + 0.5f) / (float)SS;
+			std::vector<float> xs;
+			xs.reserve(pts.size());
+			std::size_t j = pts.size() - 1;
+			for (std::size_t i = 0; i < pts.size(); ++i) {
+				const auto& pi = pts[i];
+				const auto& pj = pts[j];
+				if ((pi.y < sampleY && pj.y >= sampleY) || (pj.y < sampleY && pi.y >= sampleY)) {
+					float t = (sampleY - pi.y) / (pj.y - pi.y);
+					xs.push_back(pi.x + t * (pj.x - pi.x));
+				}
+				j = i;
 			}
-			j = i;
+			if (xs.size() < 2) continue;
+			std::sort(xs.begin(), xs.end());
+			for (std::size_t i = 0; i + 1 < xs.size(); i += 2) {
+				float xa = xs[i], xb = xs[i + 1];
+				if (xb <= 0.0f || xa >= (float)win->width) continue;
+				if (xa < 0.0f) xa = 0.0f;
+				if (xb > (float)win->width) xb = (float)win->width;
+				int ixa = (int)std::floor(xa);
+				int ixb = (int)std::ceil(xb);
+				for (int px = ixa; px < ixb; ++px) {
+					float l = std::max(xa, (float)px);
+					float rr = std::min(xb, (float)px + 1.0f);
+					if (rr > l) coverage[px] += (rr - l) / (float)SS;
+				}
+			}
 		}
-		std::sort(nodeX.begin(), nodeX.end());
-		for (size_t i = 0; i + 1 < nodeX.size(); i += 2) {
-			int x1 = nodeX[i];
-			int x2 = nodeX[i + 1];
-			for (int cx = x1; cx <= x2; ++cx) {
-				vox_put_pixel_blend(win, cx, y, r, g, b, a);
+		for (int x = 0; x < win->width; ++x) {
+			if (coverage[x] > 0.0f) {
+				vox_put_pixel_aa(win, x, y, r, g, b, a, coverage[x] > 1.0f ? 1.0f : coverage[x]);
 			}
 		}
 	}
@@ -2648,7 +3294,7 @@ inline int64_t vox_svg_load(vox::String path) {
 	if (vox_get_bundled_resource(p, memData)) {
 		xml.assign(memData.begin(), memData.end());
 	} else {
-		std::ifstream file(p);
+		std::ifstream file(vox_resolve_path(p));
 		if (!file.is_open()) {
 			std::cerr << "[SVG Error] Cannot open file: " << p << std::endl;
 			return 0;
@@ -2680,11 +3326,26 @@ inline int64_t vox_svg_load(vox::String path) {
 	}
 
 	size_t pos = 0;
+	std::vector<std::string> fillStack, strokeStack;
+	std::string inheritedFill, inheritedStroke;
 	while ((pos = xml.find("<", pos)) != std::string::npos) {
 		size_t endPos = xml.find(">", pos);
 		if (endPos == std::string::npos) break;
 		std::string tag = xml.substr(pos, endPos - pos + 1);
 		pos = endPos + 1;
+
+		//   <g fill="..."> / <g stroke="..."> fill  path 
+		if (tag.rfind("<g", 0) == 0 && (tag.size() < 3 || !std::isalnum((unsigned char)tag[2]))) {
+			fillStack.push_back(inheritedFill);
+			strokeStack.push_back(inheritedStroke);
+			std::string gf = vox_get_svg_attr(tag, "fill");
+			std::string gs = vox_get_svg_attr(tag, "stroke");
+			if (!gf.empty()) inheritedFill = gf;
+			if (!gs.empty()) inheritedStroke = gs;
+		} else if (tag.rfind("</g", 0) == 0) {
+			if (!fillStack.empty()) { inheritedFill = fillStack.back(); fillStack.pop_back(); }
+			if (!strokeStack.empty()) { inheritedStroke = strokeStack.back(); strokeStack.pop_back(); }
+		}
 
 		if (tag.rfind("<rect", 0) == 0) {
 			VoxSvgElement el;
@@ -2697,6 +3358,8 @@ inline int64_t vox_svg_load(vox::String path) {
 			std::string fill = vox_get_svg_attr(tag, "fill");
 			std::string stroke = vox_get_svg_attr(tag, "stroke");
 			std::string sw = vox_get_svg_attr(tag, "stroke-width");
+			if (fill.empty()) fill = inheritedFill;
+			if (stroke.empty()) stroke = inheritedStroke;
 
 			el.x = x.empty() ? 0 : std::stof(x);
 			el.y = y.empty() ? 0 : std::stof(y);
@@ -2719,6 +3382,8 @@ inline int64_t vox_svg_load(vox::String path) {
 			std::string fill = vox_get_svg_attr(tag, "fill");
 			std::string stroke = vox_get_svg_attr(tag, "stroke");
 			std::string sw = vox_get_svg_attr(tag, "stroke-width");
+			if (fill.empty()) fill = inheritedFill;
+			if (stroke.empty()) stroke = inheritedStroke;
 
 			el.cx = cx.empty() ? 0 : std::stof(cx);
 			el.cy = cy.empty() ? 0 : std::stof(cy);
@@ -2752,26 +3417,29 @@ inline int64_t vox_svg_load(vox::String path) {
 			if (!d.empty()) {
 				std::string fill = vox_get_svg_attr(tag, "fill");
 				std::string stroke = vox_get_svg_attr(tag, "stroke");
+				if (fill.empty()) fill = inheritedFill;
+				if (stroke.empty()) stroke = inheritedStroke;
 				std::string sw = vox_get_svg_attr(tag, "stroke-width");
 
-				auto contours = vox_parse_svg_path_contours(d);
-				for (const auto& contour : contours) {
-					VoxSvgElement el;
-					el.type = VoxSvgElement::PATH;
-					el.points = contour;
-					el.hasFill = (fill != "none");
-					el.fillColor = fill.empty() ? 0xFF000000 : vox_parse_svg_color(fill);
-					el.hasStroke = (!stroke.empty() && stroke != "none");
-					el.strokeColor = stroke.empty() ? 0 : vox_parse_svg_color(stroke);
-					el.strokeWidth = sw.empty() ? 1.0f : std::stof(sw);
-					svg->elements.push_back(el);
+				auto bboxContours = vox_parse_svg_path_contours(d, 4.0f);
+				VoxSvgElement el;
+				el.type = VoxSvgElement::PATH;
+				el.pathData = d;   //  
+				for (const auto& contour : bboxContours) {
+					el.points.insert(el.points.end(), contour.begin(), contour.end());
 				}
+				el.hasFill = (fill != "none");
+				el.fillColor = fill.empty() ? 0xFF000000 : vox_parse_svg_color(fill);
+				el.hasStroke = (!stroke.empty() && stroke != "none");
+				el.strokeColor = stroke.empty() ? 0 : vox_parse_svg_color(stroke);
+				el.strokeWidth = sw.empty() ? 1.0f : std::stof(sw);
+				svg->elements.push_back(el);
 			}
 		}
 	}
 
 
-	// ★ 纯正包围盒计算，恢复归位
+	//  
 	float minX = 999999.0f, minY = 999999.0f;
 	float maxX = -999999.0f, maxY = -999999.0f;
 	bool hasGeometry = false;
@@ -2925,45 +3593,57 @@ inline void vox_draw_svg(int64_t handle, int64_t svgHandle, int x, int y, int w,
 				vox_draw_line(handle, x1, y1, x2, y2, r, g, b, a, thick);
 			}
 		} else if (el.type == VoxSvgElement::PATH) {
-			if (el.points.size() < 2) continue;
-			std::vector<VoxSvgElement::Point> transformedPts;
-			transformedPts.reserve(el.points.size());
-			for (const auto& pt : el.points) {
-				transformedPts.push_back({
-					offsetX + pt.x * scaleX,
-					offsetY + pt.y * scaleY
-				});
-			}
-
-			if (el.hasFill) {
-				uint8_t r = el.fillColor & 0xFF;
-				uint8_t g = (el.fillColor >> 8) & 0xFF;
-				uint8_t b = (el.fillColor >> 16) & 0xFF;
-				uint8_t a = (el.fillColor >> 24) & 0xFF;
-				vox_fill_polygon(win, transformedPts, r, g, b, a);
-			}
-
-			if (el.hasStroke) {
-				uint8_t r = el.strokeColor & 0xFF;
-				uint8_t g = (el.strokeColor >> 8) & 0xFF;
-				uint8_t b = (el.strokeColor >> 16) & 0xFF;
-				uint8_t a = (el.strokeColor >> 24) & 0xFF;
-				int thick = (int)std::round(el.strokeWidth * ((scaleX + scaleY) / 2.0f));
-				if (thick < 1) thick = 1;
-				for (size_t i = 0; i + 1 < transformedPts.size(); ++i) {
-					int px1 = (int)std::round(transformedPts[i].x);
-					int py1 = (int)std::round(transformedPts[i].y);
-					int px2 = (int)std::round(transformedPts[i + 1].x);
-					int py2 = (int)std::round(transformedPts[i + 1].y);
-					vox_draw_line(handle, px1, py1, px2, py2, r, g, b, a, thick);
+			auto drawContour = [&](const std::vector<VoxSvgElement::Point>& contourPts) {
+				if (contourPts.size() < 2) return;
+				std::vector<VoxSvgElement::Point> transformedPts;
+				transformedPts.reserve(contourPts.size());
+				for (const auto& pt : contourPts) {
+					transformedPts.push_back({
+						offsetX + pt.x * scaleX,
+						offsetY + pt.y * scaleY
+					});
 				}
+
+				if (el.hasFill) {
+					uint8_t r = el.fillColor & 0xFF;
+					uint8_t g = (el.fillColor >> 8) & 0xFF;
+					uint8_t b = (el.fillColor >> 16) & 0xFF;
+					uint8_t a = (el.fillColor >> 24) & 0xFF;
+					vox_fill_polygon(win, transformedPts, r, g, b, a);
+				}
+
+				if (el.hasStroke) {
+					uint8_t r = el.strokeColor & 0xFF;
+					uint8_t g = (el.strokeColor >> 8) & 0xFF;
+					uint8_t b = (el.strokeColor >> 16) & 0xFF;
+					uint8_t a = (el.strokeColor >> 24) & 0xFF;
+					int thick = (int)std::round(el.strokeWidth * ((scaleX + scaleY) / 2.0f));
+					if (thick < 1) thick = 1;
+					for (size_t i = 0; i + 1 < transformedPts.size(); ++i) {
+						vox_draw_thick_line_aa(win, transformedPts[i].x, transformedPts[i].y,
+							transformedPts[i + 1].x, transformedPts[i + 1].y,
+							r, g, b, a, (float)thick * 0.5f);
+					}
+				}
+			};
+
+			if (!el.pathData.empty()) {
+				//  
+				float pixelScale = (scaleX + scaleY) * 0.5f;
+				if (el.tessScale < 0.0f || std::fabs(el.tessScale - pixelScale) > 0.01f) {
+					el.tessContours = vox_parse_svg_path_contours(el.pathData, pixelScale);
+					el.tessScale = pixelScale;
+				}
+				for (const auto& c : el.tessContours) drawContour(c);
+			} else {
+				drawContour(el.points);
 			}
 		}
 	}
 }
 
-// ★ 带方向（翻转 + 顺时针旋转）的 SVG 绘制。
-//   无变换时直接复用原实现，保证像素级行为一致。
+//   +  SVG 
+//   
 inline void vox_draw_svg_ex(int64_t handle, int64_t svgHandle,
                             int x, int y, int w, int h,
                             bool flipX, bool flipY, double angleDeg) {
@@ -3039,7 +3719,7 @@ inline void vox_draw_svg_ex(int64_t handle, int64_t svgHandle,
 		if (el.type == VoxSvgElement::RECT) {
 			float radius = (el.rx > 0) ? el.rx : el.ry;
 
-			// 无旋转：翻转只会平移矩形，仍是轴对齐矩形
+			// 
 			if (std::fabs(angleDeg) < 1e-9) {
 				VoxSvgElement::Point a = mapPt(el.x, el.y);
 				VoxSvgElement::Point b = mapPt(el.x + el.w, el.y + el.h);
@@ -3132,28 +3812,311 @@ inline void vox_draw_svg_ex(int64_t handle, int64_t svgHandle,
 }
 
 // =========================================================================
-// ============================ 音乐与音频播放 =============================
+// ============================  =============================
 // =========================================================================
 
-inline int64_t vox_music_load(vox::String path) {
-	return g_musicIdCounter++;
-}
-inline void vox_music_play(int64_t handle, bool loop) {}
-inline void vox_music_pause(int64_t handle) {}
-inline void vox_music_resume(int64_t handle) {}
-inline void vox_music_stop(int64_t handle) {}
-inline void vox_music_set_volume(int64_t handle, int volume) {}
-inline void vox_music_destroy(int64_t handle) {}
+// Decode a complete audio stream (OGG Vorbis, MP3, WAV, FLAC, ... whatever
+// FFmpeg supports) to interleaved stereo float32.  Decoding eagerly keeps the
+// playback thread simple and makes loop/pause/resume deterministic.
+inline int vox_open_input_smart(AVFormatContext** outFmt, const std::string& path,
+                                std::vector<char>& memData, AVIOContext** outAvio,
+                                void** outOpaque, bool& isMem);
+inline void vox_free_input_smart(AVFormatContext** fmtCtx, AVIOContext** avio,
+                                 void** opaque, bool isMem);
 
-inline int64_t vox_sound_load(vox::String path) {
-	return g_soundIdCounter++;
+inline bool vox_audio_decode_file(const std::string& path, VoxAudioInstance* a) {
+    static std::once_flag avOnce;
+    std::call_once(avOnce, []{ av_log_set_level(AV_LOG_ERROR); });
+
+    std::vector<char> memData;
+    AVFormatContext* fmt = nullptr;
+    AVIOContext* avio = nullptr;
+    void* opaque = nullptr;
+    bool isMem = false;
+    AVCodecContext* cctx = nullptr;
+    SwrContext* swr = nullptr;
+    AVPacket* pkt = nullptr;
+    AVFrame* frame = nullptr;
+    bool ok = false;
+
+    do {
+        int ret = vox_open_input_smart(&fmt, path, memData, &avio, &opaque, isMem);
+        if (ret < 0) {
+            char eb[128] = {0};
+            av_strerror(ret, eb, sizeof(eb));
+            std::cerr << "[Audio] cannot open input: " << path << " (" << eb << ")\n";
+            break;
+        }
+        if (avformat_find_stream_info(fmt, nullptr) < 0) {
+            std::cerr << "[Audio] cannot find stream info: " << path << "\n";
+            break;
+        }
+        int stream = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+        if (stream < 0) {
+            std::cerr << "[Audio] no audio stream in: " << path << "\n";
+            break;
+        }
+        const AVCodec* dec = avcodec_find_decoder(fmt->streams[stream]->codecpar->codec_id);
+        if (!dec) {
+            std::cerr << "[Audio] no decoder for: " << path << "\n";
+            break;
+        }
+        cctx = avcodec_alloc_context3(dec);
+        if (!cctx) break;
+        avcodec_parameters_to_context(cctx, fmt->streams[stream]->codecpar);
+        if (avcodec_open2(cctx, dec, nullptr) < 0) {
+            std::cerr << "[Audio] cannot open decoder: " << path << "\n";
+            break;
+        }
+        a->sampleRate = cctx->sample_rate > 0 ? cctx->sample_rate : 44100;
+
+        AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
+        ret = swr_alloc_set_opts2(&swr, &outLayout, AV_SAMPLE_FMT_FLT, a->sampleRate,
+                                  &cctx->ch_layout, cctx->sample_fmt, cctx->sample_rate,
+                                  0, nullptr);
+        if (ret < 0 || !swr || swr_init(swr) < 0) {
+            std::cerr << "[Audio] cannot initialize resampler: " << path << "\n";
+            break;
+        }
+
+        pkt = av_packet_alloc();
+        frame = av_frame_alloc();
+        if (!pkt || !frame) break;
+
+        auto drainFrame = [&](AVFrame* fr) -> bool {
+            int maxOut = swr_get_out_samples(swr, fr->nb_samples);
+            if (maxOut <= 0) return true;
+            std::vector<float> tmp((size_t)maxOut * 2);
+            uint8_t* outData[1] = { reinterpret_cast<uint8_t*>(tmp.data()) };
+            int got = swr_convert(swr, outData, maxOut,
+                                  (const uint8_t**)fr->extended_data, fr->nb_samples);
+            if (got < 0) return false;
+            if (got > 0) a->pcm.insert(a->pcm.end(), tmp.begin(), tmp.begin() + (size_t)got * 2);
+            return true;
+        };
+        auto drainAll = [&]() {
+            for (;;) {
+                int maxOut = swr_get_out_samples(swr, 0);
+                if (maxOut <= 0) break;
+                std::vector<float> tmp((size_t)maxOut * 2);
+                uint8_t* outData[1] = { reinterpret_cast<uint8_t*>(tmp.data()) };
+                int got = swr_convert(swr, outData, maxOut, nullptr, 0);
+                if (got <= 0) break;
+                a->pcm.insert(a->pcm.end(), tmp.begin(), tmp.begin() + (size_t)got * 2);
+            }
+        };
+
+        bool failed = false;
+        while (av_read_frame(fmt, pkt) >= 0) {
+            if (pkt->stream_index == stream) {
+                int sendRet = avcodec_send_packet(cctx, pkt);
+                if (sendRet < 0 && sendRet != AVERROR(EAGAIN)) {
+                    failed = true;
+                    av_packet_unref(pkt);
+                    break;
+                }
+                while (avcodec_receive_frame(cctx, frame) == 0) {
+                    if (!drainFrame(frame)) { failed = true; break; }
+                    av_frame_unref(frame);
+                }
+            }
+            av_packet_unref(pkt);
+            if (failed) break;
+        }
+        if (failed) {
+            std::cerr << "[Audio] decode failed: " << path << "\n";
+            break;
+        }
+        avcodec_send_packet(cctx, nullptr);
+        while (avcodec_receive_frame(cctx, frame) == 0) {
+            if (!drainFrame(frame)) { failed = true; break; }
+            av_frame_unref(frame);
+        }
+        if (failed) {
+            std::cerr << "[Audio] decode failed: " << path << "\n";
+            break;
+        }
+        drainAll();
+        ok = !a->pcm.empty();
+        if (!ok) std::cerr << "[Audio] decoded no samples: " << path << "\n";
+    } while (false);
+
+    if (frame) av_frame_free(&frame);
+    if (pkt) av_packet_free(&pkt);
+    if (swr) swr_free(&swr);
+    if (cctx) avcodec_free_context(&cctx);
+    vox_free_input_smart(&fmt, &avio, &opaque, isMem);
+    return ok;
 }
-inline void vox_sound_play(int64_t handle) {}
-inline void vox_sound_stop(int64_t handle) {}
-inline void vox_sound_destroy(int64_t handle) {}
+
+inline void vox_audio_feed_loop(VoxAudioInstance* a) {
+    const size_t total = a->pcm.size() * sizeof(float);
+    const size_t chunk = (size_t)a->sampleRate * 2 * sizeof(float) / 50; // 20 ms
+    const int highWater = (int)((size_t)a->sampleRate * 2 * sizeof(float) / 4); // 250 ms
+    while (!a->quit.load(std::memory_order_acquire)) {
+        if (!a->playing.load(std::memory_order_acquire) ||
+            a->paused.load(std::memory_order_acquire) || !a->stream) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lk(a->streamMutex);
+            int queued = SDL_GetAudioStreamQueued(a->stream);
+            if (queued < highWater) {
+                size_t pos = a->cursor.load(std::memory_order_relaxed);
+                if (pos >= total) {
+                    if (a->loop.load(std::memory_order_relaxed)) pos = 0;
+                    else { a->playing.store(false, std::memory_order_release); continue; }
+                }
+                size_t n = std::min(chunk, total - pos);
+                const bool firstChunk = (pos == 0);
+                SDL_SetAudioStreamGain(a->stream, a->gain.load(std::memory_order_relaxed));
+                if (SDL_PutAudioStreamData(a->stream, (const char*)a->pcm.data() + pos, (int)n)) {
+                    if (firstChunk && std::getenv("VOX_AUDIO_DEBUG"))
+                        std::cerr << "[Audio] pushed " << n << " bytes, queued="
+                                  << SDL_GetAudioStreamQueued(a->stream) << "\n";
+                    pos += n;
+                    if (pos >= total) {
+                        if (a->loop.load(std::memory_order_relaxed)) pos = 0;
+                        else { a->cursor.store(pos, std::memory_order_relaxed); a->playing.store(false, std::memory_order_release); continue; }
+                    }
+                    a->cursor.store(pos, std::memory_order_relaxed);
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+inline int64_t vox_audio_load_impl(vox::String path, bool isSound) {
+    std::string p = path.raw();
+    if (p.size() >= 2 && ((p.front() == '"' && p.back() == '"') ||
+                          (p.front() == '\'' && p.back() == '\'')))
+        p = p.substr(1, p.size() - 2);
+
+    VoxAudioInstance* a = new VoxAudioInstance();
+    if (!vox_audio_decode_file(p, a)) {
+        delete a;
+        return 0;
+    }
+    if (SDL_WasInit(SDL_INIT_AUDIO) == 0) SDL_InitSubSystem(SDL_INIT_AUDIO);
+    SDL_AudioSpec spec{};
+    spec.format = SDL_AUDIO_F32;
+    spec.channels = 2;
+    spec.freq = a->sampleRate;
+    a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (!a->stream) {
+        std::cerr << "[Audio] cannot open playback device: " << SDL_GetError() << "\n";
+        delete a;
+        return 0;
+    }
+    SDL_PauseAudioStreamDevice(a->stream);
+    if (std::getenv("VOX_AUDIO_DEBUG"))
+        std::cerr << "[Audio] " << (isSound ? "Sound" : "Music") << ": "
+                  << (a->pcm.size() / 2) << " frames @ " << a->sampleRate << " Hz\n";
+    a->feedThread = std::thread(vox_audio_feed_loop, a);
+
+    if (isSound) {
+        int64_t id = g_soundIdCounter++;
+        g_sounds[id] = a;
+        return id;
+    }
+    int64_t id = g_musicIdCounter++;
+    g_musics[id] = a;
+    return id;
+}
+
+inline void vox_audio_play_impl(VoxAudioInstance* a, bool loop, bool restart) {
+    if (!a || !a->stream) return;
+    std::lock_guard<std::mutex> lk(a->streamMutex);
+    const size_t total = a->pcm.size() * sizeof(float);
+    if (restart || (!a->playing.load() && a->cursor.load() >= total)) {
+        a->cursor.store(0);
+        SDL_ClearAudioStream(a->stream);
+    }
+    a->loop.store(loop);
+    a->paused.store(false);
+    SDL_ResumeAudioStreamDevice(a->stream);
+    a->playing.store(true);
+}
+
+inline void vox_audio_pause_impl(VoxAudioInstance* a) {
+    if (!a || !a->stream) return;
+    std::lock_guard<std::mutex> lk(a->streamMutex);
+    if (a->playing.load() && !a->paused.exchange(true)) SDL_PauseAudioStreamDevice(a->stream);
+}
+
+inline void vox_audio_resume_impl(VoxAudioInstance* a) {
+    if (!a || !a->stream) return;
+    std::lock_guard<std::mutex> lk(a->streamMutex);
+    if (a->playing.load() && a->paused.exchange(false)) SDL_ResumeAudioStreamDevice(a->stream);
+}
+
+inline void vox_audio_stop_impl(VoxAudioInstance* a) {
+    if (!a || !a->stream) return;
+    std::lock_guard<std::mutex> lk(a->streamMutex);
+    a->playing.store(false);
+    a->paused.store(false);
+    a->cursor.store(0);
+    SDL_ClearAudioStream(a->stream);
+    SDL_PauseAudioStreamDevice(a->stream);
+}
+
+inline void vox_audio_set_volume_impl(VoxAudioInstance* a, int volume) {
+    if (!a) return;
+    int v = std::max(0, std::min(100, volume));
+    a->gain.store((float)v / 100.0f);
+    std::lock_guard<std::mutex> lk(a->streamMutex);
+    if (a->stream) SDL_SetAudioStreamGain(a->stream, a->gain.load());
+}
+
+inline void vox_audio_destroy_impl(std::map<int64_t, VoxAudioInstance*>& m, int64_t handle) {
+    auto it = m.find(handle);
+    if (it == m.end() || !it->second) return;
+    VoxAudioInstance* a = it->second;
+    m.erase(it);
+    a->quit.store(true);
+    if (a->feedThread.joinable()) a->feedThread.join();
+    if (a->stream) SDL_DestroyAudioStream(a->stream);
+    delete a;
+}
+
+inline int64_t vox_music_load(vox::String path) { return vox_audio_load_impl(path, false); }
+inline void vox_music_play(int64_t handle, bool loop) {
+    auto it = g_musics.find(handle);
+    if (it != g_musics.end()) vox_audio_play_impl(it->second, loop, false);
+}
+inline void vox_music_pause(int64_t handle) {
+    auto it = g_musics.find(handle);
+    if (it != g_musics.end()) vox_audio_pause_impl(it->second);
+}
+inline void vox_music_resume(int64_t handle) {
+    auto it = g_musics.find(handle);
+    if (it != g_musics.end()) vox_audio_resume_impl(it->second);
+}
+inline void vox_music_stop(int64_t handle) {
+    auto it = g_musics.find(handle);
+    if (it != g_musics.end()) vox_audio_stop_impl(it->second);
+}
+inline void vox_music_set_volume(int64_t handle, int volume) {
+    auto it = g_musics.find(handle);
+    if (it != g_musics.end()) vox_audio_set_volume_impl(it->second, volume);
+}
+inline void vox_music_destroy(int64_t handle) { vox_audio_destroy_impl(g_musics, handle); }
+
+inline int64_t vox_sound_load(vox::String path) { return vox_audio_load_impl(path, true); }
+inline void vox_sound_play(int64_t handle) {
+    auto it = g_sounds.find(handle);
+    if (it != g_sounds.end()) vox_audio_play_impl(it->second, false, true);
+}
+inline void vox_sound_stop(int64_t handle) {
+    auto it = g_sounds.find(handle);
+    if (it != g_sounds.end()) vox_audio_stop_impl(it->second);
+}
+inline void vox_sound_destroy(int64_t handle) { vox_audio_destroy_impl(g_sounds, handle); }
 
 // =========================================================================
-// ================= 跨平台字体与文本光栅化 (FreeType 方案) =================
+// =================  (FreeType ) =================
 // =========================================================================
 
 #if defined(_WIN32)
@@ -3206,7 +4169,7 @@ static inline bool vox_try_load_font_file(VoxFontInstance* font, const std::stri
 static inline std::string vox_find_system_font(const std::string& requestedName, bool bold, bool italic) {
 #if defined(_WIN32)
 	if (requestedName.find("Font") == std::string::npos) {
-		return "C:\\Windows\\Fonts\\msyh.ttc"; // 尝试雅黑
+		return "C:\\Windows\\Fonts\\msyh.ttc"; // 
 	}
 #elif defined(__APPLE__)
 	// macOS / iOS
@@ -3217,9 +4180,9 @@ static inline std::string vox_find_system_font(const std::string& requestedName,
 		return "/System/Library/Fonts/Helvetica.ttc";
 	}
 #elif defined(__ANDROID__)
-	return "/system/fonts/NotoSansCJK-Regular.ttc"; // Android 通用字体
+	return "/system/fonts/NotoSansCJK-Regular.ttc"; // Android 
 #elif defined(__linux__)
-	// Linux / Ubuntu / 树莓派
+	// Linux / Ubuntu / 
 	return "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 #endif
 	return "";
@@ -3236,7 +4199,8 @@ inline int64_t vox_font_create(vox::String fontPathOrName, int size, bool bold, 
     bool loaded = false;
 
     if (p.find(".ttf") != std::string::npos || p.find(".otf") != std::string::npos || p.find(".ttc") != std::string::npos) {
-        loaded = vox_try_load_font_file(font, p);
+        // 
+        loaded = vox_try_load_font_file(font, vox_resolve_path(p));
     }
 
     if (!loaded) {
@@ -3250,13 +4214,24 @@ inline int64_t vox_font_create(vox::String fontPathOrName, int size, bool bold, 
         std::cerr << "[Font] Critical Warning: All loading paths have failed. Text will not be displayed!\n";
     }
 
+    // Italic is synthesized with a small horizontal shear.  This works for
+    // fonts without a real italic face as well (including Microsoft YaHei).
+    if (loaded && font->italic && font->face) {
+        FT_Matrix italicMatrix;
+        italicMatrix.xx = 0x10000L;
+        italicMatrix.xy = (FT_Fixed)(0.22 * 65536.0);
+        italicMatrix.yx = 0;
+        italicMatrix.yy = 0x10000L;
+        FT_Set_Transform(font->face, &italicMatrix, nullptr);
+    }
+
     int64_t id = g_fontIdCounter++;
     g_fonts[id] = font;
     return id;
 }
 
 inline void vox_font_destroy(int64_t fontHandle) {
-    // ⚠️ 防析构误杀！由 vox_window_system_quit 统一清理。
+    //   vox_window_system_quit 
 }
 
 inline int vox_measure_text_width(int64_t winHandle, vox::String text, int64_t fontHandle) {
@@ -3273,6 +4248,7 @@ inline int vox_measure_text_width(int64_t winHandle, vox::String text, int64_t f
     while (i < s.size()) {
         uint32_t cp = vox_utf8_decode_codepoint(s, i);
         if (FT_Load_Char(font->face, cp, FT_LOAD_DEFAULT) == 0) {
+            if (font->bold) FT_GlyphSlot_Embolden(font->face->glyph);
             totalWidth += (float)(font->face->glyph->advance.x >> 6);
         }
     }
@@ -3293,7 +4269,7 @@ inline void vox_draw_text(int64_t handle, vox::String text, int x, int y, int r,
     VoxFontInstance* font = fit->second;
     FT_Face face = font->face;
 
-    // 懒加载 Windows 系统自带的彩色 Emoji 后备字体
+    //  Windows  Emoji 
     static FT_Face fallbackEmojiFace = nullptr;
     static int fallbackSize = -1;
     if (!fallbackEmojiFace) {
@@ -3302,7 +4278,7 @@ inline void vox_draw_text(int64_t handle, vox::String text, int x, int y, int r,
         FT_New_Face(ftLib, "C:/Windows/Fonts/seguiemj.ttf", 0, &fallbackEmojiFace);
     }
     
-    // 如果 Emoji 字体大小与主字体不匹配，调整它的大小
+    //  Emoji 
     if (fallbackEmojiFace && fallbackSize != font->size) {
         FT_Set_Pixel_Sizes(fallbackEmojiFace, 0, font->size);
         fallbackSize = font->size;
@@ -3315,7 +4291,7 @@ inline void vox_draw_text(int64_t handle, vox::String text, int x, int y, int r,
     while (i < s.size()) {
         uint32_t cp = vox_utf8_decode_codepoint(s, i);
 
-        // 强制渲染像素数据，并允许加载彩色位图
+        // 
         FT_Int32 loadFlags = FT_LOAD_DEFAULT | FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT;
 		if (colorEmoji) {
 			loadFlags |= FT_LOAD_COLOR;
@@ -3324,29 +4300,35 @@ inline void vox_draw_text(int64_t handle, vox::String text, int x, int y, int r,
             loadFlags |= FT_LOAD_COLOR;
         }
 
-        // 1. 先查一下主字体里有没有这个字符（如果返回 0 代表没有）
+        // 1.  0 
         bool charExistsInMainFont = (FT_Get_Char_Index(face, cp) != 0);
 
-        // 2. 加载主字体
+        // 2. 
         FT_Load_Char(face, cp, loadFlags);
         FT_Face activeFace = face;
 
-        // 3. 如果主字体没有，且这是 Emoji，则使用后备 Emoji 字体加载
+        // 3.  Emoji Emoji 
         if (!charExistsInMainFont && fallbackEmojiFace && (cp >= 0x1F000 || (cp >= 0x2600 && cp <= 0x27BF))) {
             FT_Load_Char(fallbackEmojiFace, cp, loadFlags | FT_LOAD_COLOR);
             activeFace = fallbackEmojiFace;
         }
 
         FT_GlyphSlot slot = activeFace->glyph;
+
+        // Bold is synthesized by FreeType; color emoji keep their own look.
+        if (font->bold && activeFace == face) {
+            FT_GlyphSlot_Embolden(slot);
+        }
+
         FT_Bitmap& bitmap = slot->bitmap;
 
         int drawX = (int)curX + slot->bitmap_left;
         int drawY = (int)baselineY - slot->bitmap_top;
 
-        // 3. 开始绘制像素
+        // 3. 
         if (bitmap.rows > 0 && bitmap.width > 0 && bitmap.buffer != nullptr) {
             if (bitmap.pixel_mode == FT_PIXEL_MODE_BGRA) {
-                // 彩色 Emoji 渲染：直接使用位图自身的颜色，忽略外部传入的 RGB
+                //  Emoji  RGB
                 for (int row = 0; row < (int)bitmap.rows; ++row) {
                     uint8_t* src = bitmap.buffer + row * bitmap.pitch;
                     for (int col = 0; col < (int)bitmap.width; ++col) {
@@ -3361,7 +4343,7 @@ inline void vox_draw_text(int64_t handle, vox::String text, int x, int y, int r,
                     }
                 }
             } else {
-                // 普通文字渲染：使用传入的颜色与灰度遮罩进行混合
+                // 
                 for (int row = 0; row < (int)bitmap.rows; ++row) {
                     uint8_t* src = bitmap.buffer + row * bitmap.pitch;
                     for (int col = 0; col < (int)bitmap.width; ++col) {
@@ -3396,16 +4378,16 @@ inline int vox_text_index_at_x(int64_t winHandle, vox::String text, int targetX,
 }
 
 // =========================================================================
-// ============================= 视频 (Video) ==============================
+// =============================  (Video) ==============================
 // =========================================================================
 
 #ifdef _WIN32
-// ---------- 中文/UTF-8 路径适配 ----------
+// ---------- /UTF-8  ----------
 struct VoxIOHandle {
     FILE* fp = nullptr;
 };
 
-static std::wstring vox_u8_to_w(const std::string& s) {
+inline std::wstring vox_u8_to_w(const std::string& s) {
     if (s.empty()) return L"";
     int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
     if (len <= 0) return L"";
@@ -3414,7 +4396,7 @@ static std::wstring vox_u8_to_w(const std::string& s) {
     return w;
 }
 
-static int vox_io_read(void* opaque, uint8_t* buf, int buf_size) {
+inline int vox_io_read(void* opaque, uint8_t* buf, int buf_size) {
     VoxIOHandle* h = (VoxIOHandle*)opaque;
     size_t n = fread(buf, 1, (size_t)buf_size, h->fp);
     if (n == 0) {
@@ -3424,7 +4406,7 @@ static int vox_io_read(void* opaque, uint8_t* buf, int buf_size) {
     return (int)n;
 }
 
-static int64_t vox_io_seek(void* opaque, int64_t offset, int whence) {
+inline int64_t vox_io_seek(void* opaque, int64_t offset, int whence) {
     VoxIOHandle* h = (VoxIOHandle*)opaque;
     if (whence == AVSEEK_SIZE) {
         int64_t cur = _ftelli64(h->fp);
@@ -3437,15 +4419,15 @@ static int64_t vox_io_seek(void* opaque, int64_t offset, int whence) {
     return _ftelli64(h->fp);
 }
 
-// 用宽字符打开 + 挂自定义 AVIO，把 outFmt 填好；返回 0 成功
-static int vox_open_input_utf8(AVFormatContext** outFmt,
+//  +  AVIO outFmt  0 
+inline int vox_open_input_utf8(AVFormatContext** outFmt,
                                const std::string& u8Path,
                                AVIOContext** outAvio,
                                void** outOpaque) {
     std::wstring wp = vox_u8_to_w(u8Path);
     FILE* fp = _wfopen(wp.c_str(), L"rb");
     if (!fp) {
-        std::cerr << "[Video] _wfopen 失败: " << u8Path << "\n";
+        std::cerr << "[Media] _wfopen 失败: " << u8Path << "\n";
         return AVERROR(ENOENT);
     }
 
@@ -3470,7 +4452,7 @@ static int vox_open_input_utf8(AVFormatContext** outFmt,
     int ret = avformat_open_input(&fmt, nullptr, nullptr, nullptr);
     if (ret < 0) {
         char eb[256]; av_strerror(ret, eb, sizeof(eb));
-        std::cerr << "[Video] avformat_open_input 失败: " << eb << "\n";
+        std::cerr << "[Media] avformat_open_input 失败: " << eb << "\n";
         if (avio->buffer) av_freep(&avio->buffer);
         avio_context_free(&avio);
         fclose(fp); delete h;
@@ -3484,29 +4466,29 @@ static int vox_open_input_utf8(AVFormatContext** outFmt,
 }
 #endif
 
-// 后台线程：读取 → 解码 → 转 RGBA → 写入 backBuffer
-// ============ 音画同步辅助函数 ============
+//      RGBA   backBuffer
+// ============  ============
 
-// 计算音频已播放的秒数。没有音频时返回 -1。
-static double vox_audio_elapsed_sec(VoxVideoInstance* vid) {
+//  -1
+inline double vox_audio_elapsed_sec(VoxVideoInstance* vid) {
     if (!vid->audioStream || vid->audioStartPts < 0.0) return -1.0;
     int64_t pushed = vid->audioBytesPushed.load(std::memory_order_relaxed);
     int     queued = SDL_GetAudioStreamQueued(vid->audioStream);
     int64_t played = pushed - (int64_t)queued;
     if (played < 0) played = 0;
-    double bytesPerSec = (double)vid->audioSampleRate * 2.0 * 4.0; // 2 声道 · float32
+    double bytesPerSec = (double)vid->audioSampleRate * 2.0 * 4.0; // 2   float32
 
-    // ★ 倍速下，输入字节的消耗速度变为 bytesPerSec × speed
+    //   bytesPerSec  speed
     double speed = (double)vid->speed.load();
     if (speed < 0.01) speed = 1.0;
     return (double)played / (bytesPerSec * speed);
 }
 
-// 处理一个音频帧：重采样 → 推 SDL，累积字节数
-static void vox_process_audio_frame(VoxVideoInstance* vid, AVFrame* aframe) {
+//    SDL
+inline void vox_process_audio_frame(VoxVideoInstance* vid, AVFrame* aframe) {
     if (!vid->swrCtx || !vid->audioStream) return;
 
-    // 记录第一个音频帧的 PTS 作为音频时间轴起点
+    //  PTS 
     if (vid->audioStartPts < 0.0 && aframe->pts != AV_NOPTS_VALUE) {
         vid->audioStartPts = (double)aframe->pts * vid->audioTimeBaseSec;
     }
@@ -3525,21 +4507,21 @@ static void vox_process_audio_frame(VoxVideoInstance* vid, AVFrame* aframe) {
 
     int byteCount = got * 2 * 4;
 
-    // 音频缓冲区超过 ~0.5 秒就等一下，防止爆内存
-    // （也为了让 audioElapsed 更准确反映"正在播"的进度）
+    //  ~0.5 
+    //  audioElapsed ""
     const int maxQueued = (int)((double)vid->audioSampleRate * 2.0 * 4.0 * 0.5);
     int guard = 0;
     while (vid->threadRunning && SDL_GetAudioStreamQueued(vid->audioStream) > maxQueued) {
         std::this_thread::sleep_for(std::chrono::milliseconds(3));
-        if (++guard > 200) break; // 最多等 0.6 秒
+        if (++guard > 200) break; //  0.6 
     }
 
     SDL_PutAudioStreamData(vid->audioStream, buf.data(), byteCount);
     vid->audioBytesPushed.fetch_add(byteCount, std::memory_order_relaxed);
 }
 
-// 把一帧 AVFrame 缩放/转格式后写入 backBuffer
-static void vox_render_video_frame(VoxVideoInstance* vid, AVFrame* frame,
+//  AVFrame / backBuffer
+inline void vox_render_video_frame(VoxVideoInstance* vid, AVFrame* frame,
                                    SwsContext* sws, AVFrame* rgba) {
     if (av_frame_make_writable(rgba) < 0) return;
 
@@ -3564,14 +4546,14 @@ static void vox_render_video_frame(VoxVideoInstance* vid, AVFrame* frame,
     vid->hasNewFrame = true;
 }
 
-// 自定义内存 IO 句柄
+//  IO 
 struct VoxMemIOHandle {
     const char* data;
     int64_t size;
     int64_t pos;
 };
 
-static int vox_mem_read(void* opaque, uint8_t* buf, int buf_size) {
+inline int vox_mem_read(void* opaque, uint8_t* buf, int buf_size) {
     VoxMemIOHandle* h = (VoxMemIOHandle*)opaque;
     int64_t remaining = h->size - h->pos;
     if (remaining <= 0) return AVERROR_EOF;
@@ -3581,7 +4563,7 @@ static int vox_mem_read(void* opaque, uint8_t* buf, int buf_size) {
     return readSize;
 }
 
-static int64_t vox_mem_seek(void* opaque, int64_t offset, int whence) {
+inline int64_t vox_mem_seek(void* opaque, int64_t offset, int whence) {
     VoxMemIOHandle* h = (VoxMemIOHandle*)opaque;
     int64_t newPos = 0;
     if (whence == AVSEEK_SIZE) return h->size;
@@ -3593,12 +4575,12 @@ static int64_t vox_mem_seek(void* opaque, int64_t offset, int whence) {
     return h->pos;
 }
 
-// 统一的智能打开器
-static int vox_open_input_smart(AVFormatContext** outFmt, const std::string& path, 
+// 
+inline int vox_open_input_smart(AVFormatContext** outFmt, const std::string& path, 
                                 std::vector<char>& memData, AVIOContext** outAvio, void** outOpaque, bool& isMem) {
     isMem = false;
     
-    // 1. 检查内存
+    // 1. 
     if (vox_get_bundled_resource(path, memData)) {
         isMem = true;
         AVFormatContext* fmt = avformat_alloc_context();
@@ -3607,7 +4589,7 @@ static int vox_open_input_smart(AVFormatContext** outFmt, const std::string& pat
         const int kBuf = 64 * 1024;
         uint8_t* iobuf = (uint8_t*)av_malloc(kBuf);
         VoxMemIOHandle* h = new VoxMemIOHandle();
-        h->data = memData.data(); // 绑定到 vid 持有的 memVideoData 的底层数组
+        h->data = memData.data(); //  vid  memVideoData 
         h->size = memData.size();
         h->pos = 0;
 
@@ -3628,16 +4610,21 @@ static int vox_open_input_smart(AVFormatContext** outFmt, const std::string& pat
         return 0;
     }
 
-    // 2. 磁盘
+    // 2. Regular file: use the same read-asset resolution as Image/File:
+    // CWD first, then the directory containing the main .v source file.
+    std::string resolvedPath = vox_resolve_path(path);
+    if (std::getenv("VOX_AUDIO_DEBUG"))
+        std::cerr << "[Media] resolve '" << path << "' -> '" << resolvedPath
+                  << "' sourceDir='" << vox_source_dir().raw() << "'\n";
 #ifdef _WIN32
-    return vox_open_input_utf8(outFmt, path, outAvio, outOpaque);
+    return vox_open_input_utf8(outFmt, resolvedPath, outAvio, outOpaque);
 #else
-    return avformat_open_input(outFmt, path.c_str(), nullptr, nullptr);
+    return avformat_open_input(outFmt, resolvedPath.c_str(), nullptr, nullptr);
 #endif
 }
 
-// 统一的释放逻辑（在 VoxVideoInstance::close() 或 load 失败时调用）
-static void vox_free_input_smart(AVFormatContext** fmtCtx, AVIOContext** avio, void** opaque, bool isMem) {
+//  VoxVideoInstance::close()  load 
+inline void vox_free_input_smart(AVFormatContext** fmtCtx, AVIOContext** avio, void** opaque, bool isMem) {
     if (!*fmtCtx) return;
 
     if (isMem) {
@@ -3667,8 +4654,8 @@ static void vox_free_input_smart(AVFormatContext** fmtCtx, AVIOContext** avio, v
     }
 }
 
-// ============ 主解码线程 ============
-static void vox_video_decode_loop(VoxVideoInstance* vid) {
+// ============  ============
+inline void vox_video_decode_loop(VoxVideoInstance* vid) {
     AVFormatContext* fmt    = vid->fmtCtx;
     AVCodecContext*  cctx   = vid->codecCtx;
     const int        vindex = vid->videoStreamIndex;
@@ -3697,17 +4684,17 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
         return;
     }
 
-    // 视频帧队列（按 PTS 排好序）
+    //  PTS 
     std::deque<AVFrame*> videoQueue;
-    const size_t maxQueueSize = 12;   // 大约 0.2-0.4 秒
+    const size_t maxQueueSize = 12;   //  0.2-0.4 
 
-    // 时间函数
+    // 
     auto wallNow = []() -> double {
         return std::chrono::duration<double>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     };
 
-    // 重置同步状态（首次播放 / 循环时）
+    //  / 
     vid->audioStartPts  = -1.0;
     vid->videoStartPts  = -1.0;
     vid->wallStartSec   = -1.0;
@@ -3715,7 +4702,7 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
     int frameCount = 0;
     bool eofReached = false;
 
-	// ---------- 处理 seek 请求 ----------
+	// ----------  seek  ----------
 	if (vid->seekRequested.exchange(false)) {
 		double targetSec = vid->seekTargetSec.load();
 		int64_t targetTs = (int64_t)(targetSec * AV_TIME_BASE);
@@ -3725,12 +4712,12 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
 			avcodec_flush_buffers(cctx);
 			if (vid->audioCodecCtx) avcodec_flush_buffers(vid->audioCodecCtx);
 
-			// 清空视频帧队列
+			// 
 			for (auto* f : videoQueue) av_frame_free(&f);
 			videoQueue.clear();
 
-			// 重置时间轴 —— 就像刚启动一样，让后续第一个音频/视频帧
-			// 各自成为新时间轴起点
+			//   /
+			// 
 			vid->audioStartPts    = -1.0;
 			vid->videoStartPts    = -1.0;
 			vid->wallStartSec     = -1.0;
@@ -3744,7 +4731,7 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
 	}
 
     while (vid->threadRunning) {
-        // ---------- 暂停：清空队列，等 ----------
+        // ----------  ----------
         if (!vid->isPlaying || vid->isPaused) {
             for (auto* f : videoQueue) av_frame_free(&f);
             videoQueue.clear();
@@ -3752,7 +4739,7 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
             continue;
         }
 
-        // ---------- 读包 + 解码 ----------
+        // ----------  +  ----------
         bool didWork = false;
 
         if (!eofReached && videoQueue.size() < maxQueueSize) {
@@ -3763,15 +4750,15 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
                     av_seek_frame(fmt, vindex, 0, AVSEEK_FLAG_BACKWARD);
                     avcodec_flush_buffers(cctx);
                     if (vid->audioCodecCtx) avcodec_flush_buffers(vid->audioCodecCtx);
-                    // 重置同步时间轴
+                    // 
                     vid->audioStartPts   = -1.0;
                     vid->videoStartPts   = -1.0;
                     vid->wallStartSec    = -1.0;
-                    // 先记下清空前的 queued，再清，让 pushed 减去正确的量
+                    //  queued pushed 
 					int queuedBefore = vid->audioStream ? SDL_GetAudioStreamQueued(vid->audioStream) : 0;
 					if (vid->audioStream) SDL_ClearAudioStream(vid->audioStream);
 					vid->audioBytesPushed.fetch_sub(queuedBefore);
-                    // SDL 音频流也清一下，避免旧数据干扰
+                    // SDL 
                     if (vid->audioStream) SDL_ClearAudioStream(vid->audioStream);
                     eofReached = false;
                 } else {
@@ -3798,16 +4785,16 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
             }
         }
 
-        // ---------- 计算音频进度 ----------
+        // ----------  ----------
         double audioElapsed = vox_audio_elapsed_sec(vid);
 
-        // 没有音频流 → 用挂钟作为 fallback
+        //    fallback
         if (audioElapsed < 0.0) {
             if (vid->wallStartSec < 0.0) vid->wallStartSec = wallNow();
             audioElapsed = wallNow() - vid->wallStartSec;
         }
 
-        // ---------- 按音频进度显示队头视频帧 ----------
+        // ----------  ----------
         bool rendered = false;
         while (!videoQueue.empty() && !rendered) {
             AVFrame* f = videoQueue.front();
@@ -3819,23 +4806,23 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
             if (vid->videoStartPts < 0.0) vid->videoStartPts = pts;
             double speed = (double)vid->speed.load();
             if (speed < 0.01) speed = 1.0;
-            double videoElapsed = (pts - vid->videoStartPts) / speed;  // ★ 除以倍速
+            double videoElapsed = (pts - vid->videoStartPts) / speed;  //  
             double diff = videoElapsed - audioElapsed;
 
             if (diff > 0.005) {
-                // 还没到显示时间，等下一轮
+                // 
                 break;
             }
             if (diff < -vid->maxVideoLag) {
-                // 落后太多，丢帧
+                // 
                 av_frame_free(&f);
                 videoQueue.pop_front();
                 continue;
             }
 
-            // 显示这一帧
+            // 
             vox_render_video_frame(vid, f, sws, rgba);
-            vid->currentPtsSec.store(pts);   // ★ 记录当前帧时间
+            vid->currentPtsSec.store(pts);   //  
             av_frame_free(&f);
             videoQueue.pop_front();
             rendered = true;
@@ -3843,19 +4830,19 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
             frameCount++;
         }
 
-        // ---------- 队列空 + EOF → 停 ----------
+        // ----------  + EOF   ----------
         if (eofReached && videoQueue.empty()) {
             vid->isPlaying = false;
             break;
         }
 
-        // ---------- 短暂睡眠避免忙等 ----------
+        // ----------  ----------
         if (!rendered && !didWork) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
 
-    // 清理
+    // 
     for (auto* f : videoQueue) av_frame_free(&f);
     videoQueue.clear();
     sws_freeContext(sws);
@@ -3865,7 +4852,7 @@ static void vox_video_decode_loop(VoxVideoInstance* vid) {
     av_packet_free(&pkt);
 }
 
-// ---- load：打开文件、拿真实宽高和帧率 ----
+// ---- load ----
 inline int64_t vox_video_load(vox::String path) {
     static std::once_flag logOnce;
     std::call_once(logOnce, []{ av_log_set_level(AV_LOG_ERROR); });
@@ -3926,7 +4913,7 @@ inline int64_t vox_video_load(vox::String path) {
     vid->customAvio   = avio;
     vid->customOpaque = opaque;
 
-	// ---------- 打开音频流 ----------
+	// ----------  ----------
     int astream = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
     if (astream >= 0) {
         const AVCodec* acodec = avcodec_find_decoder(fmt->streams[astream]->codecpar->codec_id);
@@ -3938,7 +4925,7 @@ inline int64_t vox_video_load(vox::String path) {
                 vid->audioStreamIndex = astream;
                 vid->audioSampleRate = acctx->sample_rate > 0 ? acctx->sample_rate : 48000;
 
-                // 重采样：源格式 → F32 立体声 / 源采样率
+                //   F32  / 
                 AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
                 int swrRet = swr_alloc_set_opts2(
                     &vid->swrCtx,
@@ -3961,7 +4948,7 @@ inline int64_t vox_video_load(vox::String path) {
     }
 	//
 
-	// 记录音视频流的时间基（用于把 PTS 转成秒）
+	//  PTS 
     vid->videoTimeBaseSec = av_q2d(fmt->streams[vstream]->time_base);
     if (vid->audioStreamIndex >= 0) {
         vid->audioTimeBaseSec = av_q2d(fmt->streams[vid->audioStreamIndex]->time_base);
@@ -3982,7 +4969,7 @@ inline int64_t vox_video_load(vox::String path) {
     return id;
 }
 
-// ---- play：启动解码线程 ----
+// ---- play ----
 inline void vox_video_play(int64_t handle, bool loop) {
     auto it = g_videos.find(handle);
     if (it == g_videos.end() || !it->second) {
@@ -4039,19 +5026,19 @@ inline bool vox_video_is_playing(int64_t h) {
 }
 
 inline void vox_video_destroy(int64_t handle) {
-    // `_del_` 类现在是 shared_ptr 语义：只有最后一个引用释放时才会调用到这里，
-    // 因此可以安全地真正销毁 VoxVideoInstance（不会再误删临时拷贝）。
+    // `_del_`  shared_ptr 
+    //  VoxVideoInstance
     auto it = g_videos.find(handle);
     if (it != g_videos.end()) {
         if (it->second) delete it->second;
         g_videos.erase(it);
     }
 }
-// w, h: 目标绘制尺寸（<= 0 表示用视频原尺寸）
-// quality: 画质，1 - 100。100 = 每个目标像素独立采样（最高画质）；
-//          50  = 每 2x2 目标像素采样一次（快 ~4 倍，轻微像素化）；
-//          25  = 每 4x4 采样一次（快 ~16 倍，明显像素化）。
-//          quality 只能降低采样密度，不能超过 100。
+// w, h: <= 0 
+// quality: 1 - 100100 = 
+//          50  =  2x2  ~4 
+//          25  =  4x4  ~16 
+//          quality  100
 inline void vox_draw_video(int64_t winHandle, int64_t videoHandle,
                            int x, int y, int w, int h, int quality = 100) {
     auto winIt = g_windows.find(winHandle);
@@ -4066,10 +5053,10 @@ inline void vox_draw_video(int64_t winHandle, int64_t videoHandle,
     int drawH = (h > 0) ? h : vid->height;
     if (drawW <= 0 || drawH <= 0) return;
 
-    // 画质限制在 1-100，算出采样步长
+    //  1-100
     if (quality <   1) quality =   1;
     if (quality > 100) quality = 100;
-    int step = 100 / quality;      // 100→1, 50→2, 25→4, 1→100
+    int step = 100 / quality;      // 1001, 502, 254, 1100
     if (step < 1) step = 1;
 
     std::vector<uint32_t> frame;
@@ -4093,7 +5080,7 @@ inline void vox_draw_video(int64_t winHandle, int64_t videoHandle,
             uint8_t  b = (c >> 16) & 0xFF;
             uint8_t  a = (c >> 24) & 0xFF;
 
-            // 把同一个采样值填到 step*step 的方块里
+            //  step*step 
             int yEnd = std::min(dy + step, endY);
             int xEnd = std::min(dx + step, endX);
             for (int sy = dy; sy < yEnd; ++sy) {
@@ -4104,7 +5091,7 @@ inline void vox_draw_video(int64_t winHandle, int64_t videoHandle,
         }
     }
 }
-// ---- 查询当前帧号（近似，基于 PTS × fps）----
+// ----  PTS  fps----
 inline int64_t vox_video_get_frame(int64_t handle) {
     auto it = g_videos.find(handle);
     if (it == g_videos.end() || !it->second) return 0;
@@ -4114,16 +5101,16 @@ inline int64_t vox_video_get_frame(int64_t handle) {
     return (int64_t)(sec * fps);
 }
 
-// ---- 查询当前时间（秒，double）----
+// ---- double----
 inline double vox_video_get_second(int64_t handle) {
     auto it = g_videos.find(handle);
     if (it == g_videos.end() || !it->second) return 0.0;
     return it->second->currentPtsSec.load();
 }
 
-// ---- 跳转 ----
-// pos: 帧号或秒数
-// type: "frame"（默认）或 "second"
+// ----  ----
+// pos: 
+// type: "frame" "second"
 inline void vox_video_goto(int64_t handle, int64_t pos,
                            vox::String type = vox::String("frame")) {
     auto it = g_videos.find(handle);
@@ -4135,7 +5122,7 @@ inline void vox_video_goto(int64_t handle, int64_t pos,
     if (t == "second" || t == "s") {
         targetSec = (double)pos;
     } else {
-        // 默认按帧
+        // 
         targetSec = (vid->fps > 0) ? (double)pos / vid->fps : 0.0;
     }
     if (targetSec < 0.0) targetSec = 0.0;
@@ -4145,8 +5132,8 @@ inline void vox_video_goto(int64_t handle, int64_t pos,
     vid->seekTargetSec = targetSec;
     vid->seekRequested = true;
 }
-// ---- 音量 ----
-// v: 0.0 = 静音，1.0 = 原始音量，可以超过 1.0（建议上限 4.0）
+// ----  ----
+// v: 0.0 = 1.0 =  1.0 4.0
 inline void vox_video_set_volume(int64_t handle, double v) {
     auto it = g_videos.find(handle);
     if (it == g_videos.end() || !it->second) return;
@@ -4168,8 +5155,8 @@ inline double vox_video_get_volume(int64_t handle) {
     return (double)it->second->volume.load();
 }
 
-// ---- 倍速 ----
-// s: 0.1 ~ 8.0，1.0 = 原速。会变调（类似磁带快进）。
+// ----  ----
+// s: 0.1 ~ 8.01.0 = 
 inline void vox_video_set_speed(int64_t handle, double s) {
     auto it = g_videos.find(handle);
     if (it == g_videos.end() || !it->second) return;

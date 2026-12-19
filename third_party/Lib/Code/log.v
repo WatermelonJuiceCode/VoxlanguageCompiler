@@ -223,8 +223,8 @@ private string _join(List<string> parts) {
 private string _jsonEsc(string s) {
     string r = "";
     int i = 0;
-    while (i < s.size()) {
-        char c = s[i];
+    while (i < s.byteSize()) {
+        char c = (char)s.byteAt(i);
         if      (c == '"')  { r = r + "\\\""; }
         else if (c == '\\') { r = r + "\\\\"; }
         else if (c == '\n') { r = r + "\\n"; }
@@ -240,8 +240,8 @@ private string _jsonEsc(string s) {
 private string _safeStamp(string t) {
     string r = "";
     int i = 0;
-    while (i < t.size()) {
-        char c = t[i];
+    while (i < t.byteSize()) {
+        char c = (char)t.byteAt(i);
         if (c == ':' || c == ' ' || c == '.' || c == '/' || c == '\\') {
             r = r + "_";
         } else {

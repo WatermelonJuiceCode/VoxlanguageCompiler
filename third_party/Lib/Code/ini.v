@@ -42,20 +42,20 @@ using Code;
 
 private string _iniTrim(string s) {
     int start = 0;
-    int end = s.size();
-    while (start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r')) {
+    int end = s.byteSize();
+    while (start < end && ((char)s.byteAt(start) == ' ' || (char)s.byteAt(start) == '\t' || (char)s.byteAt(start) == '\r')) {
         start = start + 1;
     }
-    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r')) {
+    while (end > start && ((char)s.byteAt(end - 1) == ' ' || (char)s.byteAt(end - 1) == '\t' || (char)s.byteAt(end - 1) == '\r')) {
         end = end - 1;
     }
     if (start >= end) { return ""; }
-    return s.substr(start, end - start);
+    return s.byteSubstr(start, end - start);
 }
 
 private bool _iniIsComment(string s) {
-    if (s.size() == 0) { return false; }
-    return s[0] == ';' || s[0] == '#';
+    if (s.byteSize() == 0) { return false; }
+    return (char)s.byteAt(0) == ';' || (char)s.byteAt(0) == '#';
 }
 
 // 切掉行内 # 注释（但不在引号内）
@@ -63,7 +63,7 @@ private string _iniStripInlineComment(string s) {
     int i = 0;
     bool inQuote = false;
     char quoteChar = ' ';
-    while (i < s.size()) {
+    while (i < s.byteSize()) {
         char c = s[i];
         if (inQuote) {
             if (c == quoteChar) { inQuote = false; }
@@ -72,7 +72,7 @@ private string _iniStripInlineComment(string s) {
                 inQuote = true;
                 quoteChar = c;
             } else if (c == '#' || c == ';') {
-                return s.substr(0, i);
+                return s.byteSubstr(0, i);
             }
         }
         i = i + 1;
@@ -81,14 +81,14 @@ private string _iniStripInlineComment(string s) {
 }
 
 private string _iniStripQuotes(string s) {
-    if (s.size() >= 2) {
-        char first = s[0];
-        char last = s[s.size() - 1];
+    if (s.byteSize() >= 2) {
+        char first = (char)s.byteAt(0);
+        char last = (char)s.byteAt(s.byteSize() - 1);
         if (first == '"' && last == '"') {
-            return s.substr(1, s.size() - 2);
+            return s.byteSubstr(1, s.byteSize() - 2);
         }
         if (first == '\'' && last == '\'') {
-            return s.substr(1, s.size() - 2);
+            return s.byteSubstr(1, s.byteSize() - 2);
         }
     }
     return s;
@@ -375,40 +375,40 @@ IniFile parse(string text) {
     string currentSection = "";
 
     int i = 0;
-    int n = text.size();
+    int n = text.byteSize();
 
     while (i < n) {
         // 读一行
         int lineStart = i;
-        while (i < n && text[i] != '\n' && text[i] != '\r') {
+        while (i < n && (char)text.byteAt(i) != '\n' && (char)text.byteAt(i) != '\r') {
             i = i + 1;
         }
-        string line = text.substr(lineStart, i - lineStart);
+        string line = text.byteSubstr(lineStart, i - lineStart);
 
         // 跳过行尾的换行（\r\n 或 \n 或 \r）
-        if (i < n && text[i] == '\r') { i = i + 1; }
-        if (i < n && text[i] == '\n') { i = i + 1; }
+        if (i < n && (char)text.byteAt(i) == '\r') { i = i + 1; }
+        if (i < n && (char)text.byteAt(i) == '\n') { i = i + 1; }
 
         // 去行内注释，再 trim
         line = _iniStripInlineComment(line);
         line = _iniTrim(line);
 
         // 空行 / 注释
-        if (line.size() == 0) { continue; }
+        if (line.byteSize() == 0) { continue; }
         if (_iniIsComment(line)) { continue; }
 
         // Section 头 [name]
-        if (line[0] == '[') {
+        if ((char)line.byteAt(0) == '[') {
             int close = -1;
             int j = 1;
-            while (j < line.size()) {
-                if (line[j] == ']') { close = j; break; }
+            while (j < line.byteSize()) {
+                if ((char)line.byteAt(j) == ']') { close = j; break; }
                 j = j + 1;
             }
             if (close < 0) {
                 raise ValueException("INI: missing ']' in section header: " + line);
             }
-            string name = _iniTrim(line.substr(1, close - 1));
+            string name = _iniTrim(line.byteSubstr(1, close - 1));
             currentSection = name;
             if (!f.sections.contains(name)) {
                 f.sections.add(name, {});
@@ -419,8 +419,8 @@ IniFile parse(string text) {
         // key = value 或 key : value
         int sep = -1;
         int k = 0;
-        while (k < line.size()) {
-            if (line[k] == '=' || line[k] == ':') {
+        while (k < line.byteSize()) {
+            if ((char)line.byteAt(k) == '=' || (char)line.byteAt(k) == ':') {
                 sep = k;
                 break;
             }
@@ -430,8 +430,8 @@ IniFile parse(string text) {
             raise ValueException("INI: missing '=' or ':' in line: " + line);
         }
 
-        string key = _iniTrim(line.substr(0, sep));
-        string value = _iniTrim(line.substr(sep + 1, line.size() - sep - 1));
+        string key = _iniTrim(line.byteSubstr(0, sep));
+        string value = _iniTrim(line.byteSubstr(sep + 1, line.byteSize() - sep - 1));
 
         if (key.size() == 0) {
             raise ValueException("INI: empty key in line: " + line);

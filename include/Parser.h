@@ -147,7 +147,7 @@ public:
                     if (std::dynamic_pointer_cast<VariableDeclNode>(decl)){
                         program->add(std::make_shared<SemicolonNode>());
                     }
-                } else if (check(TokenType::Identifier) || check(TokenType::KwAwait)){
+                } else if (check(TokenType::Identifier) || check(TokenType::KwAwait) || check(TokenType::KwDelete) || check(TokenType::KwNew)){
                     program->add(parseExpressionStatement());
                 } else if (check(TokenType::KwInterface)){
                     auto cls = std::dynamic_pointer_cast<ClassNode>(parseClass(true));
@@ -309,7 +309,7 @@ public:
                 auto ret = std::make_shared<ReturnNode>(expr, retLine);
                 ret->inMain = true; // ??main ?return
                 program->add(ret);
-            } else if (check(TokenType::Identifier)){
+            } else if (check(TokenType::Identifier) || check(TokenType::KwDelete) || check(TokenType::KwNew)){
                 program->add(parseExpressionStatement());
             } else {
                 raise(EX_SYNTAX,
@@ -568,6 +568,9 @@ public:
                 if (_appendFriendInfo.count(hostCls->name)) continue;
                 AppendFriendInfo info;
                 info.allowAll = hostCls->allowAppendFriend;
+                info.perms = hostCls->appendFriendPermissions;
+                auto wc = info.perms.find("*");
+                if (wc != info.perms.end()) { info.hasWildcardPerm = true; info.wildcardPerm = wc->second; }
 
                 // ?+ ?public/private?
                 std::set<std::string> hostMemberNames;
@@ -1137,7 +1140,7 @@ public:
 
         const bool ownsRootScope = _typeScopeStack.empty();
         if (ownsRootScope) {
-            _typeScopeStack.emplace_back();
+            _typeScopeStack.emplace_back(); _accessorScopeStack.emplace_back();
             _constScopeStack.emplace_back();
 
             // ???
@@ -1153,10 +1156,16 @@ public:
                     actualType = "Reactive<" + actualType + ">";
                 }
 
-                for (const auto& name : vd->names) {
+                for (std::size_t vi = 0; vi < vd->names.size(); ++vi) {
+                    const std::string& name = vd->names[vi];
                     _typeScopeStack[0][name] = actualType;
                     if (vd->isConst) {
                         _constScopeStack[0].insert(name);
+                    }
+                    if (vi < vd->accessors.size() && vd->accessors[vi]) {
+                        _accessorScopeStack[0][name] = VarAccessBinding{
+                            vd->accessors[vi], "", false, false
+                        };
                     }
                 }
             }
@@ -1168,7 +1177,7 @@ public:
 
         if (ownsRootScope) {
             _constScopeStack.pop_back();
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
         }
     }
 
@@ -1595,12 +1604,22 @@ private:
         bool allowAll = false;
         std::set<std::string> methodFriends;   // Append ?
         std::set<std::string> memberFriends;   // ??
+        std::map<std::string, FriendPermission> perms; // explicit friend target -> read/write
+        bool hasWildcardPerm = false;
+        FriendPermission wildcardPerm;
     };
     std::map<std::string, AppendFriendInfo> _appendFriendInfo;
 
     std::string _currentAppendMethodName;   // ?typeCheck ?append ?
     // ??????`self.field = null` / `self.field = cond ? null : x` ?
     std::map<std::string, std::map<std::string, std::string>> _classFieldTypes;
+    struct VarAccessBinding {
+        std::shared_ptr<VarAccessSpec> spec;
+        std::string ownerClass;
+        bool isField = false;
+        bool isStatic = false;
+    };
+    std::map<std::string, std::map<std::string, VarAccessBinding>> _classFieldAccessors;
     // ??vox_mod_Code_window??
     std::map<std::string, std::set<std::string>> _namespaceMembers;
     std::set<std::string> _modifyFunctions; // ??modify ?
@@ -1611,6 +1630,11 @@ private:
     std::set<std::string> _genericFunctions;   // ??
     std::vector<std::map<std::string, std::string>> _typeScopeStack;
     std::vector<std::set<std::string>> _constScopeStack;   // ?const ?
+    std::vector<std::map<std::string, VarAccessBinding>> _accessorScopeStack;
+    std::shared_ptr<VarAccessSpec> _activeAccessorSpec;
+    std::string _activeAccessorVar;
+    bool _activeAccessorIsField = false;
+    bool _allowOmittedSemicolonBeforeRBrace = false;
     std::set<std::string> _voxFunctionNames;   // Vox ?
     std::set<std::string> _externFunctions;    // ?extern ?
     std::set<std::string> _definedFunctionNames;                // ??body ?
@@ -1726,6 +1750,10 @@ private:
     }
     void eat(TokenType type){
         if (check(type)){ advance(); return; }
+        if (type == TokenType::Semicolon && _allowOmittedSemicolonBeforeRBrace &&
+            check(TokenType::RBrace)) {
+            return;
+        }
         
         std::string found = tokenTypeName(current().type);
         // ??identifier?
@@ -2688,6 +2716,11 @@ private:
 
         if (auto call = std::dynamic_pointer_cast<CallNode>(n)){
             std::string name = callCalleeName(call->callee);
+
+            // Built-in Code.range()/rangeReverse() return FinalList<int>.
+            // Knowing their return type lets operator checking report a Vox
+            // diagnostic for e.g. `range(n) - 1` instead of leaking a g++ error.
+            if (name == "range" || name == "rangeReverse") return "FinalList<int>";
 
             if (!name.empty()){
                 auto it = _functionReturnTypes.find(name);
@@ -4842,15 +4875,17 @@ private:
             std::set<std::string> ms;
             std::set<std::string> ifs;
             std::map<std::string, std::string> ftypes;
+            std::map<std::string, VarAccessBinding> faccessors;
             // ?amespace ?
             std::string clsKey = nsName.empty()
                                ? cls->name
                                : (nsName + "::" + cls->name);
             for (const auto& f : cls->fields){
                 ms.insert(f.name);
+                faccessors[f.name] = VarAccessBinding{f.accessor, cls->name, true, f.isStatic};
                 if (!f.isStatic){
                     ifs.insert(f.name);
-                    ftypes[f.name] = f.typeName;
+                    ftypes[f.name] = f.isReactive ? ("Reactive<" + f.typeName + ">") : f.typeName;
                     // ??weak ?MemberAccessNode::toC ?lock
                     if (vox_is_weak_type(f.typeName)){
                         vox_register_weak_field(clsKey,    f.name);
@@ -4900,8 +4935,18 @@ private:
             if (ms.count("_del_")) {
                 vox_shared_types().insert(cls->name);
             }
+            {
+                bool hasInit = false, hasNew = false;
+                for (const auto& m : cls->methods) {
+                    if (m.isCtor) hasInit = true;
+                    if (m.name == "_new_") hasNew = true;
+                }
+                if (hasInit && !hasNew && vox_shared_types().count(cls->name))
+                    vox_shared_deferred_init_types().insert(cls->name);
+            }
             _classInstanceFields[cls->name] = ifs;
             _classFieldTypes[cls->name] = std::move(ftypes);
+            _classFieldAccessors[cls->name] = std::move(faccessors);
             return;
         }
         
@@ -5216,6 +5261,13 @@ private:
         for (const auto& kv : subParser._classFieldTypes){
             if (isPrivateClass(kv.first)) continue;
             auto& dst = _classFieldTypes[kv.first];
+            for (const auto& f : kv.second){
+                if (!dst.count(f.first)) dst[f.first] = f.second;
+            }
+        }
+        for (const auto& kv : subParser._classFieldAccessors){
+            if (isPrivateClass(kv.first)) continue;
+            auto& dst = _classFieldAccessors[kv.first];
             for (const auto& f : kv.second){
                 if (!dst.count(f.first)) dst[f.first] = f.second;
             }
@@ -6220,23 +6272,45 @@ private:
 
             if (check(TokenType::KwFriend)){
                 advance();
+                std::vector<std::string> friendNames;
                 if (check(TokenType::Mul)){
-                    advance();   // ?*
-                    cls->allowAppendFriend = true;
-                    eat(TokenType::Semicolon);
-                    currentAccess = "public";
-                    continue;
+                    advance();
+                    friendNames.push_back("*");
+                } else {
+                    do {
+                        if (!check(TokenType::Identifier)){
+                            raise(EX_SYNTAX, "Expected method name after 'friend'", current().line);
+                        }
+                        Token friendTok = advance();
+                        friendNames.push_back(friendTok.value);
+                    } while (match(TokenType::Comma));
                 }
-                // friend name1, name2;
-                do {
-                    if (!check(TokenType::Identifier)){
-                        raise(EX_SYNTAX, "Expected method name after 'friend'", current().line);
-                    }
-                    Token friendTok = advance();
-                    cls->appendFriendMethods.insert(friendTok.value);
-                    cls->appendFriendLocations[friendTok.value] = {friendTok.line, friendTok.col};
-                } while (match(TokenType::Comma));
+                FriendPermission perm;
+                if (match(TokenType::Colon)) {
+                    bool sawRead = false, sawWrite = false;
+                    do {
+                        if (!check(TokenType::Identifier)) {
+                            throwAtLine(EX_SYNTAX, "Expected 'read' or 'write' after ':' in friend declaration", current().line);
+                        }
+                        Token p = advance();
+                        if (p.value == "read") sawRead = true;
+                        else if (p.value == "write") sawWrite = true;
+                        else throwAtLine(EX_SYNTAX, "friend permission must be 'read' or 'write', got '" + p.value + "'", p.line);
+                    } while (match(TokenType::Comma));
+                    perm.read = sawRead;
+                    perm.write = sawWrite;
+                }
                 eat(TokenType::Semicolon);
+                for (const auto& fn : friendNames) {
+                    if (fn == "*") {
+                        cls->allowAppendFriend = true;
+                        cls->appendFriendPermissions["*"] = perm;
+                    } else {
+                        cls->appendFriendMethods.insert(fn);
+                        cls->appendFriendPermissions[fn] = perm;
+                        cls->appendFriendLocations[fn] = {current().line, current().col};
+                    }
+                }
                 currentAccess = "public";
                 continue;
             }
@@ -6511,6 +6585,7 @@ private:
                 f.isConst = isFieldConst;              // ?
                 f.typeName = returnType;
                 f.line = memName.line;
+                for (const auto& at : memberAttrs) if (at.name == "reactive") f.isReactive = true;
                 // ??weak "weak "
                 if (isFieldWeak) {
                     // ?ak 1?shared_ptr ?weak_ptr ?expired
@@ -6526,7 +6601,9 @@ private:
                 }
                 f.name = memName.value;
                 f.init = nullptr;
+                if (match(TokenType::Colon)) f.accessor = parseAccessorSpec(f.typeName, f.name);
                 // ??
+                checkAccessorConstraintConflict(f.name, f.accessor);
                 if (match(TokenType::ArrowRight)){
                     f.constraint = parseConstraint();
                 }
@@ -6545,13 +6622,16 @@ private:
                     Token n = advance();
                     ClassField f2;
                     f2.access = currentAccess;
+                    f2.isReactive = f.isReactive;
                     f2.isStatic = isStatic;
                     f2.isConst = isFieldConst;         // ?
                     f2.typeName = returnType;
                     f2.name = n.value;
                     f2.line = n.line;
                     f2.init = nullptr;
+                    if (match(TokenType::Colon)) f2.accessor = parseAccessorSpec(f2.typeName, f2.name);
                     // ??
+                    checkAccessorConstraintConflict(f2.name, f2.accessor);
                     if (match(TokenType::ArrowRight)){
                         f2.constraint = parseConstraint();
                     }
@@ -7284,8 +7364,15 @@ private:
                    || check(TokenType::KwSelf)
                    || check(TokenType::KwSuper)
                    || check(TokenType::KwOther)
-                   || check(TokenType::KwAwait)){
-            body->add(parseExpressionStatement());
+                   || check(TokenType::KwAwait)
+                   || check(TokenType::KwDelete)
+                   || check(TokenType::KwNew)){
+            int exprStmtCol = current().col;
+            AstNodePtr exprStmt = parseExpressionStatement();
+            if (auto an = std::dynamic_pointer_cast<AssignmentNode>(exprStmt)) {
+                if (an->col <= 0) an->col = exprStmtCol;
+            }
+            body->add(exprStmt);
         } else {
             raise(EX_SYNTAX,
                 "Expected statement, but encountered "
@@ -8537,6 +8624,12 @@ private:
             double v = std::stod(s);
             return std::make_shared<FloatNode>(v, isFloat32);
         }
+        if (token.type == TokenType::KwDelete){
+            advance();
+            AstNodePtr target = parsePostfix(parsePrimary());
+            return std::make_shared<DeleteNode>(target, token.line, token.col,
+                                                (int)token.value.size());
+        }
         if (token.type == TokenType::Identifier){
             if ((_knownClasses.count(token.value) > 0 || _knownInterfaces.count(token.value) > 0 || _templateParams.count(token.value) > 0)
                 && isLambdaAhead()){
@@ -8621,12 +8714,7 @@ private:
                 if (_inAppendContext) sn->isAppendSelf = true;
                 return sn;
             }
-            if (token.value == "other"){
-                if (!_inAppendContext){
-                    raise(EX_SYNTAX,
-                          "'other' can only be used inside 'Append class' block",
-                          token.line);
-                }
+            if (token.value == "other" && _inAppendContext){
                 return std::make_shared<OtherNode>();
             }
             if (token.value == "super"){
@@ -8653,12 +8741,10 @@ private:
         }
         if (token.type == TokenType::KwOther){
             advance();
-            if (!_inAppendContext){
-                raise(EX_SYNTAX,
-                      "'other' can only be used inside 'Append class' block",
-                      token.line);
-            }
-            return std::make_shared<OtherNode>();
+            if (_inAppendContext) return std::make_shared<OtherNode>();
+            // `other` is only contextual inside Append methods; elsewhere it
+            // is an ordinary identifier / local variable.
+            return makeVariableNode("other", token.line, token.col);
         }
         if (token.type == TokenType::KwSuper){
             advance();
@@ -8900,13 +8986,22 @@ private:
                         if (!check(TokenType::Identifier)) raise(EX_SYNTAX, "Expected var name", current().line);
                         Token nameTok = advance();
                         std::string name = nameTok.value;
-                        if (!check(TokenType::KwIn)) raise(EX_SYNTAX, "Expected 'in'", current().line);
-                        advance();
-                        AstNodePtr iterable = parseExpression();
-                        
                         std::string type = "?";
                         for (const auto& d : decls) if (d.name == name) type = d.type;
-                        vars.push_back({type, name, iterable});
+                        if (match(TokenType::KwIn)) {
+                            AstNodePtr iterable = parseExpression();
+                            vars.push_back({type, name, iterable});
+                        } else if (match(TokenType::Equal)) {
+                            AstNodePtr value = parseExpression();
+                            ForeachVar fv;
+                            fv.type = type; fv.name = name; fv.assignValue = value;
+                            fv.isAssignment = true;
+                            fv.line = nameTok.line; fv.col = nameTok.col;
+                            fv.len = (int)nameTok.value.size();
+                            vars.push_back(std::move(fv));
+                        } else {
+                            raise(EX_SYNTAX, "Expected 'in' or '='", current().line);
+                        }
                     } while (match(TokenType::Comma));
                     
                     eat(TokenType::RParen);
@@ -8916,10 +9011,20 @@ private:
                         std::string type = parseTypeName();
                         if (!check(TokenType::Identifier)) raise(EX_SYNTAX, "Expected var name", current().line);
                         Token nameTok = advance();
-                        if (!check(TokenType::KwIn)) raise(EX_SYNTAX, "Expected 'in'", current().line);
-                        advance();
-                        AstNodePtr iterable = parseExpression();
-                        vars.push_back({type, nameTok.value, iterable});
+                        if (match(TokenType::KwIn)) {
+                            AstNodePtr iterable = parseExpression();
+                            vars.push_back({type, nameTok.value, iterable});
+                        } else if (match(TokenType::Equal)) {
+                            AstNodePtr value = parseExpression();
+                            ForeachVar fv;
+                            fv.type = type; fv.name = nameTok.value; fv.assignValue = value;
+                            fv.isAssignment = true;
+                            fv.line = nameTok.line; fv.col = nameTok.col;
+                            fv.len = (int)nameTok.value.size();
+                            vars.push_back(std::move(fv));
+                        } else {
+                            raise(EX_SYNTAX, "Expected 'in' or '='", current().line);
+                        }
                     } while (match(TokenType::Comma));
                 }
 
@@ -8959,6 +9064,12 @@ private:
                 }
 
                 eat(TokenType::RBracket);
+                // The result expression is parsed before the `in` clauses, so
+                // resolveCalls (which fills constructor default arguments)
+                // runs before typeCheck.  Publish the comprehension variable
+                // types now so `new File(img)` sees img: string and receives
+                // File's default `useExecutionDir=false` argument.
+                for (const auto& v : vars) _parseVarTypes[v.name] = v.type;
                 return std::make_shared<ListCompNode>(expr, vars, condition, whileCond);
             }
 
@@ -9097,6 +9208,86 @@ private:
         return nullptr;
     }
 
+    void checkAccessorConstraintConflict(const std::string& varName,
+                                        const std::shared_ptr<VarAccessSpec>& accessor) {
+        if (!accessor) return;
+        if (!check(TokenType::ArrowRight)) return;
+        Token arrowTok = current();
+        throwAtPos(EX_TYPE,
+            "variable '" + varName + "' cannot combine read/write accessors with a constraint ('->'): "
+            "the accessor write conflicts with the constraint expression",
+            arrowTok.line, arrowTok.col, 2);
+    }
+
+    std::shared_ptr<VarAccessSpec> parseAccessorSpec(const std::string& typeName, const std::string& varName){
+        auto spec = std::make_shared<VarAccessSpec>();
+        spec->read = false;
+        spec->write = false;
+        bool sawRead = false, sawWrite = false;
+        while (true) {
+            if (!check(TokenType::Identifier)) {
+                raise(EX_SYNTAX, "Expected 'read' or 'write' in variable accessor list", current().line);
+            }
+            Token p = advance();
+            const bool isRead = (p.value == "read");
+            const bool isWrite = (p.value == "write");
+            if (!isRead && !isWrite) {
+                throwAtPos(EX_SYNTAX,
+                    "variable accessor must be 'read' or 'write', got '" + p.value + "'",
+                    p.line, p.col, (int)p.value.size());
+            }
+            if ((isRead && sawRead) || (isWrite && sawWrite)) {
+                throwAtPos(EX_NAME,
+                    "duplicate '" + p.value + "' accessor for variable '" + varName + "'",
+                    p.line, p.col, (int)p.value.size());
+            }
+            if (isRead) { sawRead = true; spec->read = true; spec->readLine = p.line; spec->readCol = p.col; }
+            else { sawWrite = true; spec->write = true; spec->writeLine = p.line; spec->writeCol = p.col; }
+
+            if (check(TokenType::LBrace)) {
+                auto body = std::make_shared<BlockNode>();
+                std::string oldVarType;
+                bool hadVarType = false;
+                auto vit = _parseVarTypes.find(varName);
+                if (vit != _parseVarTypes.end()) { oldVarType = vit->second; hadVarType = true; }
+                _parseVarTypes[varName] = typeName;
+                std::string oldValueType;
+                bool hadValueType = false;
+                if (isWrite) {
+                    auto vv = _parseVarTypes.find("value");
+                    if (vv != _parseVarTypes.end()) { oldValueType = vv->second; hadValueType = true; }
+                    _parseVarTypes["value"] = typeName;
+                }
+                bool oldAllowSemi = _allowOmittedSemicolonBeforeRBrace;
+                _allowOmittedSemicolonBeforeRBrace = true;
+                std::string oldFnReturn = _currentFnReturnType;
+                _currentFnReturnType = isRead ? typeName : "void";
+                parseBlockOrStatementInto(body);
+                _currentFnReturnType = oldFnReturn;
+                _allowOmittedSemicolonBeforeRBrace = oldAllowSemi;
+                if (isWrite) {
+                    if (hadValueType) _parseVarTypes["value"] = oldValueType;
+                    else _parseVarTypes.erase("value");
+                }
+                if (hadVarType) _parseVarTypes[varName] = oldVarType;
+                else _parseVarTypes.erase(varName);
+                if (isRead) spec->readBody = body;
+                else spec->writeBody = body;
+            }
+
+            if (check(TokenType::Comma) && peek(1).type == TokenType::Identifier &&
+                (peek(1).value == "read" || peek(1).value == "write")) {
+                advance();
+                continue;
+            }
+            break;
+        }
+        if (!spec->read && !spec->write) {
+            throwAtLine(EX_SYNTAX, "variable accessor list must contain 'read' or 'write'", current().line);
+        }
+        return spec;
+    }
+
     AstNodePtr parseDeclarationBody(bool isConst){
         bool isPriv = takePrivateFlag();
         // ??weak ?
@@ -9125,8 +9316,13 @@ private:
         Token nameTok = advance();
         std::vector<std::string> names { nameTok.value };
         std::vector<AstNodePtr> values;
+        std::vector<std::shared_ptr<VarAccessSpec>> accessors;
+        std::shared_ptr<VarAccessSpec> firstAccessor;
+        if (match(TokenType::Colon)) firstAccessor = parseAccessorSpec(typeName, nameTok.value);
+        accessors.push_back(firstAccessor);
 
         // ??
+        checkAccessorConstraintConflict(nameTok.value, firstAccessor);
         if (match(TokenType::ArrowRight)){
             ConstraintSet c = parseConstraint();
             registerConstraint(nameTok.value, c);
@@ -9145,6 +9341,10 @@ private:
         while (match(TokenType::Comma)){
             Token n = advance();
             names.push_back(n.value);
+            std::shared_ptr<VarAccessSpec> accessor;
+            if (match(TokenType::Colon)) accessor = parseAccessorSpec(typeName, n.value);
+            accessors.push_back(accessor);
+            checkAccessorConstraintConflict(n.value, accessor);
             if (match(TokenType::ArrowRight)){
                 ConstraintSet c = parseConstraint();
                 registerConstraint(n.value, c);
@@ -9156,6 +9356,7 @@ private:
             }
         }
         auto var = std::make_shared<VariableDeclNode>(typeName, names, values, isConst, nameTok.line);
+        var->accessors = accessors;
         var->sourceFile = _fileName;
         var->sourceLine = getLine(nameTok.line);
         {
@@ -9610,8 +9811,13 @@ private:
         bool isPriv = takePrivateFlag();
         std::vector<std::string> names { firstName };
         std::vector<AstNodePtr> values;
+        std::vector<std::shared_ptr<VarAccessSpec>> accessors;
+        std::shared_ptr<VarAccessSpec> firstAccessor;
+        if (match(TokenType::Colon)) firstAccessor = parseAccessorSpec(typeName, firstName);
+        accessors.push_back(firstAccessor);
 
         // ??
+        checkAccessorConstraintConflict(firstName, firstAccessor);
         if (match(TokenType::ArrowRight)){
             ConstraintSet c = parseConstraint();
             registerConstraint(firstName, c);
@@ -9642,8 +9848,12 @@ private:
             }
             Token n = advance();
             names.push_back(n.value);
+            std::shared_ptr<VarAccessSpec> accessor;
+            if (match(TokenType::Colon)) accessor = parseAccessorSpec(typeName, n.value);
+            accessors.push_back(accessor);
 
             // ??
+            checkAccessorConstraintConflict(n.value, accessor);
             if (match(TokenType::ArrowRight)){
                 ConstraintSet c = parseConstraint();
                 registerConstraint(n.value, c);
@@ -9664,6 +9874,7 @@ private:
         }
         advance();
         auto var = std::make_shared<VariableDeclNode>(typeName, names, values, isConst, _lastToken.line);
+        var->accessors = accessors;
         var->sourceFile = _fileName;
         var->sourceLine = getLine(_lastToken.line);
         var->isPrivate = isPriv;
@@ -10788,6 +10999,8 @@ private:
         } else if (auto n = std::dynamic_pointer_cast<DictLiteralNode>(node)){
             for (const auto& k : n->keys)   if (k) result.push_back(k);
             for (const auto& v : n->values) if (v) result.push_back(v);
+        } else if (auto n = std::dynamic_pointer_cast<DeleteNode>(node)){
+            if (n->target) result.push_back(n->target);
         } else if (auto n = std::dynamic_pointer_cast<BlockExprNode>(node)){
             // ?(stmt; expr) ?
             //   ?typeCheck?
@@ -10800,7 +11013,10 @@ private:
         } else if (auto n = std::dynamic_pointer_cast<ListCompNode>(node)){
             // ??/ ?/ when / while ?
             if (n->expr) result.push_back(n->expr);
-            for (const auto& v : n->vars) if (v.iterable) result.push_back(v.iterable);
+            for (const auto& v : n->vars) {
+                if (v.iterable) result.push_back(v.iterable);
+                if (v.assignValue) result.push_back(v.assignValue);
+            }
             if (n->condition) result.push_back(n->condition);
             if (n->whileCond) result.push_back(n->whileCond);
         } else if (auto n = std::dynamic_pointer_cast<BlockNode>(node)){
@@ -11814,6 +12030,44 @@ private:
         return "?";
     }
 
+    bool lookupAccessorBinding(const std::string& nameIn, VarAccessBinding& out) const {
+        std::string nm = nameIn;
+        static const std::string voxPrefix = "vox_g_";
+        if (nm.size() > voxPrefix.size() &&
+            nm.compare(0, voxPrefix.size(), voxPrefix) == 0) {
+            nm = nm.substr(voxPrefix.size());
+        }
+        for (auto it = _accessorScopeStack.rbegin(); it != _accessorScopeStack.rend(); ++it) {
+            auto f = it->find(nm);
+            if (f != it->end()) { out = f->second; return true; }
+        }
+        return false;
+    }
+
+    bool lookupClassAccessorBinding(const std::string& typeName, const std::string& field, VarAccessBinding& out) const {
+        std::string cls = typeName;
+        while (!cls.empty() && (cls.back() == '?' || cls.back() == '&')) cls.pop_back();
+        if (cls.rfind("weak ", 0) == 0) cls = cls.substr(5);
+        const std::size_t lt = cls.find('<');
+        if (lt != std::string::npos) cls = cls.substr(0, lt);
+        cls = lastTypeSegment(cls);
+        std::set<std::string> seen;
+        while (!cls.empty() && seen.insert(cls).second) {
+            auto it = _classFieldAccessors.find(cls);
+            if (it != _classFieldAccessors.end()) {
+                auto f = it->second.find(field);
+                if (f != it->second.end()) { out = f->second; return true; }
+            }
+            auto base = _classBaseMap.find(cls);
+            if (base == _classBaseMap.end()) break;
+            std::string b = base->second;
+            const std::size_t blt = b.find('<');
+            if (blt != std::string::npos) b = b.substr(0, blt);
+            cls = lastTypeSegment(b);
+        }
+        return false;
+    }
+
     // ??null
     bool isNullSafeType(const std::string& t) const {
         if (t.empty() || t == "?" || t == "any") return true;
@@ -11902,6 +12156,9 @@ private:
 
     std::string inferExprType(const AstNodePtr& node){
         if (!node) return "?";
+        if (std::dynamic_pointer_cast<DeleteNode>(node)) return "void";
+        if (auto sn = std::dynamic_pointer_cast<SelfSharedNode>(node))
+            return sn->appendSelf ? _currentAppendHostClass : _currentClassName;
 
         // ?OptUnwrapNode ?= ?'?'
         //   codegen ?vox::vox_opt_get(...)?
@@ -12094,6 +12351,11 @@ private:
         }
 
         if (auto n = std::dynamic_pointer_cast<CallNode>(node)){
+            // Built-in Code.range()/rangeReverse() return FinalList<int>.
+            if (callCalleeName(n->callee) == "range" ||
+                callCalleeName(n->callee) == "rangeReverse") {
+                return "FinalList<int>";
+            }
             // ?Reactive 1??API
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)){
                 if (m->member == "onChange") return "int";
@@ -12489,6 +12751,28 @@ private:
         }
 
         auto args = extractTypeArgs(expected);
+
+        if (expected.rfind("tuple<", 0) == 0 || expected.rfind("tuple[", 0) == 0 || expected.rfind("std::tuple<", 0) == 0) {
+            std::string actual = inferExprType(node);
+            auto tupleArgs = extractTypeArgs(expected);
+            bool singleTupleOk = tupleArgs.size() == 1 && isSingleTupleSource(line) &&
+                                 typeCompatible(actual, tupleArgs[0]);
+            if (!singleTupleOk && actual != "?" && actual != "any" &&
+                actual.rfind("tuple<", 0) != 0 && actual.rfind("std::tuple<", 0) != 0) {
+                std::string srcLine = getLine(line);
+                std::size_t eq = srcLine.rfind('=');
+                int tcol = 0, tlen = 1;
+                if (eq != std::string::npos) {
+                    std::size_t start = eq + 1;
+                    while (start < srcLine.size() && (srcLine[start] == ' ' || srcLine[start] == '\t')) ++start;
+                    std::size_t end = srcLine.size();
+                    while (end > start && (srcLine[end - 1] == ' ' || srcLine[end - 1] == '\t' ||
+                                           srcLine[end - 1] == ')' || srcLine[end - 1] == ';')) --end;
+                    tcol = (int)start; tlen = (int)(end - start);
+                }
+                throwTypeMismatch(actual, expected, line, tcol, tlen);
+            }
+        }
 
         if (auto dict = std::dynamic_pointer_cast<DictLiteralNode>(node)){
             checkDuplicateDictKeys(dict);
@@ -14574,7 +14858,7 @@ private:
         // ?`(Pipe p = ..., p)`
         //   ?
         if (auto n = std::dynamic_pointer_cast<DeclExprNode>(node)){
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
 
             for (const auto& d : n->decls){
@@ -14585,7 +14869,7 @@ private:
             n->resultType = inferExprType(n->result);
 
             _constScopeStack.pop_back();
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             return;
         }
 
@@ -14717,9 +15001,67 @@ private:
                 if (auto ix = std::dynamic_pointer_cast<IndexNode>(p.target)){
                     ix->isAssignmentTarget = true;
                 }
+                if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(p.target)){
+                    ma->isAssignmentTarget = true;
+                }
+                if (auto vn = std::dynamic_pointer_cast<VariableNode>(p.target)){
+                    vn->isAssignmentTarget = true;
+                }
                 if (p.target) typeCheckExpr(p.target);
+                if (p.op != "=") {
+                    if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(p.target)) {
+                        if (ma->accessor && !ma->accessorRaw && !ma->accessor->read) {
+                            throwAtPos(EX_NAME,
+                                "field '" + ma->member + "' is write-only: cannot read it in a compound assignment",
+                                ma->line, ma->col, (int)ma->member.size());
+                        }
+                    }
+                    if (auto vn = std::dynamic_pointer_cast<VariableNode>(p.target)) {
+                        if (vn->accessor && !vn->accessorRaw && !vn->accessor->read) {
+                            throwAtPos(EX_NAME,
+                                "variable '" + vn->name + "' is write-only: cannot read it in a compound assignment",
+                                vn->line, vn->col, (int)vn->name.size());
+                        }
+                    }
+                }
+                if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(p.target)){
+                    ma->isAssignmentTarget = false;
+                }
+                if (auto vn = std::dynamic_pointer_cast<VariableNode>(p.target)){
+                    vn->isAssignmentTarget = false;
+                }
                 if (p.value) typeCheckExpr(p.value);
                 checkConstTarget(p.target, p.line);
+
+                // write-only friend: assignment result may not be used as a value
+                if (_inAppendContext) {
+                    if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(p.target)) {
+                        if (std::dynamic_pointer_cast<OtherNode>(m->object)) {
+                            auto fit = _appendFriendInfo.find(_currentAppendHostClass);
+                            if (fit != _appendFriendInfo.end()) {
+                                bool explicitPerm = false;
+                                FriendPermission fp{true, true};
+                                std::string friendName;
+                                if (fit->second.hasWildcardPerm) {
+                                    explicitPerm = true; fp = fit->second.wildcardPerm; friendName = "*";
+                                } else {
+                                    auto mp = fit->second.perms.find(m->member);
+                                    if (mp != fit->second.perms.end()) { explicitPerm = true; fp = mp->second; friendName = m->member; }
+                                    else {
+                                        auto mm = fit->second.perms.find(_currentAppendMethodName);
+                                        if (mm != fit->second.perms.end()) { explicitPerm = true; fp = mm->second; friendName = _currentAppendMethodName; }
+                                    }
+                                }
+                                if (explicitPerm && !fp.read && fp.write) {
+                                    throwAtPos(EX_NAME,
+                                        "friend '" + friendName + "' is write-only: cannot use the result of assignment to '" +
+                                        m->member + "' inside Append method '" + _currentAppendMethodName + "'",
+                                        m->line, m->col, (int)m->member.size());
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // ??
                 std::string lhsType;
@@ -14738,6 +15080,9 @@ private:
                     if (std::dynamic_pointer_cast<SelfNode>(m->object) &&
                         !_currentClassName.empty()) {
                         ownerClass = _currentClassName;
+                    } else if (_inAppendContext &&
+                               std::dynamic_pointer_cast<OtherNode>(m->object)) {
+                        ownerClass = _currentAppendHostClass;
                     } else if (m->object) {
                         std::string objType = inferExprType(m->object);
                         while (!objType.empty() &&
@@ -14780,10 +15125,19 @@ private:
 
         // ??
         if (auto n = std::dynamic_pointer_cast<ListCompNode>(node)){
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             
-            for (const auto& v : n->vars) {
+            for (auto& v : n->vars) {
+                if (v.isAssignment) {
+                    // List-comp derived binding: Type name = expression.
+                    propagateListLiteralType(v.assignValue, v.type);
+                    propagateNullType(v.assignValue, v.type);
+                    typeCheckExpr(v.assignValue);
+                    checkExprAssignable(v.assignValue, v.type, v.line);
+                    _typeScopeStack.back()[v.name] = v.type; _accessorScopeStack.back()[v.name] = VarAccessBinding{};
+                    continue;
+                }
                 // ??ForeachNode ?iterable ?
                 //   ListLiteralNode / DictLiteralNode?[x] ?List<any>?
                 //   ?_current_() ?Any&dd() ?no matching function?
@@ -14797,7 +15151,7 @@ private:
                     }
                 }
                 typeCheckExpr(v.iterable);
-                _typeScopeStack.back()[v.name] = v.type;
+                _typeScopeStack.back()[v.name] = v.type; _accessorScopeStack.back()[v.name] = VarAccessBinding{};
             }
             
             typeCheckExpr(n->expr);
@@ -14812,14 +15166,14 @@ private:
             // ?7621?C++ ?
             n->targetType = "List<" + inferExprType(n->expr) + ">";
             
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
 
         // Lambda
         if (auto lam = std::dynamic_pointer_cast<LambdaNode>(node)){
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
 
             // ??constraint ?ConstraintSet?
@@ -14834,7 +15188,7 @@ private:
             }
 
             for (const auto& p : lam->params){
-                _typeScopeStack.back()[p.name] = p.type;
+                _typeScopeStack.back()[p.name] = p.type; _accessorScopeStack.back()[p.name] = VarAccessBinding{};
                 if (p.isConst) _constScopeStack.back().insert(p.name);  // ?
             }
             std::string savedRet = _semCurrentReturnType;
@@ -14843,7 +15197,7 @@ private:
                 for (const auto& s : lam->body->statements) typeCheckStmt(s);
             }
             _semCurrentReturnType = savedRet;
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -15031,6 +15385,42 @@ private:
                 }
             }
 
+            // Variable read/write accessors.
+            {
+                VarAccessBinding accBinding;
+                if (lookupAccessorBinding(nm, accBinding) && accBinding.spec) {
+                    const auto& sp = accBinding.spec;
+                    const bool isRaw = _activeAccessorSpec && sp == _activeAccessorSpec &&
+                                       _activeAccessorVar == nm && !_activeAccessorVar.empty();
+                    if (isRaw) {
+                        v->accessorRaw = true;
+                    } else if (v->isAssignmentTarget) {
+                        if (!sp->write) {
+                            throwAtPos(EX_NAME,
+                                "variable '" + nm + "' is read-only: cannot assign to it",
+                                v->line, v->col, (int)nm.size());
+                        }
+                        v->accessor = sp;
+                        v->accessorIsField = accBinding.isField;
+                        v->accessorIsStatic = accBinding.isStatic;
+                        v->accessorOwnerClass = accBinding.ownerClass;
+                    } else {
+                        if (!sp->read) {
+                            throwAtPos(EX_NAME,
+                                "variable '" + nm + "' is write-only: cannot read it",
+                                v->line, v->col, (int)nm.size());
+                        }
+                        if (sp->readBody) {
+                            v->accessor = sp;
+                            v->accessorIsField = accBinding.isField;
+                            v->accessorIsStatic = accBinding.isStatic;
+                            v->accessorUseGetter = true;
+                            v->accessorOwnerClass = accBinding.ownerClass;
+                        }
+                    }
+                }
+            }
+
             // ??foreach ?optional ?bool 71S1?
             //   ?_optionalLoopVarseCheck ?set ?
             if (inBoolContext && v->isOptionalLoopVar){
@@ -15042,6 +15432,18 @@ private:
 
         // ?
         if (auto n = std::dynamic_pointer_cast<CallNode>(node)){
+            // `self` in an argument position means the shared owner (e.g.
+            // bullets.add(self), bullets.remove(self)), not raw (*this).
+            for (auto& arg : n->args) {
+                if (auto sn = std::dynamic_pointer_cast<SelfNode>(arg)) {
+                    std::string cls = sn->isAppendSelf ? _currentAppendHostClass : _currentClassName;
+                    if (!cls.empty() && vox_is_shared_owned(cls))
+                        arg = std::make_shared<SelfSharedNode>(sn->isAppendSelf);
+                } else if (std::dynamic_pointer_cast<OtherNode>(arg) && _inAppendContext) {
+                    if (vox_is_shared_owned(_currentAppendHostClass))
+                        arg = std::make_shared<SelfSharedNode>(true);
+                }
+            }
             // ?SS?async Task ?then / get / ready ?
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)) {
                 if (m->member == "then" || m->member == "get" || m->member == "ready") {
@@ -15657,7 +16059,27 @@ private:
 
         // ???target
         if (auto n = std::dynamic_pointer_cast<PostIncrementNode>(node)){
+            auto vn = std::dynamic_pointer_cast<VariableNode>(n->target);
+            auto ma = std::dynamic_pointer_cast<MemberAccessNode>(n->target);
+            if (vn) vn->isAssignmentTarget = true;
+            if (ma) ma->isAssignmentTarget = true;
             typeCheckExpr(n->target);
+            if (vn) {
+                if (vn->accessor && !vn->accessorRaw && !vn->accessor->read) {
+                    throwAtPos(EX_NAME,
+                        "variable '" + vn->name + "' is write-only: cannot read it in an increment",
+                        vn->line, vn->col, (int)vn->name.size());
+                }
+                vn->isAssignmentTarget = false;
+            }
+            if (ma) {
+                if (ma->accessor && !ma->accessorRaw && !ma->accessor->read) {
+                    throwAtPos(EX_NAME,
+                        "field '" + ma->member + "' is write-only: cannot read it in an increment",
+                        ma->line, ma->col, (int)ma->member.size());
+                }
+                ma->isAssignmentTarget = false;
+            }
             checkConstTarget(n->target, n->line);   // ?
             return;
         }
@@ -15861,6 +16283,52 @@ private:
             typeCheckExpr(n->object);
             n->objectType = inferExprType(n->object);
 
+            // Field read/write accessors (instance and static class fields).
+            if (!std::dynamic_pointer_cast<SuperNode>(n->object)) {
+                std::string accType = n->objectType;
+                if (std::dynamic_pointer_cast<SelfNode>(n->object)) {
+                    accType = _currentClassName;
+                } else if (_inAppendContext && std::dynamic_pointer_cast<OtherNode>(n->object)) {
+                    accType = _currentAppendHostClass;
+                }
+                if (n->namespaceAccess) {
+                    accType.clear();
+                    if (auto ov = std::dynamic_pointer_cast<VariableNode>(n->object)) {
+                        if (_knownClasses.count(ov->name) || _knownClasses.count(lastTypeSegment(ov->name)))
+                            accType = ov->name;
+                    }
+                }
+                VarAccessBinding accBinding;
+                if (!accType.empty() &&
+                    lookupClassAccessorBinding(accType, n->member, accBinding) && accBinding.spec &&
+                    (!n->namespaceAccess || accBinding.isStatic)) {
+                    const auto& sp = accBinding.spec;
+                    const bool isRaw = _activeAccessorSpec && sp == _activeAccessorSpec &&
+                                       _activeAccessorIsField && _activeAccessorVar == n->member &&
+                                       std::dynamic_pointer_cast<SelfNode>(n->object);
+                    if (isRaw) {
+                        n->accessorRaw = true;
+                    } else if (n->isAssignmentTarget) {
+                        if (!sp->write) {
+                            throwAtPos(EX_NAME,
+                                "field '" + n->member + "' is read-only: cannot assign to it",
+                                n->line, n->col, (int)n->member.size());
+                        }
+                        n->accessor = sp;
+                    } else {
+                        if (!sp->read) {
+                            throwAtPos(EX_NAME,
+                                "field '" + n->member + "' is write-only: cannot read it",
+                                n->line, n->col, (int)n->member.size());
+                        }
+                        if (sp->readBody) {
+                            n->accessor = sp;
+                            n->accessorUseGetter = true;
+                        }
+                    }
+                }
+            }
+
             // ??object ?optional?
             if (!n->objectType.empty() && n->objectType.back() == '?'){
                 // ?object ?VariableNode ?needsDeref17?
@@ -15893,46 +16361,74 @@ private:
                     // ?append ???
                     if (_appendMethods.count(_currentAppendHostClass) &&
                         _appendMethods[_currentAppendHostClass].count(n->member)){
-                        throwAtLine(EX_NAME,
+                        throwAtPos(EX_NAME,
                             "'" + n->member + "' is an Append method, not a member of '" +
                             _currentAppendHostClass + "'.\n"
                             "  Use 'self." + n->member + "()' or '" + n->member +
                             "()' to call it; 'other' can only access members of the "
                             "host class.",
-                            n->line);
+                            n->line, n->col, (int)n->member.size());
                     }
-                    throwAtLine(EX_NAME,
+                    throwAtPos(EX_NAME,
                         "class '" + _currentAppendHostClass +
                         "' has no member named '" + n->member + "'",
-                        n->line);
+                            n->line, n->col, (int)n->member.size());
                 }
 
-                // 2) ???public / friend
+                // 2) public / friend / read-write permissions
                 bool friendAllowed = false;
                 auto fit = _appendFriendInfo.find(_currentAppendHostClass);
-                if (fit != _appendFriendInfo.end()){
-                    if (fit->second.allowAll){
+                bool isWrite = n->isAssignmentTarget;
+                if (fit != _appendFriendInfo.end()) {
+                    const auto& fi = fit->second;
+                    bool explicitPerm = false;
+                    FriendPermission fp{true, true};
+                    std::string friendName;
+                    if (fi.hasWildcardPerm) {
+                        explicitPerm = true; fp = fi.wildcardPerm; friendName = "*";
+                    } else {
+                        auto mp = fi.perms.find(n->member);
+                        if (mp != fi.perms.end()) { explicitPerm = true; fp = mp->second; friendName = n->member; }
+                        else {
+                            auto mm = fi.perms.find(_currentAppendMethodName);
+                            if (mm != fi.perms.end()) { explicitPerm = true; fp = mm->second; friendName = _currentAppendMethodName; }
+                        }
+                    }
+                    if (explicitPerm) {
+                        if (isWrite && !fp.write) {
+                            throwAtPos(EX_NAME,
+                                "friend '" + friendName + "' is read-only: cannot assign to '" +
+                                n->member + "' inside Append method '" + _currentAppendMethodName + "'",
+                            n->line, n->col, (int)n->member.size());
+                        }
+                        if (!isWrite && !fp.read) {
+                            throwAtPos(EX_NAME,
+                                "friend '" + friendName + "' is write-only: cannot read '" +
+                                n->member + "' inside Append method '" + _currentAppendMethodName + "'",
+                            n->line, n->col, (int)n->member.size());
+                        }
                         friendAllowed = true;
-                    } else if (fit->second.methodFriends.count(_currentAppendMethodName) > 0){
-                        friendAllowed = true;
-                    } else if (fit->second.memberFriends.count(n->member) > 0){
-                        friendAllowed = true;
+                    } else {
+                        friendAllowed = fi.allowAll || fi.methodFriends.count(_currentAppendMethodName) > 0 ||
+                                        fi.memberFriends.count(n->member) > 0;
                     }
                 }
                 if (!friendAllowed){
                     auto pit = _classPublicMembers.find(_currentAppendHostClass);
                     if (pit != _classPublicMembers.end() && pit->second.count(n->member) == 0){
-                        throwAtLine(EX_NAME,
+                        throwAtPos(EX_NAME,
                             "cannot access non-public member '" + n->member +
                             "' of class '" + _currentAppendHostClass +
                             "' inside 'Append class' block" +
                             (fit != _appendFriendInfo.end()
                                 ? " (this Append method is not in the friend list)"
                                 : ""),
-                            n->line);
+                            n->line, n->col, (int)n->member.size());
                     }
                 }
             }
+
+            // ??Aect ?VariableNode            }
 
             // ??Aect ?VariableNode ?namespace ?+ ?
             if (auto v = std::dynamic_pointer_cast<VariableNode>(n->object)){
@@ -16215,15 +16711,90 @@ private:
         //   ?
         //   ??int t = 5; t * 2)?
         //     ?stmts + last?lambda ?
+        if (std::dynamic_pointer_cast<SelfSharedNode>(node)) return;
+
+        if (auto n = std::dynamic_pointer_cast<DeleteNode>(node)) {
+            if (!n->target) return;
+            const bool selfTarget = std::dynamic_pointer_cast<SelfNode>(n->target) != nullptr;
+            const bool otherTarget = std::dynamic_pointer_cast<OtherNode>(n->target) != nullptr;
+            std::string cls;
+            if (selfTarget) {
+                cls = _inAppendContext ? _currentAppendHostClass : _currentClassName;
+            } else if (otherTarget) {
+                cls = _currentAppendHostClass;
+            } else {
+                typeCheckExpr(n->target);
+                std::string tt = inferExprType(n->target);
+                while (!tt.empty() && (tt.back() == '?' || tt.back() == '&')) tt.pop_back();
+                auto lt = tt.find('<');
+                if (lt != std::string::npos) tt = tt.substr(0, lt);
+                auto ns = tt.rfind("::");
+                cls = (ns == std::string::npos) ? tt : tt.substr(ns + 2);
+            }
+            auto cm = _classMembers.find(cls);
+            if (cls.empty() || cls == "?" || cm == _classMembers.end() || !cm->second.count("_del_")) {
+                throwAtPos(EX_TYPE,
+                    "cannot delete '" + cls + "': class does not define a _del_ destructor",
+                    n->line, n->col, n->len);
+            }
+            const bool direct = selfTarget || otherTarget;
+            if (!direct) {
+                if (!vox_is_shared_owned(cls)) {
+                    throwAtPos(EX_TYPE,
+                        "cannot delete value of class '" + cls + "': only shared-owned classes with _del_ can be deleted",
+                        n->line, n->col, n->len);
+                }
+                if (!std::dynamic_pointer_cast<VariableNode>(n->target) &&
+                    !std::dynamic_pointer_cast<MemberAccessNode>(n->target) &&
+                    !std::dynamic_pointer_cast<IndexNode>(n->target)) {
+                    throwAtPos(EX_TYPE,
+                        "'delete' expects a variable, field, index, self, or other as its target",
+                        n->line, n->col, n->len);
+                }
+                n->sharedTarget = true;
+            }
+            return;
+        }
+
         if (auto n = std::dynamic_pointer_cast<BlockExprNode>(node)){
+            auto checkLastAssignmentResult = [&](const AstNodePtr& lastNode) {
+                if (!lastNode || !_inAppendContext) return;
+                auto as = std::dynamic_pointer_cast<AssignmentNode>(lastNode);
+                if (!as) return;
+                auto m = std::dynamic_pointer_cast<MemberAccessNode>(as->target);
+                if (!m || !std::dynamic_pointer_cast<OtherNode>(m->object)) return;
+                auto fit = _appendFriendInfo.find(_currentAppendHostClass);
+                if (fit == _appendFriendInfo.end()) return;
+                bool explicitPerm = false;
+                FriendPermission fp{true, true};
+                std::string friendName;
+                if (fit->second.hasWildcardPerm) {
+                    explicitPerm = true; fp = fit->second.wildcardPerm; friendName = "*";
+                } else {
+                    auto mp = fit->second.perms.find(m->member);
+                    if (mp != fit->second.perms.end()) { explicitPerm = true; fp = mp->second; friendName = m->member; }
+                    else {
+                        auto mm = fit->second.perms.find(_currentAppendMethodName);
+                        if (mm != fit->second.perms.end()) { explicitPerm = true; fp = mm->second; friendName = _currentAppendMethodName; }
+                    }
+                }
+                if (explicitPerm && !fp.read && fp.write) {
+                    throwAtPos(EX_NAME,
+                        "friend '" + friendName + "' is write-only: cannot use the result of assignment to '" +
+                        m->member + "' inside Append method '" + _currentAppendMethodName + "'",
+                        m->line, m->col, (int)m->member.size());
+                }
+            };
             if (n->stmts){
-                _typeScopeStack.push_back({});
+                _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
                 _constScopeStack.push_back({});
                 for (const auto& s : n->stmts->statements) typeCheckStmt(s);
+                checkLastAssignmentResult(n->last);
                 if (n->last) typeCheckExpr(n->last);
-                _typeScopeStack.pop_back();
+                _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
                 _constScopeStack.pop_back();
             } else if (n->last){
+                checkLastAssignmentResult(n->last);
                 typeCheckExpr(n->last);
             }
             return;
@@ -16276,6 +16847,14 @@ private:
                 if (pos != std::string::npos) shortNs = nsPath.substr(pos + 2);
                 else                          shortNs = nsPath;
                 return lookup(shortNs);
+            }
+            // other.field inside an Append method
+            if (_inAppendContext && std::dynamic_pointer_cast<OtherNode>(m->object)) {
+                auto fit = _classFieldTypes.find(_currentAppendHostClass);
+                if (fit != _classFieldTypes.end()) {
+                    auto ft = fit->second.find(m->member);
+                    if (ft != fit->second.end()) return ft->second;
+                }
             }
             // obj.field?obj ?
             if (auto ov = std::dynamic_pointer_cast<VariableNode>(m->object)){
@@ -16395,6 +16974,56 @@ private:
             if (a[i].isVariadic != b[i].isVariadic) return false;
         }
         return true;
+    }
+
+    void typeCheckAccessorBody(const std::string& varName,
+                               const std::string& typeName,
+                               const std::shared_ptr<VarAccessSpec>& sp,
+                               bool isField,
+                               const std::string& ownerClass) {
+        if (!sp) return;
+        auto checkOne = [&](const AstNodePtr& body, bool isWrite) {
+            if (!body) return;
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
+            _constScopeStack.push_back({});
+            if (isWrite) {
+                _typeScopeStack.back()["value"] = typeName;
+                _accessorScopeStack.back()["value"] = VarAccessBinding{};
+            }
+            std::string savedRet = _semCurrentReturnType;
+            _semCurrentReturnType = isWrite ? "void" : typeName;
+            std::shared_ptr<VarAccessSpec> savedSpec = _activeAccessorSpec;
+            std::string savedVar = _activeAccessorVar;
+            bool savedField = _activeAccessorIsField;
+            _activeAccessorSpec = sp;
+            _activeAccessorVar = varName;
+            _activeAccessorIsField = isField;
+            typeCheckStmt(body);
+            _activeAccessorSpec = savedSpec;
+            _activeAccessorVar = savedVar;
+            _activeAccessorIsField = savedField;
+            _semCurrentReturnType = savedRet;
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
+            _constScopeStack.pop_back();
+        };
+        if (sp->readBody) {
+            bool hasValueReturn = false;
+            std::function<void(const AstNodePtr&)> scan = [&](const AstNodePtr& nd) {
+                if (!nd) return;
+                if (auto r = std::dynamic_pointer_cast<ReturnNode>(nd)) {
+                    if (r->expression) hasValueReturn = true;
+                }
+                for (const auto& c : getChildren(nd)) scan(c);
+            };
+            scan(sp->readBody);
+            if (!hasValueReturn) {
+                throwAtLine(EX_TYPE,
+                    "read accessor for variable '" + varName + "' must return a value",
+                    sp->readLine > 0 ? sp->readLine : 1);
+            }
+            checkOne(sp->readBody, false);
+        }
+        if (sp->writeBody) checkOne(sp->writeBody, true);
     }
 
     void typeCheckStmt(const AstNodePtr& node){
@@ -16569,6 +17198,9 @@ private:
 
                 // X1111?
                 _typeScopeStack.back()[name] = actualType;
+                _accessorScopeStack.back()[name] = VarAccessBinding{
+                    (i < n->accessors.size() ? n->accessors[i] : nullptr), "", false, false
+                };
                 if (n->isConst){
                     _constScopeStack.back().insert(name);
                 }
@@ -16618,6 +17250,11 @@ private:
                         propagateNullType(n->values[i], n->typeName);
                         checkExprAssignable(n->values[i], n->typeName, n->line);
                     }
+                }
+            }
+            for (std::size_t i = 0; i < n->names.size(); ++i) {
+                if (i < n->accessors.size() && n->accessors[i]) {
+                    typeCheckAccessorBody(n->names[i], n->typeName, n->accessors[i], false, "");
                 }
             }
             return;
@@ -16859,7 +17496,7 @@ private:
                     }
                 }
             }
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
 
             // ??
@@ -17026,7 +17663,7 @@ private:
 
             for (const auto& p : n->params){
                 _typeScopeStack.back()[p.name] =
-                    p.isVariadic ? ("List<" + p.type + ">") : p.type;
+                    p.isVariadic ? ("List<" + p.type + ">") : p.type; _accessorScopeStack.back()[p.name] = VarAccessBinding{};
                 if (p.isConst) _constScopeStack.back().insert(p.name);
 
                 if (p.defaultValue) {
@@ -17048,7 +17685,7 @@ private:
                 _templateParams.erase(p);
             }
 
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -17065,11 +17702,11 @@ private:
                 _inAppendContext = true;
                 _currentAppendHostClass = n->name;
 
-                _typeScopeStack.push_back({});
+                _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
                 _constScopeStack.push_back({});
 
                 for (const auto& m : n->methods){
-                    _typeScopeStack.push_back({});
+                    _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
                     _constScopeStack.push_back({});
 
                     std::string savedRet = _semCurrentReturnType;
@@ -17080,7 +17717,7 @@ private:
 
                     for (const auto& p : m.params){
                         _typeScopeStack.back()[p.name] =
-                            p.isVariadic ? ("List<" + p.type + ">") : p.type;
+                            p.isVariadic ? ("List<" + p.type + ">") : p.type; _accessorScopeStack.back()[p.name] = VarAccessBinding{};
                         if (p.isConst) _constScopeStack.back().insert(p.name);
 
                         if (p.defaultValue) {
@@ -17101,11 +17738,11 @@ private:
                     }
                     _semCurrentReturnType = savedRet;
                     _currentAppendMethodName = savedAppendMethod;   // ??
-                    _typeScopeStack.pop_back();
+                    _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
                     _constScopeStack.pop_back();
                 }
 
-                _typeScopeStack.pop_back();
+                _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
                 _constScopeStack.pop_back();
 
                 _currentClassName = savedCls2;
@@ -17114,7 +17751,7 @@ private:
                 return;
             }
 
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
 
             std::string savedCls = _currentClassName;   // ?
@@ -17135,6 +17772,9 @@ private:
                                               f.line > 0 ? f.line : n->line, f.name);
                 }
                 _typeScopeStack.back()[f.name] = f.typeName;
+                _accessorScopeStack.back()[f.name] = VarAccessBinding{
+                    f.accessor, n->name, true, f.isStatic
+                };
                 if (f.isConst) _constScopeStack.back().insert(f.name);
                 if (f.init){
                     propagateListLiteralType(f.init, f.typeName);   // ?
@@ -17142,11 +17782,16 @@ private:
                     typeCheckExpr(f.init);
                 }
             }
+            for (const auto& f : n->fields){
+                if (f.accessor) {
+                    typeCheckAccessorBody(f.name, f.typeName, f.accessor, true, n->name);
+                }
+            }
             for (const auto& m : n->methods){
                 checkMoveOnlySignature(m.params, m.returnType,
                                        n->line, n->name + "." + m.name);
 
-                _typeScopeStack.push_back({});
+                _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
                 _constScopeStack.push_back({});
 
                 // ??const ?
@@ -17161,7 +17806,7 @@ private:
 
                 for (const auto& p : m.params){
                     _typeScopeStack.back()[p.name] =
-                        p.isVariadic ? ("List<" + p.type + ">") : p.type;
+                        p.isVariadic ? ("List<" + p.type + ">") : p.type; _accessorScopeStack.back()[p.name] = VarAccessBinding{};
                     if (p.isConst) _constScopeStack.back().insert(p.name);
 
                     if (p.defaultValue) {
@@ -17179,7 +17824,7 @@ private:
 
                 _semCurrentReturnType = savedRet;
                 _currentConstMethod = savedConstMethod;
-                _typeScopeStack.pop_back();
+                _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
                 _constScopeStack.pop_back();
             }
 
@@ -17188,7 +17833,7 @@ private:
             }
 
             _currentClassName = savedCls;               // ??
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -17199,22 +17844,22 @@ private:
                 return;
             }
             // ?namespace ??
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             _nsDepth++;
             for (const auto& s : ns->statements) typeCheckStmt(s);
             _nsDepth--;
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
         if (std::dynamic_pointer_cast<ExternBlockNode>(node)) return;
 
         if (auto n = std::dynamic_pointer_cast<BlockNode>(node)){
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             for (const auto& s : n->statements) typeCheckStmt(s);
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -17227,23 +17872,23 @@ private:
         }
 
         if (auto n = std::dynamic_pointer_cast<TryNode>(node)){
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             if (n->tryBody) typeCheckStmt(n->tryBody);
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             for (const auto& c : n->catches){
-                _typeScopeStack.push_back({});
+                _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
                 _constScopeStack.push_back({});
-                _typeScopeStack.back()[c.variableName] = c.exceptionType;
+                _typeScopeStack.back()[c.variableName] = c.exceptionType; _accessorScopeStack.back()[c.variableName] = VarAccessBinding{};
                 if (c.body) typeCheckStmt(c.body);
-                _typeScopeStack.pop_back();
+                _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
                 _constScopeStack.pop_back();
             }
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             if (n->finallyBody) typeCheckStmt(n->finallyBody);
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -17252,7 +17897,7 @@ private:
         if (auto n = std::dynamic_pointer_cast<SwitchNode>(node)){
             if (n->expr) typeCheckExpr(n->expr);
 
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             _semSwitchDepth++;
             for (const auto& c : n->cases){
@@ -17261,7 +17906,7 @@ private:
                 if (c.body)  typeCheckStmt(c.body);
             }
             _semSwitchDepth--;
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -17288,17 +17933,17 @@ private:
             }
             typeCheckExpr(n->init);
 
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
 
             std::string vt = n->typeName.empty() ? "?" : n->typeName;
             if (!n->varName.empty()) {
-                _typeScopeStack.back()[n->varName] = vt;
+                _typeScopeStack.back()[n->varName] = vt; _accessorScopeStack.back()[n->varName] = VarAccessBinding{};
             }
 
             if (n->body) typeCheckStmt(n->body);
 
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -17338,7 +17983,7 @@ private:
 
         // ================= ForNode =================
         if (auto n = std::dynamic_pointer_cast<ForNode>(node)){
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             if (n->init) typeCheckStmt(n->init);
             if (n->cond) typeCheckExpr(n->cond);
@@ -17346,14 +17991,14 @@ private:
             _semLoopDepth++;                                // ?
             if (n->body) typeCheckStmt(n->body);
             _semLoopDepth--;                                // ?
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
 
         // ================= ForeachNode =================
         if (auto n = std::dynamic_pointer_cast<ForeachNode>(node)){
-            _typeScopeStack.push_back({});
+            _typeScopeStack.push_back({}); _accessorScopeStack.push_back({});
             _constScopeStack.push_back({});
             for (const auto& v : n->vars){
                 if (v.iterable) {
@@ -17368,12 +18013,12 @@ private:
                     
                     typeCheckExpr(v.iterable);
                 }
-                _typeScopeStack.back()[v.name] = v.type;
+                _typeScopeStack.back()[v.name] = v.type; _accessorScopeStack.back()[v.name] = VarAccessBinding{};
             }
             _semLoopDepth++;                                // ?
             if (n->body) typeCheckStmt(n->body);
             _semLoopDepth--;                                // ?
-            _typeScopeStack.pop_back();
+            _typeScopeStack.pop_back(); _accessorScopeStack.pop_back();
             _constScopeStack.pop_back();
             return;
         }
@@ -17558,6 +18203,12 @@ private:
                 if (auto ix = std::dynamic_pointer_cast<IndexNode>(n->target)){
                     ix->isAssignmentTarget = true;
                 }
+                if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(n->target)){
+                    ma->isAssignmentTarget = true;
+                }
+                if (auto vn = std::dynamic_pointer_cast<VariableNode>(n->target)){
+                    vn->isAssignmentTarget = true;
+                }
                 // ??C++ ?
                 if (std::dynamic_pointer_cast<CallNode>(n->target)){
                     throwAtLine(EX_VALUE, "cannot assign to a function call", n->line);
@@ -17570,6 +18221,55 @@ private:
                 lhsType = lookupVarType(n->name);
             } else if (n->target){
                 lhsType = computeAssignTargetType(n->target);
+            }
+
+            // Variable/field accessor checks for this assignment.
+            if (!n->name.empty()) {
+                VarAccessBinding accB;
+                if (lookupAccessorBinding(n->name, accB) && accB.spec) {
+                    const auto& sp = accB.spec;
+                    std::string plain = n->name;
+                    if (plain.size() > 6 && plain.compare(0, 6, "vox_g_") == 0)
+                        plain = plain.substr(6);
+                    const bool isRaw = _activeAccessorSpec && sp == _activeAccessorSpec &&
+                                       _activeAccessorVar == plain && !_activeAccessorVar.empty();
+                    if (isRaw) {
+                        n->accessorRaw = true;
+                    } else {
+                        if (!sp->write) {
+                            throwAtPos(EX_NAME,
+                                "variable '" + plain + "' is read-only: cannot assign to it",
+                                n->line, n->col > 0 ? n->col : 1, (int)plain.size());
+                        }
+                        if (n->isCompound && !sp->read) {
+                            throwAtPos(EX_NAME,
+                                "variable '" + plain + "' is write-only: cannot read it in a compound assignment",
+                                n->line, n->col > 0 ? n->col : 1, (int)plain.size());
+                        }
+                        n->accessor = sp;
+                        n->accessorIsField = accB.isField;
+                        n->accessorIsStatic = accB.isStatic;
+                        n->accessorOwnerClass = accB.ownerClass;
+                    }
+                }
+            } else if (n->target) {
+                if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(n->target)) {
+                    if (ma->accessor && !ma->accessorRaw) {
+                        if (n->isCompound && !ma->accessor->read) {
+                            throwAtPos(EX_NAME,
+                                "field '" + ma->member + "' is write-only: cannot read it in a compound assignment",
+                                ma->line, ma->col, (int)ma->member.size());
+                        }
+                    }
+                } else if (auto vn = std::dynamic_pointer_cast<VariableNode>(n->target)) {
+                    if (vn->accessor && !vn->accessorRaw) {
+                        if (n->isCompound && !vn->accessor->read) {
+                            throwAtPos(EX_NAME,
+                                "variable '" + vn->name + "' is write-only: cannot read it in a compound assignment",
+                                vn->line, vn->col, (int)vn->name.size());
+                        }
+                    }
+                }
             }
 
             if (n->value){
@@ -17658,9 +18358,6 @@ private:
 
                     if (lhsType == "char" && actual == "string"){
                         n->value = std::make_shared<CastNode>("char", n->value, nullptr, n->line);
-                    } else if (lhsType.rfind("tuple<", 0) == 0 &&
-                               actual.rfind("tuple<", 0) != 0){
-                        n->value = std::make_shared<CastNode>(lhsType, n->value, nullptr, n->line);
                     }
 
                     checkExprAssignable(n->value, lhsType, n->line);
@@ -17704,7 +18401,35 @@ private:
                 if (auto ix = std::dynamic_pointer_cast<IndexNode>(p.target)){
                     ix->isAssignmentTarget = true;
                 }
+                if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(p.target)){
+                    ma->isAssignmentTarget = true;
+                }
+                if (auto vn = std::dynamic_pointer_cast<VariableNode>(p.target)){
+                    vn->isAssignmentTarget = true;
+                }
                 if (p.target) typeCheckExpr(p.target);
+                if (p.op != "=") {
+                    if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(p.target)) {
+                        if (ma->accessor && !ma->accessorRaw && !ma->accessor->read) {
+                            throwAtPos(EX_NAME,
+                                "field '" + ma->member + "' is write-only: cannot read it in a compound assignment",
+                                ma->line, ma->col, (int)ma->member.size());
+                        }
+                    }
+                    if (auto vn = std::dynamic_pointer_cast<VariableNode>(p.target)) {
+                        if (vn->accessor && !vn->accessorRaw && !vn->accessor->read) {
+                            throwAtPos(EX_NAME,
+                                "variable '" + vn->name + "' is write-only: cannot read it in a compound assignment",
+                                vn->line, vn->col, (int)vn->name.size());
+                        }
+                    }
+                }
+                if (auto ma = std::dynamic_pointer_cast<MemberAccessNode>(p.target)){
+                    ma->isAssignmentTarget = false;
+                }
+                if (auto vn = std::dynamic_pointer_cast<VariableNode>(p.target)){
+                    vn->isAssignmentTarget = false;
+                }
                 if (p.value) typeCheckExpr(p.value);
                 checkConstTarget(p.target, p.line);
 

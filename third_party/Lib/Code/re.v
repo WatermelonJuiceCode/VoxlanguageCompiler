@@ -260,10 +260,10 @@ class Regex {
         List<List<RToken>> branches = {};
         List<RToken> curBranch = {};
         int i = startIdx;
-        int n = self.pattern.size();
+        int n = self.pattern.byteSize();
 
         while (i < n) {
-            char c = self.pattern[i];
+            char c = (char)self.pattern.byteAt(i);
 
             if (c == ')') {
                 branches.add(curBranch);
@@ -286,20 +286,20 @@ class Regex {
                 bool isNamed = false;
                 int specialType = 0;   // 0=普通, 1=(?=), 2=(?!)
 
-                if (i < n && self.pattern[i] == '?') {
+                if (i < n && (char)self.pattern.byteAt(i) == '?') {
                     i = i + 1;
-                    if (i < n && self.pattern[i] == '<') {
+                    if (i < n && (char)self.pattern.byteAt(i) == '<') {
                         i = i + 1;
-                        while (i < n && self.pattern[i] != '>') {
-                            groupName = groupName + string(self.pattern[i]);
+                        while (i < n && (char)self.pattern.byteAt(i) != '>') {
+                            groupName = groupName + string((char)self.pattern.byteAt(i));
                             i = i + 1;
                         }
                         if (i < n) { i = i + 1; }
                         isNamed = true;
-                    } else if (i < n && self.pattern[i] == '=') {
+                    } else if (i < n && (char)self.pattern.byteAt(i) == '=') {
                         i = i + 1;
                         specialType = 1;
-                    } else if (i < n && self.pattern[i] == '!') {
+                    } else if (i < n && (char)self.pattern.byteAt(i) == '!') {
                         i = i + 1;
                         specialType = 2;
                     }
@@ -341,16 +341,16 @@ class Regex {
             } else if (c == '[') {
                 i = i + 1;
                 tok.type = RTOK_CLASS;
-                if (i < n && self.pattern[i] == '^') {
+                if (i < n && (char)self.pattern.byteAt(i) == '^') {
                     tok.negate = true;
                     i = i + 1;
                 }
                 string set = "";
-                while (i < n && self.pattern[i] != ']') {
+                while (i < n && (char)self.pattern.byteAt(i) != ']') {
                     int cpLo = -1;
                     string bytesLo = "";
-                    if (self.pattern[i] == '\\' && i + 1 < n) {
-                        char esc = self.pattern[i + 1];
+                    if ((char)self.pattern.byteAt(i) == '\\' && i + 1 < n) {
+                        char esc = (char)self.pattern.byteAt(i + 1);
                         if (esc == 'u' && i + 5 < n) {
                             cpLo = self._hex4(self.pattern, i + 2);
                             bytesLo = self._cpToUtf8(cpLo);
@@ -369,10 +369,10 @@ class Regex {
                             cpLo = self._utf8Decode(bytesLo, 0);
                         }
                     } else {
-                        int charLen = self._utf8CharLen(self.pattern[i]);
+                        int charLen = self._utf8CharLen((char)self.pattern.byteAt(i));
                         int k = 0;
                         while (k < charLen && i + k < n) {
-                            bytesLo = bytesLo + string(self.pattern[i + k]);
+                            bytesLo = bytesLo + string((char)self.pattern.byteAt(i + k));
                             k = k + 1;
                         }
                         i = i + charLen;
@@ -380,13 +380,13 @@ class Regex {
                     }
 
                     if (i + 1 < n
-                        && self.pattern[i] == '-'
-                        && self.pattern[i + 1] != ']') {
+                        && (char)self.pattern.byteAt(i) == '-'
+                        && (char)self.pattern.byteAt(i + 1) != ']') {
                         int j = i + 1;
                         int cpHi = -1;
                         bool rangeInvalid = false;
-                        if (self.pattern[j] == '\\' && j + 1 < n) {
-                            char esc = self.pattern[j + 1];
+                        if ((char)self.pattern.byteAt(j) == '\\' && j + 1 < n) {
+                            char esc = (char)self.pattern.byteAt(j + 1);
                             if (esc == 'u' && j + 5 < n) {
                                 cpHi = self._hex4(self.pattern, j + 2);
                                 j = j + 6;
@@ -394,22 +394,22 @@ class Regex {
                                        || esc == 's' || esc == 'S') {
                                 rangeInvalid = true;
                             } else {
-                                int charLen = self._utf8CharLen(self.pattern[j + 1]);
+                                int charLen = self._utf8CharLen((char)self.pattern.byteAt(j + 1));
                                 string bytesHi = "";
                                 int k = 0;
                                 while (k < charLen && j + 1 + k < n) {
-                                    bytesHi = bytesHi + string(self.pattern[j + 1 + k]);
+                                    bytesHi = bytesHi + string((char)self.pattern.byteAt(j + 1 + k));
                                     k = k + 1;
                                 }
                                 cpHi = self._utf8Decode(bytesHi, 0);
                                 j = j + 1 + charLen;
                             }
                         } else {
-                            int charLen = self._utf8CharLen(self.pattern[j]);
+                            int charLen = self._utf8CharLen((char)self.pattern.byteAt(j));
                             string bytesHi = "";
                             int k = 0;
                             while (k < charLen && j + k < n) {
-                                bytesHi = bytesHi + string(self.pattern[j + k]);
+                                bytesHi = bytesHi + string((char)self.pattern.byteAt(j + k));
                                 k = k + 1;
                             }
                             cpHi = self._utf8Decode(bytesHi, 0);
@@ -441,7 +441,7 @@ class Regex {
                     tok.ch    = '\\';
                     tok.chars = "\\";
                 } else {
-                    char esc = self.pattern[i];
+                    char esc = (char)self.pattern.byteAt(i);
                     if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W'
                         || esc == 's' || esc == 'S') {
                         tok.type   = RTOK_CLASS;
@@ -478,7 +478,7 @@ class Regex {
                 string chBytes = "";
                 int k = 0;
                 while (k < charLen && i + k < n) {
-                    chBytes = chBytes + string(self.pattern[i + k]);
+                    chBytes = chBytes + string((char)self.pattern.byteAt(i + k));
                     k = k + 1;
                 }
                 i = i + charLen;
@@ -489,29 +489,29 @@ class Regex {
 
             // ---- 重复修饰符 ----
             if (i < n) {
-                char rep = self.pattern[i];
+                char rep = (char)self.pattern.byteAt(i);
                 if (rep == '*') {
                     tok.minRep = 0;
                     tok.maxRep = -1;
                     i = i + 1;
-                    if (i < n && self.pattern[i] == '?') { tok.lazy = true; i = i + 1; }
+                    if (i < n && (char)self.pattern.byteAt(i) == '?') { tok.lazy = true; i = i + 1; }
                 } else if (rep == '+') {
                     tok.minRep = 1;
                     tok.maxRep = -1;
                     i = i + 1;
-                    if (i < n && self.pattern[i] == '?') { tok.lazy = true; i = i + 1; }
+                    if (i < n && (char)self.pattern.byteAt(i) == '?') { tok.lazy = true; i = i + 1; }
                 } else if (rep == '?') {
                     tok.minRep = 0;
                     tok.maxRep = 1;
                     i = i + 1;
-                    if (i < n && self.pattern[i] == '?') { tok.lazy = true; i = i + 1; }
+                    if (i < n && (char)self.pattern.byteAt(i) == '?') { tok.lazy = true; i = i + 1; }
                 } else if (rep == '{') {
                     int save = i;
                     i = i + 1;
                     int v1 = 0;
                     bool hasDigit1 = false;
-                    while (i < n && self.pattern[i] >= '0' && self.pattern[i] <= '9') {
-                        v1 = v1 * 10 + (int(self.pattern[i]) - int('0'));
+                    while (i < n && (char)self.pattern.byteAt(i) >= '0' && (char)self.pattern.byteAt(i) <= '9') {
+                        v1 = v1 * 10 + (int((char)self.pattern.byteAt(i)) - int('0'));
                         i = i + 1;
                         hasDigit1 = true;
                     }
@@ -519,9 +519,9 @@ class Regex {
                         i = save;
                     } else {
                         bool ok = false;
-                        if (i < n && self.pattern[i] == ',') {
+                        if (i < n && (char)self.pattern.byteAt(i) == ',') {
                             i = i + 1;
-                            if (i < n && self.pattern[i] == '}') {
+                            if (i < n && (char)self.pattern.byteAt(i) == '}') {
                                 i = i + 1;
                                 tok.minRep = v1;
                                 tok.maxRep = -1;
@@ -529,26 +529,26 @@ class Regex {
                             } else {
                                 int v2 = 0;
                                 bool hasDigit2 = false;
-                                while (i < n && self.pattern[i] >= '0' && self.pattern[i] <= '9') {
-                                    v2 = v2 * 10 + (int(self.pattern[i]) - int('0'));
+                                while (i < n && (char)self.pattern.byteAt(i) >= '0' && (char)self.pattern.byteAt(i) <= '9') {
+                                    v2 = v2 * 10 + (int((char)self.pattern.byteAt(i)) - int('0'));
                                     i = i + 1;
                                     hasDigit2 = true;
                                 }
-                                if (hasDigit2 && i < n && self.pattern[i] == '}') {
+                                if (hasDigit2 && i < n && (char)self.pattern.byteAt(i) == '}') {
                                     i = i + 1;
                                     tok.minRep = v1;
                                     tok.maxRep = v2;
                                     ok = true;
                                 }
                             }
-                        } else if (i < n && self.pattern[i] == '}') {
+                        } else if (i < n && (char)self.pattern.byteAt(i) == '}') {
                             i = i + 1;
                             tok.minRep = v1;
                             tok.maxRep = v1;
                             ok = true;
                         }
                         if (ok) {
-                            if (i < n && self.pattern[i] == '?') {
+                            if (i < n && (char)self.pattern.byteAt(i) == '?') {
                                 tok.lazy = true;
                                 i = i + 1;
                             }
@@ -638,8 +638,8 @@ class Regex {
     private int _hex4(string s, int off) {
         int v = 0;
         int k = 0;
-        while (k < 4 && off + k < s.size()) {
-            char h = s[off + k];
+        while (k < 4 && off + k < s.byteSize()) {
+            char h = (char)s.byteAt(off + k);
             int d = -1;
             if (h >= '0' && h <= '9')      { d = int(h) - int('0'); }
             else if (h >= 'a' && h <= 'f') { d = int(h) - int('a') + 10; }
@@ -672,25 +672,25 @@ class Regex {
     }
 
     private int _utf8Decode(string s, int off) {
-        if (off >= s.size()) { return -1; }
-        int b0 = int(s[off]) & 0xFF;
+        if (off >= s.byteSize()) { return -1; }
+        int b0 = int((char)s.byteAt(off)) & 0xFF;
         if ((b0 & 0x80) == 0) { return b0; }
         if ((b0 & 0xE0) == 0xC0) {
-            if (off + 1 >= s.size()) { return b0; }
-            int b1 = int(s[off + 1]) & 0x3F;
+            if (off + 1 >= s.byteSize()) { return b0; }
+            int b1 = int((char)s.byteAt(off + 1)) & 0x3F;
             return ((b0 & 0x1F) << 6) | b1;
         }
         if ((b0 & 0xF0) == 0xE0) {
-            if (off + 2 >= s.size()) { return b0; }
-            int b1 = int(s[off + 1]) & 0x3F;
-            int b2 = int(s[off + 2]) & 0x3F;
+            if (off + 2 >= s.byteSize()) { return b0; }
+            int b1 = int((char)s.byteAt(off + 1)) & 0x3F;
+            int b2 = int((char)s.byteAt(off + 2)) & 0x3F;
             return ((b0 & 0x0F) << 12) | (b1 << 6) | b2;
         }
         if ((b0 & 0xF8) == 0xF0) {
-            if (off + 3 >= s.size()) { return b0; }
-            int b1 = int(s[off + 1]) & 0x3F;
-            int b2 = int(s[off + 2]) & 0x3F;
-            int b3 = int(s[off + 3]) & 0x3F;
+            if (off + 3 >= s.byteSize()) { return b0; }
+            int b1 = int((char)s.byteAt(off + 1)) & 0x3F;
+            int b2 = int((char)s.byteAt(off + 2)) & 0x3F;
+            int b3 = int((char)s.byteAt(off + 3)) & 0x3F;
             return ((b0 & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3;
         }
         return b0;
@@ -799,7 +799,7 @@ class Regex {
         // ---- 普通 token 重复 ----
         int maxCount = tok.maxRep;
         if (maxCount < 0) {
-            maxCount = s.size() - sIdx + 1;
+            maxCount = s.byteSize() - sIdx + 1;
         }
 
         if (tok.lazy) {
@@ -867,7 +867,7 @@ class Regex {
             return false;
         }
         if (tok.type == RTOK_ANCHOR_E) {
-            if (sIdx == s.size()) { return true; }
+            if (sIdx == s.byteSize()) { return true; }
             return false;
         }
 
@@ -875,10 +875,10 @@ class Regex {
             bool leftWord  = false;
             bool rightWord = false;
             if (sIdx > 0) {
-                leftWord = self._isWordChar(s[sIdx - 1]);
+                leftWord = self._isWordChar((char)s.byteAt(sIdx - 1));
             }
-            if (sIdx < s.size()) {
-                rightWord = self._isWordChar(s[sIdx]);
+            if (sIdx < s.byteSize()) {
+                rightWord = self._isWordChar((char)s.byteAt(sIdx));
             }
             bool isBoundary = (leftWord != rightWord);
             if (tok.negate) {
@@ -927,10 +927,10 @@ class Regex {
             int ge = self._gEnd[gi];
             if (gs < 0 || ge < 0 || ge < gs) { return false; }
             int refLen = ge - gs;
-            if (sIdx + refLen > s.size()) { return false; }
+            if (sIdx + refLen > s.byteSize()) { return false; }
             int k = 0;
             while (k < refLen) {
-                if (s[gs + k] != s[sIdx + k]) { return false; }
+                if ((char)s.byteAt(gs + k) != (char)s.byteAt(sIdx + k)) { return false; }
                 k = k + 1;
             }
             consumed = refLen;
@@ -961,11 +961,11 @@ class Regex {
             return false;
         }
 
-        if (sIdx >= s.size()) {
+        if (sIdx >= s.byteSize()) {
             return false;
         }
 
-        char c = s[sIdx];
+        char c = (char)s.byteAt(sIdx);
 
         if (tok.type == RTOK_ANY) {
             // 默认不匹配换行（与大多数正则引擎一致）
@@ -975,15 +975,15 @@ class Regex {
         }
 
         if (tok.type == RTOK_CHAR) {
-            int len = tok.chars.size();
+            int len = tok.chars.byteSize();
             if (len == 0) {
                 if (c == tok.ch) { consumed = 1; return true; }
                 return false;
             }
-            if (sIdx + len > s.size()) { return false; }
+            if (sIdx + len > s.byteSize()) { return false; }
             int k = 0;
             while (k < len) {
-                if (tok.chars[k] != s[sIdx + k]) { return false; }
+                if ((char)tok.chars.byteAt(k) != (char)s.byteAt(sIdx + k)) { return false; }
                 k = k + 1;
             }
             consumed = len;
@@ -994,14 +994,14 @@ class Regex {
             int charLen = self._utf8CharLen(c);
             bool inSet = false;
             int i = 0;
-            while (i < tok.chars.size()) {
-                int setCharLen = self._utf8CharLen(tok.chars[i]);
-                if (i + setCharLen <= tok.chars.size()
-                    && sIdx + setCharLen <= s.size()) {
+            while (i < tok.chars.byteSize()) {
+                int setCharLen = self._utf8CharLen((char)tok.chars.byteAt(i));
+                if (i + setCharLen <= tok.chars.byteSize()
+                    && sIdx + setCharLen <= s.byteSize()) {
                     bool match = true;
                     int k = 0;
                     while (k < setCharLen) {
-                        if (tok.chars[i + k] != s[sIdx + k]) { match = false; break; }
+                        if ((char)tok.chars.byteAt(i + k) != (char)s.byteAt(sIdx + k)) { match = false; break; }
                         k = k + 1;
                     }
                     if (match) { inSet = true; break; }
@@ -1034,7 +1034,7 @@ class Regex {
         self._gStart[0] = 0;
         int end = 0;
         if (!self._matchTokens(self.tokens, 0, s, 0, ref end)) { return false; }
-        if (end != s.size()) { return false; }
+        if (end != s.byteSize()) { return false; }
         self._gEnd[0] = end;
         return true;
     }
@@ -1049,7 +1049,7 @@ class Regex {
     -/
     public bool search(string s) {
         int start = 0;
-        while (start <= s.size()) {
+        while (start <= s.byteSize()) {
             self._resetGroups();
             self._gStart[0] = start;
             int end = 0;
@@ -1062,19 +1062,30 @@ class Regex {
         return false;
     }
 
+    // 字节位置 → 字符下标（对外的 start/end/find 都用字符下标，和 String.size() 一致）
+    private int _charIndex(string s, int bytePos) {
+        int n = 0;
+        int i = 0;
+        while (i < bytePos && i < s.byteSize()) {
+            i = i + self._utf8CharLen((char)s.byteAt(i));
+            n = n + 1;
+        }
+        return n;
+    }
+
     /-
     Index where the first match starts, or -1 when there is none.
     第一处匹配的起始下标，没有匹配时返回 -1。
     -/
     public int find(string s) {
         int start = 0;
-        while (start <= s.size()) {
+        while (start <= s.byteSize()) {
             self._resetGroups();
             self._gStart[0] = start;
             int end = 0;
             if (self._matchTokens(self.tokens, 0, s, start, ref end)) {
                 self._gEnd[0] = end;
-                return start;
+                return self._charIndex(s, start);
             }
             start = start + 1;
         }
@@ -1090,7 +1101,7 @@ class Regex {
     public FinalList<Match> findMatches(string s) {
         FinalList<Match> result = {};
         int start = 0;
-        while (start <= s.size()) {
+        while (start <= s.byteSize()) {
             self._resetGroups();
             self._gStart[0] = start;
             int end = 0;
@@ -1098,8 +1109,8 @@ class Regex {
                 self._gEnd[0] = end;
 
                 Match m = new Match();
-                m.start = start;
-                m.end   = end;
+                m.start = self._charIndex(s, start);
+                m.end   = self._charIndex(s, end);
 
                 int gi = 0;
                 while (gi < self._gStart.size()) {
@@ -1109,7 +1120,7 @@ class Regex {
                         string sub = "";
                         int j = gs;
                         while (j < ge) {
-                            sub = sub + string(s[j]);
+                            sub = sub + string((char)s.byteAt(j));
                             j = j + 1;
                         }
                         m.groups.add(sub);
@@ -1163,7 +1174,7 @@ class Regex {
     private string _expandReplacement(string replacement, string s) {
         string out = "";
         int i = 0;
-        int n = replacement.size();
+        int n = replacement.byteSize();
         while (i < n) {
             char c = replacement[i];
             if (c == '$' && i + 1 < n) {
@@ -1176,7 +1187,7 @@ class Regex {
                         if (gs >= 0 && ge >= 0 && ge >= gs) {
                             int j = gs;
                             while (j < ge) {
-                                out = out + string(s[j]);
+                                out = out + string((char)s.byteAt(j));
                                 j = j + 1;
                             }
                         }
@@ -1199,7 +1210,7 @@ class Regex {
                             if (gs >= 0 && ge >= 0 && ge >= gs) {
                                 int k = gs;
                                 while (k < ge) {
-                                    out = out + string(s[k]);
+                                    out = out + string((char)s.byteAt(k));
                                     k = k + 1;
                                 }
                             }
@@ -1227,7 +1238,7 @@ class Regex {
     public string replaceAll(string s, string replacement) {
         string result = "";
         int start = 0;
-        while (start <= s.size()) {
+        while (start <= s.byteSize()) {
             self._resetGroups();
             self._gStart[0] = start;
             int end = 0;
@@ -1235,16 +1246,16 @@ class Regex {
                 self._gEnd[0] = end;
                 result = result + self._expandReplacement(replacement, s);
                 if (end == start) {
-                    if (start < s.size()) {
-                        result = result + string(s[start]);
+                    if (start < s.byteSize()) {
+                        result = result + string((char)s.byteAt(start));
                     }
                     start = start + 1;
                 } else {
                     start = end;
                 }
             } else {
-                if (start < s.size()) {
-                    result = result + string(s[start]);
+                if (start < s.byteSize()) {
+                    result = result + string((char)s.byteAt(start));
                 }
                 start = start + 1;
             }
@@ -1265,7 +1276,7 @@ class Regex {
         string result = "";
         int start = 0;
         bool done = false;
-        while (start <= s.size()) {
+        while (start <= s.byteSize()) {
             self._resetGroups();
             self._gStart[0] = start;
             int end = 0;
@@ -1274,16 +1285,16 @@ class Regex {
                 result = result + self._expandReplacement(replacement, s);
                 done = true;
                 if (end == start) {
-                    if (start < s.size()) {
-                        result = result + string(s[start]);
+                    if (start < s.byteSize()) {
+                        result = result + string((char)s.byteAt(start));
                     }
                     start = start + 1;
                 } else {
                     start = end;
                 }
             } else {
-                if (start < s.size()) {
-                    result = result + string(s[start]);
+                if (start < s.byteSize()) {
+                    result = result + string((char)s.byteAt(start));
                 }
                 start = start + 1;
             }

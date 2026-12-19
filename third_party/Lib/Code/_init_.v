@@ -83,6 +83,7 @@ FinalList<int> rangeReverse(int start, int end, int step=1) {
 
 // ---- extern 声明一组 C 风格标准库函数 ----
 extern {
+    string vox_file_resolve_path(string path, bool useExecutionDir);
     bool  vox_file_exists(string path);
     bool  vox_file_is_dir(string path);
     bool  vox_file_is_file(string path);
@@ -103,6 +104,7 @@ extern {
     void   vox_file_write_bytes(string path, List<int> bytes);
 
     FinalList<string> vox_file_read_lines(string path);
+    int vox_file_line_count(string path);
     List<char>        vox_file_read_chars(string path);
     List<int>         vox_file_read_bytes(string p);
 
@@ -137,6 +139,7 @@ writing, copying and deleting things on disk.
 class File {
     private string filePath;
     private bool _isNull;
+    private bool _useExecutionDir;
 
     /-
     Creates an empty `File` object that does not point at any path yet.
@@ -146,6 +149,7 @@ class File {
     public self _init_() {
         self.filePath = "";
         self._isNull = false;
+        self._useExecutionDir = false;
     }
 
     /-
@@ -159,8 +163,10 @@ class File {
     参数：
      - path (string)：要包装的文件或目录路径
     -/
-    public self _init_(string path) {
+    public self _init_(string path, bool useExecutionDir=false) {
         self.filePath = path;
+        self._useExecutionDir = useExecutionDir;
+        self._isNull = false;
     }
 
     /-
@@ -195,6 +201,17 @@ class File {
     }
 
     /-
+    返回按当前模式解析后的真实路径（默认按 .v 源文件目录；useExecutionDir=true 时按运行目录）。
+    -/
+    public string resolvedPath() {
+        return vox_file_resolve_path(self.filePath, self._useExecutionDir);
+    }
+
+    private string _ioPath() {
+        return vox_file_resolve_path(self.filePath, self._useExecutionDir);
+    }
+
+    /-
     Checks whether the file or directory exists on disk; resources bundled inside the
     executable count as existing too.
 
@@ -211,7 +228,7 @@ class File {
         if (vox_is_bundled_resource(self.filePath)) {
             return true;
         }
-        return vox_file_exists(self.filePath);
+        return vox_file_exists(self._ioPath());
     }
 
     /-
@@ -230,7 +247,7 @@ class File {
         if (vox_is_bundled_resource(self.filePath)) {
             return vox_read_bundled_text(self.filePath);
         }
-        return vox_file_read_all(self.filePath);
+        return vox_file_read_all(self._ioPath());
     }
 
     /-
@@ -249,7 +266,7 @@ class File {
         if (vox_is_bundled_resource(self.filePath)) {
             return vox_read_bundled_bytes(self.filePath);
         }
-        return vox_file_read_bytes(self.filePath);
+        return vox_file_read_bytes(self._ioPath());
     }
 
     /-
@@ -264,7 +281,7 @@ class File {
      - bool：是目录时为 true
     -/
     public bool isDir() {
-        return vox_file_is_dir(self.filePath);
+        return vox_file_is_dir(self._ioPath());
     }
 
     /-
@@ -279,7 +296,7 @@ class File {
      - bool：是普通文件时为 true
     -/
     public bool isFile() {
-        return vox_file_is_file(self.filePath);
+        return vox_file_is_file(self._ioPath());
     }
 
     /-
@@ -298,7 +315,20 @@ class File {
             // 简单粗暴一点：如果打包了，读出来算长度
             return vox_read_bundled_text(self.filePath).size();
         }
-        return vox_file_size(self.filePath);
+        return vox_file_size(self._ioPath());
+    }
+
+    /-
+    Checks whether this file is missing or zero bytes long.
+    Returns:
+     - bool: true when the file does not exist or has size 0; directories return false
+
+    文件不存在或大小为 0 时返回 true；目录返回 false。
+    -/
+    public bool isEmpty() {
+        if (!self.isExists()) return true;
+        if (self.isDir()) return false;
+        return self.size() == 0;
     }
 
     /-
@@ -312,13 +342,28 @@ class File {
     返回：
      - FinalList<string>：每行一个元素
     -/
+    /-
+    Counts lines without keeping them all in memory.
+    Returns:
+     - int: number of lines in the file.
+
+    只统计行数，不把每一行都读进列表，适合几万行的大文件。
+    -/
+    public int lineCount() {
+        if (vox_is_bundled_resource(self.filePath)) {
+            string text = vox_read_bundled_text(self.filePath);
+            return text.split("\n").size();
+        }
+        return vox_file_line_count(self._ioPath());
+    }
+
     public FinalList<string> lines() {
         if (vox_is_bundled_resource(self.filePath)) {
             string text = vox_read_bundled_text(self.filePath);
             // 按 \n 切割（这里直接借用 String 的 split）
             return text.split("\n");
         }
-        return vox_file_read_lines(self.filePath);
+        return vox_file_read_lines(self._ioPath());
     }
 
     /-
@@ -327,7 +372,7 @@ class File {
     在这个路径创建一个空文件。
     -/
     public void create() {
-        vox_file_create(self.filePath);
+        vox_file_create(self._ioPath());
     }
 
     /-
@@ -336,7 +381,7 @@ class File {
     在当前路径创建单层目录（父目录需要已存在）。
     -/
     public void createDir() {
-        vox_file_create_dir(self.filePath);
+        vox_file_create_dir(self._ioPath());
     }
 
     /-
@@ -345,7 +390,7 @@ class File {
     创建目录以及沿途缺失的父目录，相当于 `mkdir -p`。
     -/
     public void createDirs() {
-        vox_file_create_dirs(self.filePath);
+        vox_file_create_dirs(self._ioPath());
     }
 
     /-
@@ -354,7 +399,7 @@ class File {
     删除当前路径的文件或目录。
     -/
     public void remove() {
-        vox_file_remove(self.filePath);
+        vox_file_remove(self._ioPath());
     }
 
     /-
@@ -369,7 +414,7 @@ class File {
      - newName (string)：新的名字或目标路径
     -/
     public void rename(string newName) {
-        vox_file_rename(self.filePath, newName);
+        vox_file_rename(self._ioPath(), vox_file_resolve_path(newName, self._useExecutionDir));
     }
 
     /-
@@ -384,7 +429,7 @@ class File {
      - dest (string)：复制到哪里
     -/
     public void copyFile(string dest) {
-        vox_file_copy_file(self.filePath, dest);
+        vox_file_copy_file(self._ioPath(), vox_file_resolve_path(dest, self._useExecutionDir));
     }
 
     /-
@@ -399,7 +444,7 @@ class File {
      - dest (string)：目标目录路径
     -/
     public void copyDir(string dest) {
-        vox_file_copy_dir(self.filePath, dest);
+        vox_file_copy_dir(self._ioPath(), vox_file_resolve_path(dest, self._useExecutionDir));
     }
 
     /-
@@ -414,7 +459,7 @@ class File {
      - text (string)：新的文件内容
     -/
     public void write(string text) {
-        vox_file_write_all(self.filePath, text);
+        vox_file_write_all(self._ioPath(), text);
     }
 
     /-
@@ -429,7 +474,7 @@ class File {
      - text (string)：要追加的内容
     -/
     public void append(string text) {
-        vox_file_append_all(self.filePath, text);
+        vox_file_append_all(self._ioPath(), text);
     }
 
     /-
@@ -444,7 +489,7 @@ class File {
      - bytes (List<int>)：要写入的字节值
     -/
     public void writeBytes(List<int> bytes) {
-        vox_file_write_bytes(self.filePath, bytes);
+        vox_file_write_bytes(self._ioPath(), bytes);
     }
 
     /-
@@ -459,7 +504,7 @@ class File {
      - List<char>：文件内容里的字符
     -/
     public List<char> chars() {
-        return vox_file_read_chars(self.filePath);
+        return vox_file_read_chars(self._ioPath());
     }
 }
 

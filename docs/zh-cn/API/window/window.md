@@ -294,13 +294,23 @@ if (window.keyDown(window.MOUSE_LEFT)) { /* 本帧点击左键 */ }
 if (window.pressed(window.MOUSE_LEFT))  { /* 左键按住（拖拽） */ }
 ```
 
-### 4.4 碰撞检测
+### 4.4 碰撞检测（独立模块）
+
+碰撞检测已经全部移出 `window` 核心，放到独立的 [window.collision](collision.md) 模块中。
+
+**必须显式导入**：
 
 ```vox
-window.isCollisionPointRect(px, py, rx, ry, rw, rh)
-window.isCollisionRectRect(x1, y1, w1, h1, x2, y2, w2, h2)
-window.isCollisionCircleCircle(x1, y1, r1, x2, y2, r2)
+using Code.window.collision;
 ```
+
+然后通过 `collision.` 调用：
+
+```vox
+collision.isCollisionPointRect(px, py, rx, ry, rw, rh)
+```
+
+`window.isCollisionPointRect`、`window.isCollisionRectRect`、`window.isCollisionCircleCircle` 在核心模块里已经不存在。完整列表（圆、椭圆、线段、三角形、胶囊体等）见 [collision.md](collision.md)。
 
 ---
 
@@ -347,6 +357,7 @@ window.Font f3 = new window.Font("C:/Windows/Fonts/msyh.ttc", 24);
 window.draw.rect(canvas, x, y, w, h, color, fill=true, thickness=1);
 window.draw.roundRect(canvas, x, y, w, h, radius, color, fill=true, thickness=1);
 window.draw.circle(canvas, cx, cy, radius, color, fill=true, thickness=1);
+window.draw.ellipse(canvas, cx, cy, rx, ry, color, fill=true, thickness=1);
 window.draw.line(canvas, x1, y1, x2, y2, color, thickness=1);
 window.draw.triangle(canvas, (x1, y1), (x2, y2), (x3, y3), color, fill, thickness=3);
 ```
@@ -356,6 +367,7 @@ window.draw.triangle(canvas, (x1, y1), (x2, y2), (x3, y3), color, fill, thicknes
 | `rect` | 矩形 |
 | `roundRect` | 圆角矩形（`radius` 为圆角半径） |
 | `circle` | 圆（`cx, cy` 是圆心） |
+| `ellipse` | 椭圆（`x, y` 是中心，`rx, ry` 是水平和垂直半径） |
 | `line` | 直线 |
 | `triangle` | 三角形（三个点是 `tuple[int, int]`） |
 | `text` | 文本，见下 |

@@ -175,6 +175,7 @@ private:
             {"CanAppend", TokenType::KwCanAppend},
             {"Append",    TokenType::KwAppend},
             {"friend",    TokenType::KwFriend},
+            {"delete",    TokenType::KwDelete},
             {"async",     TokenType::KwAsync},
             {"await",     TokenType::KwAwait},
         };

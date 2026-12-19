@@ -15,9 +15,7 @@ const string BASE64_URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 
 // 取字节的无符号值
 private int _byteAt(string s, int i) {
-    int b = int(s[i]);
-    if (b < 0) { b = b + 256; }
-    return b;
+    return s.byteAt(i);
 }
 
 private int _base64Index(string chars, char c) {
@@ -32,7 +30,7 @@ private int _base64Index(string chars, char c) {
 private string _base64EncodeWith(string s, string chars, bool padding) {
     string result = "";
     int i = 0;
-    int n = s.size();
+    int n = s.byteSize();
 
     while (i + 2 < n) {
         int b0 = _byteAt(s, i);
@@ -200,7 +198,7 @@ string HEX_UPPER = "0123456789ABCDEF";
 private string _hexEncodeWith(string s, string chars) {
     string result = "";
     int i = 0;
-    while (i < s.size()) {
+    while (i < s.byteSize()) {
         int b = _byteAt(s, i);
         result = result + string(chars[(b >> 4) & 0x0F]);
         result = result + string(chars[b & 0x0F]);
@@ -312,14 +310,14 @@ string urlEncode(string s) {
     string result = "";
     string hex = HEX_UPPER;
     int i = 0;
-    while (i < s.size()) {
-        char c = s[i];
-        if (_isUrlSafe(c)) {
+    while (i < s.byteSize()) {
+        int b = s.byteAt(i);
+        char c = char(b);
+        if (b < 0x80 && _isUrlSafe(c)) {
             result = result + string(c);
-        } else if (c == ' ') {
+        } else if (b == ' ') {
             result = result + "+";
         } else {
-            int b = _byteAt(s, i);
             result = result + "%";
             result = result + string(hex[(b >> 4) & 0x0F]);
             result = result + string(hex[b & 0x0F]);
@@ -346,12 +344,12 @@ string urlEncodePath(string s) {
     string result = "";
     string hex = HEX_UPPER;
     int i = 0;
-    while (i < s.size()) {
-        char c = s[i];
-        if (_isUrlSafe(c) || c == '/') {
+    while (i < s.byteSize()) {
+        int b = s.byteAt(i);
+        char c = char(b);
+        if (b < 0x80 && (_isUrlSafe(c) || c == '/')) {
             result = result + string(c);
         } else {
-            int b = _byteAt(s, i);
             result = result + "%";
             result = result + string(hex[(b >> 4) & 0x0F]);
             result = result + string(hex[b & 0x0F]);
@@ -381,21 +379,21 @@ Raises:
 string urlDecode(string s) {
     string result = "";
     int i = 0;
-    while (i < s.size()) {
-        char c = s[i];
-        if (c == '+') {
+    while (i < s.byteSize()) {
+        int b = s.byteAt(i);
+        if (b == '+') {
             result = result + " ";
             i = i + 1;
-        } else if (c == '%' && i + 2 < s.size()) {
-            int hi = _hexDigit(s[i + 1]);
-            int lo = _hexDigit(s[i + 2]);
+        } else if (b == '%' && i + 2 < s.byteSize()) {
+            int hi = _hexDigit(char(s.byteAt(i + 1)));
+            int lo = _hexDigit(char(s.byteAt(i + 2)));
             if (hi < 0 || lo < 0) {
                 raise ValueException("Invalid URL encoding");
             }
             result = result + string(char((hi << 4) | lo));
             i = i + 3;
         } else {
-            result = result + string(c);
+            result = result + string(char(b));
             i = i + 1;
         }
     }

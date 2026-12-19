@@ -62,6 +62,8 @@ Each library has its own folder and document: `<library>/<library>.md`.
 | Library | Description |
 |---|---|
 | [window](window/window.md) | Windows, drawing, input, images, SVG, video, fonts and gamepads |
+| [window.animation](window/animation.md) | Frame-by-frame sprite animation (requires explicit `Code.window.animation` import) |
+| [window.collision](window/collision.md) | Point, rectangle, circle, ellipse, segment, triangle and capsule collision detection (requires explicit `Code.window.collision` import) |
 | [window.audio](window/audio.md) | `Music` / `Sound` playback |
 | [window.screen](window/screen.md) | `Screen` / `ScreenGroup` scene management |
 | [window.turtle](window/turtle.md) | Turtle graphics |

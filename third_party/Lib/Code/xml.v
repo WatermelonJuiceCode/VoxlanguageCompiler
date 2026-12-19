@@ -396,8 +396,8 @@ class XmlNode {
     public static string escapeText(string s) {
         string r = "";
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c == '&')      { r = r + "&amp;"; }
             else if (c == '<') { r = r + "&lt;"; }
             else if (c == '>') { r = r + "&gt;"; }
@@ -413,8 +413,8 @@ class XmlNode {
     public static string escapeAttr(string s) {
         string r = "";
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c == '&')       { r = r + "&amp;"; }
             else if (c == '<')  { r = r + "&lt;"; }
             else if (c == '>')  { r = r + "&gt;"; }
@@ -428,8 +428,8 @@ class XmlNode {
 
     private static bool _isAllWhitespace(string s) {
         int i = 0;
-        while (i < s.size()) {
-            char c = s[i];
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
             if (c != ' ' && c != '\t' && c != '\n' && c != '\r') { return false; }
             i = i + 1;
         }
@@ -469,20 +469,20 @@ class XmlParser {
     public void _init_(string t) {
         self.text = t;
         self.pos = 0;
-        self.len = t.size();
+        self.len = t.byteSize();
     }
 
     private bool eof() { return self.pos >= self.len; }
-    private char peek() { if (self.eof()) { return '\0'; } return self.text[self.pos]; }
+    private char peek() { if (self.eof()) { return '\0'; } return (char)self.text.byteAt(self.pos); }
     private char next() {
         if (self.eof()) { return '\0'; }
-        char c = self.text[self.pos];
+        char c = (char)self.text.byteAt(self.pos);
         self.pos = self.pos + 1;
         return c;
     }
     private bool startsWith(string s) {
-        if (self.pos + s.size() > self.len) { return false; }
-        return self.text.substr(self.pos, s.size()) == s;
+        if (self.pos + s.byteSize() > self.len) { return false; }
+        return self.text.byteSubstr(self.pos, s.byteSize()) == s;
     }
     private void skip(int n) {
         self.pos = self.pos + n;
@@ -502,7 +502,7 @@ class XmlParser {
         if (!self.startsWith(s)) {
             raise ValueException("XML: expected '" + s + "' at position " + string(self.pos));
         }
-        self.skip(s.size());
+        self.skip(s.byteSize());
     }
 
     /-
@@ -614,7 +614,7 @@ class XmlParser {
         int start = self.pos;
         while (!self.eof()) {
             if (self.startsWith("-->")) {
-                string body = self.text.substr(start, self.pos - start);
+                string body = self.text.byteSubstr(start, self.pos - start);
                 self.skip(3);
                 return XmlNode.makeComment(body);
             }
@@ -629,7 +629,7 @@ class XmlParser {
         int start = self.pos;
         while (!self.eof()) {
             if (self.startsWith("]]>")) {
-                string body = self.text.substr(start, self.pos - start);
+                string body = self.text.byteSubstr(start, self.pos - start);
                 self.skip(3);
                 return XmlNode.makeCDATA(body);
             }
@@ -648,7 +648,7 @@ class XmlParser {
             int start = self.pos;
             while (!self.eof()) {
                 if (self.startsWith("?>")) {
-                    data = self.text.substr(start, self.pos - start);
+                    data = self.text.byteSubstr(start, self.pos - start);
                     break;
                 }
                 self.pos = self.pos + 1;
@@ -709,23 +709,23 @@ class XmlParser {
         while (!self.eof()) {
             char c = self.peek();
             if (c == ';') {
-                string name = self.text.substr(start, self.pos - start);
+                string name = self.text.byteSubstr(start, self.pos - start);
                 self.pos = self.pos + 1;
                 if (name == "amp")  { return "&"; }
                 if (name == "lt")   { return "<"; }
                 if (name == "gt")   { return ">"; }
                 if (name == "quot") { return "\""; }
                 if (name == "apos") { return "'"; }
-                if (name.size() > 1 && name[0] == '#') {
+                if (name.byteSize() > 1 && (char)name.byteAt(0) == '#') {
                     int cp = 0;
                     int base = 10;
                     int k = 1;
-                    if (name.size() > 2 && (name[1] == 'x' || name[1] == 'X')) {
+                    if (name.byteSize() > 2 && ((char)name.byteAt(1) == 'x' || (char)name.byteAt(1) == 'X')) {
                         base = 16;
                         k = 2;
                     }
-                    while (k < name.size()) {
-                        char h = name[k];
+                    while (k < name.byteSize()) {
+                        char h = (char)name.byteAt(k);
                         int dv = -1;
                         if (h >= '0' && h <= '9')      { dv = int(h) - int('0'); }
                         else if (h >= 'a' && h <= 'f') { dv = int(h) - int('a') + 10; }
