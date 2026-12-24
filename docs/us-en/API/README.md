@@ -17,6 +17,7 @@ Each library has its own folder and document: `<library>/<library>.md`.
 | [dynamic](dynamic/dynamic.md) | Arbitrary-size integers and doubles |
 | [set](set/set.md) | Hash set with average O(1) membership checks |
 | [math](math/math.md) | Math functions, vectors and matrices |
+| [limits](limits/limits.md) | Primitive type storage-limit constants |
 | [random](random/random.md) | Repeatable pseudo-random numbers |
 | [time](time/time.md) | Timestamps, date parts, formatting and sleep |
 | [timer](timer/timer.md) | Start/stop stopwatch |

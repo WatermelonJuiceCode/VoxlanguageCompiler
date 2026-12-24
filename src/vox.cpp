@@ -168,7 +168,7 @@ static bool init_console_color() {
 // ============================================================
 namespace fs = std::filesystem;
 
-static const char* VOX_VERSION = "2.4.0";
+static const char* VOX_VERSION = "2.4.1";
 // ?ABImanifest ?"abi" ?
 static const int VOX_EXTENSION_ABI = 1;
 static std::vector<std::string> g_extraSearchDirs;
@@ -265,6 +265,69 @@ static bool writeConfig(const std::map<std::string, std::string>& config) {
         out << kv.first << "=" << kv.second << "\n";
     }
     return true;
+}
+
+static std::string voxTrimDeveloperPart(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    if (s.size() >= 2 && ((s.front() == '\'' && s.back() == '\'') ||
+                          (s.front() == '"' && s.back() == '"'))) {
+        s = s.substr(1, s.size() - 2);
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    }
+    return s;
+}
+
+// Accept both comma-separated names and the bracketed form users may copy from
+// project metadata, e.g. `[WatermelonCode, People]`.
+static std::vector<std::string> voxSplitDeveloperNames(const std::string& raw) {
+    std::string s = voxTrimDeveloperPart(raw);
+    if (s.size() >= 2 && s.front() == '[' && s.back() == ']') {
+        s = s.substr(1, s.size() - 2);
+    }
+    std::vector<std::string> names;
+    std::string cur;
+    // Split on ASCII comma/semicolon.  Chinese commas are normalized first.
+    const std::string input = s;
+    s.clear();
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        if (c == '\xEF' && i + 2 < input.size() &&
+            static_cast<unsigned char>(input[i + 1]) == 0xBC &&
+            static_cast<unsigned char>(input[i + 2]) == 0x8C) {
+            s += ',';
+            i += 2;
+        } else if (c == '\xE3' && i + 2 < input.size() &&
+                   static_cast<unsigned char>(input[i + 1]) == 0x80 &&
+                   static_cast<unsigned char>(input[i + 2]) == 0x81) {
+            s += ',';
+            i += 2;
+        } else {
+            s += input[i];
+        }
+    }
+    for (char c : s) {
+        if (c == ',' || c == ';') {
+            std::string item = voxTrimDeveloperPart(cur);
+            if (!item.empty()) names.push_back(item);
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    std::string item = voxTrimDeveloperPart(cur);
+    if (!item.empty()) names.push_back(item);
+    return names;
+}
+
+static std::string voxJoinDeveloperNames(const std::vector<std::string>& names) {
+    std::string out;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (i > 0) out += ", ";
+        out += names[i];
+    }
+    return out;
 }
 
 static fs::path getMinGWRoot() {
@@ -886,11 +949,7 @@ static ProjectConfig loadProjectConfig(const fs::path& sourceDir) {
     if (gConfig.count("company-name")) pc.meta.companyName = gConfig["company-name"];
     if (gConfig.count("company-url")) pc.meta.companyUrl = gConfig["company-url"];
     if (gConfig.count("developers")) {
-        std::stringstream ss(gConfig["developers"]);
-        std::string item;
-        while (std::getline(ss, item, ',')) {
-            while(!item.empty() && isspace((unsigned char)item.front())) item.erase(item.begin());
-            while(!item.empty() && isspace((unsigned char)item.back())) item.pop_back();
+        for (const auto& item : voxSplitDeveloperNames(gConfig["developers"])) {
             if (!item.empty()) pc.meta.developers.push_back(item);
         }
     }
@@ -2351,8 +2410,6 @@ static int cmdHelp(){
         "Usage:\n"
         "  vox run <file.vox> [options]    Compile and run immediately\n"
         "    -v, --verbose [mode]  Print detailed logs (modes: source, ast, c, all)\n"
-        "    -w, --window                  Copy dependency DLLs (see 'vox build'; 'vox run'\n"
-        "                                  loads them from Lib/Code/vendor via PATH)\n"
         "    -g, --gui                     Build as GUI app\n"
         "    -O, --op                      Enable O2 optimization\n\n"
         "    -d, --debug                   Fast debug build: skip cache, resource embedding,\n"
@@ -2361,6 +2418,10 @@ static int cmdHelp(){
         "    --nowarning                   suppress all warnings\n"
         "    -k, --keepgoing               List all type errors at once\n\n"
         "  vox build <file.vox|exe> [options] Compile into a distributable package\n"
+        "    -O, --op                      Use O2 optimization (default for build)\n"
+        "    -v, --verbose                 Print detailed logs\n"
+        "    -g, --gui                     Build as GUI app (no console window)\n"
+        "    -w, --window                  Copy dependency DLLs next to exe\n"
         "    -s, --standalone              Static link (single executable if possible)\n"
         "    --folder <dir>                Bundle an entire folder into the exe\n"
         "    --file <path>                 Bundle a single file into the exe\n"
@@ -2392,10 +2453,19 @@ static int cmdConfig(const std::string& key, const std::string& val) {
         else std::cout << "Not set.\n";
         return 0;
     }
-    if (key == "cpp") config["mingw"] = val;
-    else config[key] = val;
+    std::string stored = val;
+    if (key == "developers") {
+        auto names = voxSplitDeveloperNames(val);
+        if (names.empty()) {
+            std::cerr << "Invalid developers list: " << val << "\n";
+            return 1;
+        }
+        stored = voxJoinDeveloperNames(names);
+    }
+    if (key == "cpp") config["mingw"] = stored;
+    else config[key] = stored;
     if (writeConfig(config)) {
-        std::cout << "Config updated: " << key << " = " << val << "\n";
+        std::cout << "Config updated: " << key << " = " << stored << "\n";
         return 0;
     }
     return 1;
@@ -2446,17 +2516,12 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
         
         // ?
         std::string devJson = "[";
-        std::stringstream ss(devs);
-        std::string dev;
         bool first = true;
-        while (std::getline(ss, dev, ',')) {
-            while(!dev.empty() && isspace((unsigned char)dev.front())) dev.erase(dev.begin());
-            while(!dev.empty() && isspace((unsigned char)dev.back())) dev.pop_back();
-            if (!dev.empty()) {
-                if (!first) devJson += ", ";
-                first = false;
-                devJson += "\"" + dev + "\"";
-            }
+        for (const auto& dev : voxSplitDeveloperNames(devs)) {
+            if (dev.empty()) continue;
+            if (!first) devJson += ", ";
+            first = false;
+            devJson += "\"" + dev + "\"";
         }
         devJson += "]";
 
@@ -3649,12 +3714,18 @@ int main(int argc, char** argv){
                          "  cpp               Set MinGW root path (e.g. D:\\MinGW)\n"
                          "  company-name      Set company name metadata\n"
                          "  company-url       Set company URL metadata\n"
-                         "  developers        Set developer names (comma separated)\n"
+                         "  developers        Set developer names (comma separated or multiple values)\n"
                          "  icon              Set default icon path (e.g. C:\\logo.ico)\n";
             return 0;
         }
         if (argc < 3) { std::cerr << "Usage: vox config <key> [value]\n"; return 1; }
-        return cmdConfig(ansiToUtf8(argv[2]), (argc >= 4) ? ansiToUtf8(argv[3]) : "");
+        const std::string cfgKey = ansiToUtf8(argv[2]);
+        std::string cfgVal;
+        for (int ci = 3; ci < argc; ++ci) {
+            if (!cfgVal.empty()) cfgVal += (cfgKey == "developers" ? ", " : " ");
+            cfgVal += ansiToUtf8(argv[ci]);
+        }
+        return cmdConfig(cfgKey, cfgVal);
     }
 
     if (sub == "cpp") {
@@ -3777,7 +3848,8 @@ int main(int argc, char** argv){
     if (sub == "run" || sub == "build") {
         bool isBuild = (sub == "build");
         std::string file;
-        bool verbose = false, window = false, gui = false, optimize = false, standalone = false;
+        bool verbose = false, window = false, gui = false, standalone = false;
+        bool optimize = isBuild; // release builds use O2 by default
         bool debug = false;
         bool showSource = false, showAst = false, showC = false;
         g_extraSearchDirs.clear();
@@ -3794,7 +3866,7 @@ int main(int argc, char** argv){
                              "Options:\n"
                              "  -g, --gui             Build as GUI app (no console window)\n"
                              "  -w, --window          Copy dependency DLLs next to exe\n"
-                             "  -O, --op              Enable O2 optimization\n"
+                             "  -O, --op              Enable O2 optimization (default for build)\n"
                              "  -s, --standalone      Static link (single executable if possible)\n"
                              "  -v, --verbose         Print detailed logs\n\n"
                              "Bundling Options (Append to exe):\n"
@@ -3819,7 +3891,6 @@ int main(int argc, char** argv){
                             "Arguments after the source file that are not Vox options are passed to the program.\n\n"
                             "Options:\n"
                             "  -g, --gui             Build as GUI app\n"
-                            "  -w, --window          Copy dependency DLLs\n"
                             "  -O, --op              Enable O2 optimization\n"
                             "  -d, --debug           Fast debug build (skip cache/resources/packaging)\n"
                             "  -v, --verbose [mode]  Print detailed logs (modes: source, ast, c, all)\n"
@@ -3858,9 +3929,9 @@ int main(int argc, char** argv){
                     }
                 }
             }
-            else if (a == "--window" || a == "-w") window = true;
+            else if (isBuild && (a == "--window" || a == "-w")) window = true;
             else if (a == "--gui" || a == "-g") gui = true;
-            else if (a == "--op" || a == "-O") optimize = true;
+            else if (a == "--op" || a == "-O" || a == "-O2" || a == "--O2") optimize = true;
             else if (!isBuild && (a == "--debug" || a == "-d")) debug = true;
             else if (!isBuild && a == "--hot") {
 #if defined(_WIN32)
@@ -3882,14 +3953,26 @@ int main(int argc, char** argv){
             else if (isBuild && a == "--icon" && i + 1 < argc) cliMeta.icon = ansiToUtf8(argv[++i]);
             else if (isBuild && a == "--version" && i + 1 < argc) cliMeta.version = ansiToUtf8(argv[++i]);
             else if (isBuild && a == "--note" && i + 1 < argc) cliMeta.note = ansiToUtf8(argv[++i]);
-            else if (isBuild && a == "--dev" && i + 1 < argc) cliMeta.developers.push_back(ansiToUtf8(argv[++i]));
+            else if (isBuild && a == "--dev" && i + 1 < argc) {
+                auto addDevs = [&](const std::string& value) {
+                    for (const auto& dev : voxSplitDeveloperNames(value)) cliMeta.developers.push_back(dev);
+                };
+                addDevs(ansiToUtf8(argv[++i]));
+                // Also accept `--dev Alice Bob` after the source file.
+                while (!file.empty() && i + 1 < argc) {
+                    std::string nextDev = ansiToUtf8(argv[i + 1]);
+                    if (nextDev.empty() || nextDev[0] == '-') break;
+                    ++i;
+                    addDevs(nextDev);
+                }
+            }
             else if (isBuild && a == "--folder" && i + 1 < argc) addFolders.push_back(fs::path(ansiToUtf8(argv[++i])));
             else if (isBuild && a == "--file" && i + 1 < argc) addFiles.push_back(fs::path(ansiToUtf8(argv[++i])));
             else if (isBuild && a == "-o" && i + 1 < argc) bundleExeName = fs::path(ansiToUtf8(argv[++i]));
             else if (a == "-I" && i + 1 < argc) g_extraSearchDirs.push_back(ansiToUtf8(argv[++i]));
             else if (a.rfind("-I", 0) == 0 && a.size() > 2) g_extraSearchDirs.push_back(a.substr(2));
             else if (a == "--nowarning") g_noWarning = true;                        // ?
-            else if (a == "--keepgoing" || a == "-k" || a == "--keep-going")
+            else if (!isBuild && (a == "--keepgoing" || a == "-k" || a == "--keep-going"))
                 g_keepGoing = true;                                                 // ?
             else if (file.empty()) file = a;
             else if (!isBuild) {

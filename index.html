@@ -281,7 +281,7 @@
     <section class="hero wrap" id="overview">
         <div class="hero-grid">
             <div>
-                <span class="pill"><span class="dot"></span><span data-i18n="hero_badge">v2.4.0 · C++ 驱动 · 开源</span></span>
+                <span class="pill"><span class="dot"></span><span data-i18n="hero_badge">v2.4.1 · C++ 驱动 · 开源</span></span>
                 <h1 data-i18n="hero_title">Write simply.<br><em>Run fast.</em></h1>
                 <p class="hero-sub" data-i18n="hero_sub">Vox 是一门现代、高性能的编程语言。用简洁的语法编写游戏、工具与数据处理程序，同时拥有原生窗口、UI、文件对话框和热重载。</p>
                 <div class="hero-actions">
@@ -370,7 +370,7 @@ p.addScore(5);</code></pre>
                     <h3 data-i18n="quick_install">1. 安装</h3>
                     <p data-i18n="quick_install_desc">下载安装包并确认 vox 已加入 PATH。</p>
 <pre><code class="language-bash">vox --version
-# VoxCompiler 2.4.0</code></pre>
+# VoxCompiler 2.4.1</code></pre>
                 </div>
                 <div class="card">
                     <h3 data-i18n="quick_run">2. 运行</h3>
@@ -379,6 +379,21 @@ p.addScore(5);</code></pre>
 Debug.log("Hello, Vox!");</code></pre>
 <pre><code class="language-bash">vox run hello.v</code></pre>
                 </div>
+            </div>
+        </section>
+
+        <section class="block wrap" id="whats-new-241">
+            <div class="section-head">
+                <div class="eyebrow" data-i18n="v241_eyebrow">WHAT'S NEW IN 2.4.1</div>
+                <h2 data-i18n="v241_title">V2.4.1 更新</h2>
+                <p data-i18n="v241_sub">默认 O2 构建、团队开发者列表、CLI 清理与诊断名称修复。</p>
+            </div>
+            <div class="grid grid-4">
+                <div class="card"><h3 data-i18n="v241_build_title">默认 O2 构建</h3><p data-i18n="v241_build_desc">vox build 现在默认使用 -O2 编译生成程序；vox run 仍默认 O0，只有加 -O 才优化。</p></div>
+                <div class="card"><h3 data-i18n="v241_dev_title">团队开发者列表</h3><p data-i18n="v241_dev_desc">vox config developers 与 vox build --dev 支持多个名字（逗号、引号、方括号或重复 --dev），并写入可执行文件 Comments。</p></div>
+                <div class="card"><h3 data-i18n="v241_cli_title">CLI 清理</h3><p data-i18n="v241_cli_desc">vox run 移除无效的 -w/--window；-k/--keepgoing 仅用于 run；-v 的 source、ast、c、all 模式保留。</p></div>
+                <div class="card"><h3 data-i18n="v241_diag_title">诊断更清晰</h3><p data-i18n="v241_diag_desc">错误消息改用 Vox 名称：window.init 不再显示为 vox_mod_Code_window.init，导入类型显示为 window.Window。</p></div>
+                <div class="card"><h3 data-i18n="v241_limits_title">基础类型存储范围</h3><p data-i18n="v241_limits_desc">新增 Code.limits 标准库模块：MAX_INT、MAX_UINT64、MAX_FLOAT、MAX_DOUBLE 等各基础类型的存储上下限。</p></div>
             </div>
         </section>
 
@@ -853,7 +868,7 @@ if (picked.path() == "") {
 const I18N = {
     "zh-CN": {
         nav_overview:"概览", nav_docs:"文档", nav_examples:"示例", nav_download:"下载",
-        hero_badge:"v2.4.0 · C++ 驱动 · 开源",
+        hero_badge:"v2.4.1 · C++ 驱动 · 开源",
         hero_title:"Write simply.<br><em>Run fast.</em>",
         hero_sub:"Vox 是一门现代、高性能的编程语言。用简洁的语法编写游戏、工具与数据处理程序，同时拥有原生窗口、UI、文件对话框和热重载。",
         hero_cta:"开始使用", hero_download:"下载编译器",
@@ -939,11 +954,24 @@ const I18N = {
         whatsnew_tools_title:"命令行与底层修复",
         whatsnew_tools_desc:"vox run 支持向程序转发参数，vox build 显示构建阶段进度；修复 Font 的 bold/italic 渲染并新增 setBold/setItalic，修复 float/double 的 % 取模与 DIB .ico 加载。",
         whatsnew_breaking:"⚠ 破坏性变更：碰撞检测不再随 using Code.window; 自动暴露，请使用 using Code.window.collision; 并改为 collision.isCollision...(...)。",
+            v241_eyebrow:"WHAT'S NEW IN 2.4.1",
+        v241_title:"V2.4.1 更新",
+        v241_sub:"默认 O2 构建、团队开发者列表、CLI 清理与诊断名称修复。",
+        v241_build_title:"默认 O2 构建",
+        v241_build_desc:"vox build 现在默认使用 -O2 编译生成程序；vox run 仍默认 O0，只有加 -O 才优化。",
+        v241_dev_title:"团队开发者列表",
+        v241_dev_desc:"vox config developers 与 vox build --dev 支持多个名字（逗号、引号、方括号或重复 --dev），并写入可执行文件 Comments。",
+        v241_cli_title:"CLI 清理",
+        v241_cli_desc:"vox run 移除无效的 -w/--window；-k/--keepgoing 仅用于 run；-v 的 source、ast、c、all 模式保留。",
+        v241_diag_title:"诊断更清晰",
+        v241_diag_desc:"错误消息改用 Vox 名称：window.init 不再显示为 vox_mod_Code_window.init，导入类型显示为 window.Window。",
+        v241_limits_title:"基础类型存储范围",
+        v241_limits_desc:"新增 Code.limits 标准库模块：MAX_INT、MAX_UINT64、MAX_FLOAT、MAX_DOUBLE 等各基础类型的存储上下限。",
         footer_docs:"文档"
     },
     "en": {
         nav_overview:"Overview", nav_docs:"Docs", nav_examples:"Examples", nav_download:"Download",
-        hero_badge:"v2.4.0 · C++ powered · Open source",
+        hero_badge:"v2.4.1 · C++ powered · Open source",
         hero_title:"Write simply.<br><em>Run fast.</em>",
         hero_sub:"Vox is a modern, high-performance language for games, tools and data processing — with native windows, UI, file dialogs and hot reload.",
         hero_cta:"Get started", hero_download:"Download",
@@ -1029,6 +1057,19 @@ const I18N = {
         whatsnew_tools_title:"CLI and underlying fixes",
         whatsnew_tools_desc:"vox run forwards program arguments and vox build prints staged progress; Font bold/italic now renders and gains setBold/setItalic, float/double % is fixed, and DIB .ico loading is fixed.",
         whatsnew_breaking:"⚠ Breaking change: collision detection is no longer exposed by using Code.window; use using Code.window.collision; and call collision.isCollision...(...) instead.",
+                v241_eyebrow:"WHAT'S NEW IN 2.4.1",
+        v241_title:"What's new in V2.4.1",
+        v241_sub:"Default O2 builds, team developer lists, CLI cleanup and clearer diagnostic names.",
+        v241_build_title:"O2 builds by default",
+        v241_build_desc:"vox build now compiles with -O2 by default. vox run stays O0 unless -O is passed.",
+        v241_dev_title:"Team developer lists",
+        v241_dev_desc:"vox config developers and vox build --dev accept multiple names (comma, quoted, bracketed or repeated --dev) and write them to the executable Comments metadata.",
+        v241_cli_title:"CLI cleanup",
+        v241_cli_desc:"vox run no longer accepts the useless -w/--window; -k/--keepgoing is run-only; -v modes source, ast, c and all remain available.",
+        v241_diag_title:"Clearer diagnostics",
+        v241_diag_desc:"Errors now use Vox names: window.init instead of vox_mod_Code_window.init, and imported types such as window.Window.",
+        v241_limits_title:"Primitive type limits",
+        v241_limits_desc:"New Code.limits standard-library module: MIN/MAX storage limits for integers, uint types, bool, char, float and double.",
         footer_docs:"Documentation"
     }
 };
@@ -1083,6 +1124,7 @@ document.querySelectorAll('.docs-side a').forEach(a => {
 
 /* Releases */
 const releases = [
+    { ver:"v2.4.1", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.4.1/VoxCompiler_Setup_2.4.1.exe", filename:"VoxCompiler_Setup_2.4.1.exe" },
     { ver:"v2.4.0", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.4.0/VoxCompiler_Setup_2.4.0.exe", filename:"VoxCompiler_Setup_2.4.0.exe" },
     { ver:"v2.3.0", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.3.0/VoxCompiler_Setup_2.3.0.exe", filename:"VoxCompiler_Setup_2.3.0.exe" },
     { ver:"v2.2.0", url:"https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/download/v2.2.0/VoxCompiler_Setup_2.2.0.exe", filename:"VoxCompiler_Setup_2.2.0.exe" },
@@ -1107,8 +1149,8 @@ function renderReleaseGroup(container, files){
 }
 
 function renderDownloads(){
-    renderReleaseGroup(document.getElementById("download-latest"), ["VoxCompiler_Setup_2.4.0.exe"]);
-    renderReleaseGroup(document.getElementById("download-stable"), ["VoxCompiler_Setup_2.3.0.exe","VoxCompiler_Setup_2.2.0.exe","VoxCompiler_Setup_2.1.0.exe","VoxCompiler_Setup_2.0.0.exe","VoxCompiler_Setup_1.7.0.exe"]);
+    renderReleaseGroup(document.getElementById("download-latest"), ["VoxCompiler_Setup_2.4.1.exe"]);
+    renderReleaseGroup(document.getElementById("download-stable"), ["VoxCompiler_Setup_2.4.0.exe","VoxCompiler_Setup_2.3.0.exe","VoxCompiler_Setup_2.2.0.exe","VoxCompiler_Setup_2.1.0.exe","VoxCompiler_Setup_2.0.0.exe","VoxCompiler_Setup_1.7.0.exe"]);
     renderReleaseGroup(document.getElementById("download-legacy"), ["VoxCompiler_Setup_1.6.0.exe"]);
 }
 

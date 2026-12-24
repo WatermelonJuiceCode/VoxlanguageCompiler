@@ -1539,7 +1539,7 @@ public:
         if (!tag.empty() && mutedWarnings.count(tag)) return;  // ??
         if (line <= 0) line = 1;
         _warnings.push_back(
-            formatDiagnostic("warning", msg, line, col, len, tag, ""));
+            formatDiagnostic("warning", vox_clean_diagnostic_names(msg), line, col, len, tag, ""));
             _warnLocs.push_back({line, col});     // ?
     }
 
@@ -1558,7 +1558,7 @@ public:
                                line, col, len, hint);
         }
         _errors.push_back(
-            formatDiagnostic("error", msg, line, col, len, "type", hint));
+            formatDiagnostic("error", vox_clean_diagnostic_names(msg), line, col, len, "type", hint));
         _errLocs.push_back({line, col});      // ?
     }
 
@@ -3950,6 +3950,20 @@ private:
             if (!bestAlias.empty()) return bestAlias + "." + member;
         }
         return displayTypeName(s);
+    }
+
+    // Turn a resolved call/class name such as `vox_mod_Code_window.init` or
+    // `vox_mod_Code_window::Window` back into the Vox-facing name used in
+    // diagnostics (`window.init` / `window.Window`).
+    std::string displayCallName(std::string raw) const {
+        for (std::size_t i = 0; i + 1 < raw.size(); ++i){
+            if (raw[i] == '.' && raw[i + 1] != '.'){
+                raw[i] = ':';
+                raw.insert(i + 1, ":");
+                ++i;
+            }
+        }
+        return displayTypeName(raw);
     }
 
     // ??vox_mod_Code_dynamic?dynamic?
@@ -11388,6 +11402,7 @@ private:
         std::string cls = nn.className;
         auto ltPos = cls.find('<');
         if (ltPos != std::string::npos) cls = cls.substr(0, ltPos);
+        const std::string shownClass = displayTypeName(cls);
 
         const std::vector<std::vector<Param>>* sigsPtr = findSignatureList(cls);
         if (!sigsPtr) return;   // ?fallback
@@ -11446,7 +11461,7 @@ private:
             if (p.isPosOnly){
                 if (hasNamedVal){
                     throwAtLine(EX_ARGUMENT,
-                        "'" + cls + "' parameter '" + p.name
+                        "'" + shownClass + "' parameter '" + p.name
                         + "' is positional-only (before '/')",
                         nn.line);
                 }
@@ -11456,7 +11471,7 @@ private:
                     argLists[pi].push_back(p.defaultValue);
                 } else {
                     throwAtLine(EX_ARGUMENT,
-                        "'" + cls + "' missing required argument '" + p.name + "'",
+                        "'" + shownClass + "' missing required argument '" + p.name + "'",
                         nn.line);
                 }
                 continue;
@@ -11469,7 +11484,7 @@ private:
                     argLists[pi].push_back(p.defaultValue);
                 } else {
                     throwAtLine(EX_ARGUMENT,
-                        "'" + cls + "' missing required keyword-only argument '"
+                        "'" + shownClass + "' missing required keyword-only argument '"
                         + p.name + "' (after '*')",
                         nn.line);
                 }
@@ -11485,7 +11500,7 @@ private:
                 argLists[pi].push_back(p.defaultValue);
             } else {
                 throwAtLine(EX_ARGUMENT,
-                    "'" + cls + "' missing required argument '" + p.name + "'",
+                    "'" + shownClass + "' missing required argument '" + p.name + "'",
                     nn.line);
             }
         }
@@ -11751,6 +11766,7 @@ private:
 
         if (name.empty()) return;
 
+        const std::string shownName = displayCallName(name);
         const std::vector<std::vector<Param>>* sigsPtr = findSignatureList(name);
         if (!sigsPtr) return;  // ?typeCheckExpr ?
 
@@ -11783,7 +11799,7 @@ private:
             if (!matched){
                 throwAtLine(
                     EX_ARGUMENT,
-                    "no matching overload for '" + name +
+                    "no matching overload for '" + shownName +
                     "' with the supplied arguments",
                     call.line
                 );
@@ -11914,22 +11930,22 @@ private:
                 continue;
             }
             if (p.isPosOnly){
-                if (hasNamedVal) throwAtLine(EX_ARGUMENT, "'" + name + "' parameter '" + p.name + "' is positional-only", call.line);
+                if (hasNamedVal) throwAtLine(EX_ARGUMENT, "'" + shownName + "' parameter '" + p.name + "' is positional-only", call.line);
                 if (posIdx < positional.size()) argLists[pi].push_back(positional[posIdx++]);
                 else if (p.defaultValue) argLists[pi].push_back(p.defaultValue);
-                else throwAtLine(EX_ARGUMENT, "'" + name + "' missing required argument '" + p.name + "'", call.line);
+                else throwAtLine(EX_ARGUMENT, "'" + shownName + "' missing required argument '" + p.name + "'", call.line);
                 continue;
             }
             if (p.isKwOnly){
                 if (hasNamedVal) argLists[pi].push_back(nit->second);
                 else if (p.defaultValue) argLists[pi].push_back(p.defaultValue);
-                else throwAtLine(EX_ARGUMENT, "'" + name + "' missing required kw-only argument '" + p.name + "'", call.line);
+                else throwAtLine(EX_ARGUMENT, "'" + shownName + "' missing required kw-only argument '" + p.name + "'", call.line);
                 continue;
             }
             if (hasNamedVal) argLists[pi].push_back(nit->second);
             else if (posIdx < positional.size()) argLists[pi].push_back(positional[posIdx++]);
             else if (p.defaultValue) argLists[pi].push_back(p.defaultValue);
-            else throwAtLine(EX_ARGUMENT, "'" + name + "' missing required argument '" + p.name + "'", call.line);
+            else throwAtLine(EX_ARGUMENT, "'" + shownName + "' missing required argument '" + p.name + "'", call.line);
         }
 
         // 8. ?
@@ -15788,8 +15804,9 @@ private:
             for (const auto& a : n->args){
                 if (auto na = std::dynamic_pointer_cast<NamedArgNode>(a)){
                     std::string fnName = callCalleeName(n->callee);
+                    const std::string shownFnName = displayCallName(fnName);
                     throwAtLine(EX_ARGUMENT,
-                        "named argument '" + na->name + "' in '" + fnName
+                        "named argument '" + na->name + "' in '" + shownFnName
                         + "(...)' cannot be matched ?function signature unknown or parameter name is wrong",
                         n->line);
                 }

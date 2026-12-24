@@ -4,6 +4,7 @@
 #include <iostream>
 #include <string>
 #include <utility>
+#include <cctype>
 
 // 异常类型编号（与 variables.cpp 中 exceptions 的顺序对应）
 enum ExceptionKind {
@@ -49,13 +50,61 @@ private:
     int _line;
 };
 
+// Compile diagnostics should name Vox entities the same way users write them.
+// Internal lowering prefixes (vox_mod_, vox_g_) must never leak into an error.
+inline std::string vox_clean_diagnostic_names(std::string s) {
+    auto isIdent = [](char c) {
+        unsigned char u = static_cast<unsigned char>(c);
+        return std::isalnum(u) != 0 || c == '_';
+    };
+    for (std::size_t i = 0; i < s.size();) {
+        bool boundary = (i == 0) || !isIdent(s[i - 1]);
+        if (boundary && s.compare(i, 8, "vox_mod_") == 0) {
+            std::size_t j = i + 8;
+            while (j < s.size() && isIdent(s[j])) ++j;
+            std::string ns = s.substr(i + 8, j - (i + 8));
+            if (ns.compare(0, 5, "Code_") == 0) ns = ns.substr(5);
+            for (char& c : ns) if (c == '_') c = '.';
+            if (ns == "Code") ns.clear();
+            // Keep nested qualified components (vox_mod_Code_window::Window)
+            // in Vox's dot form as well.
+            std::size_t k = j;
+            while (k + 2 < s.size() && s[k] == ':' && s[k + 1] == ':') {
+                std::size_t m = k + 2;
+                while (m < s.size() && isIdent(s[m])) ++m;
+                if (m == k + 2) break;
+                std::string part = s.substr(k + 2, m - (k + 2));
+                if (!ns.empty()) ns += '.';
+                ns += part;
+                k = m;
+            }
+            if (ns.empty()) {
+                // `vox_mod_Code` itself: drop only the prefix separator if it
+                // is followed by member punctuation; otherwise keep "Code".
+                ns = "Code";
+            }
+            s.replace(i, k - i, ns);
+            i += ns.size();
+        } else if (boundary && s.compare(i, 6, "vox_g_") == 0) {
+            std::size_t j = i + 6;
+            while (j < s.size() && isIdent(s[j])) ++j;
+            std::string plain = s.substr(i + 6, j - (i + 6));
+            s.replace(i, j - i, plain);
+            i += plain.size();
+        } else {
+            ++i;
+        }
+    }
+    return s;
+}
+
 // 编译期异常：Parser 抛这个，main 负责打印并退出
 class CompileError : public std::exception {
 public:
     CompileError(int kind, std::string message, std::string path,
                  std::string code, int line,
                  int caretCol = -1, int caretLen = 1, std::string caretHint = "")
-        : _kind(kind), _message(std::move(message)), _path(std::move(path)),
+        : _kind(kind), _message(vox_clean_diagnostic_names(std::move(message))), _path(std::move(path)),
           _code(std::move(code)), _line(line), _caretCol(caretCol), 
           _caretLen(caretLen), _caretHint(std::move(caretHint)) {}
 
