@@ -50,7 +50,7 @@ class Heap {
         self._compare = compare;
     }
 
-    Heap<T, Compare> from_list(Compare compare, List<T> l) {
+    Heap<T, Compare> fromList(Compare compare, List<T> l) {
         Heap<T, Compare> heap = Heap<T, Compare>(compare);
         heap._inner = l;
         heap.rebuild();
@@ -59,7 +59,7 @@ class Heap {
 
     void push(T value) {
         self._inner.add(value);
-        self.sift_up(self._inner.size() - 1);
+        self.siftUp(self._inner.size() - 1);
     }
 
     T? pop() {
@@ -77,7 +77,7 @@ class Heap {
         T result = self._inner[-1];
         self._inner.remove(-1);
         if (!self._inner.empty()) {
-            self.sift_down(0);
+            self.siftDown(0);
         }
         return result;
     }
@@ -101,11 +101,11 @@ class Heap {
 
     void rebuild() {
         for (int i = self._inner.size() / 2 - 1; i >= 0; i--) {
-            self.sift_down(i);
+            self.siftDown(i);
         }
     }
 
-    private void sift_up(int i) {
+    private void siftUp(int i) {
         while (true) {
             if (i == 0) {
                 break;
@@ -125,7 +125,7 @@ class Heap {
         }
     }
 
-    private void sift_down(int i) {
+    private void siftDown(int i) {
         int n = self._inner.size();
 
         while (true) {
