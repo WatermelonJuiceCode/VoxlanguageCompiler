@@ -11,6 +11,7 @@ Syntax topic guides for Vox. New syntax features live in this folder too.
 - [switch](switch.md)
 - [Type Aliases](<Type Aliases.md>)
 - [Inheritance, self and super](<Inheritance self and super.md>)
+- [Common List Methods](<Common List Methods.md>)
 - [Any Type](Any%20Type.md)
 - [Type Concatenation Notes (Must Read)](<Type Concatenation Notes (Must Read).md>)
 
@@ -27,3 +28,5 @@ Syntax topic guides for Vox. New syntax features live in this folder too.
 - [Extension Development](../Extension%20Development.md)
 
 For the full API reference, see [../API/README.md](../API/README.md).
+
+For complete built-in type APIs (primitives, containers, any, Task, Reactive, Point, ...), see [Built-in Type APIs](../Built-in%20Type%20APIs/README.md).

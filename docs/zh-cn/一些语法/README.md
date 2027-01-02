@@ -11,6 +11,7 @@
 - [switch](switch.md)
 - [any 类型](any类型.md)
 - [类继承与 self、super](<类继承与 self、super.md>)
+- [List 常用方法](<List 常用方法.md>)
 - [类型别名](类型别名.md)
 - [类型拼接的注意（必看）](<类型拼接的注意（必看）.md>)
 
@@ -27,3 +28,5 @@
 - [扩展开发](../扩展开发.md)
 
 更完整的 API 参考见 [../API/README.md](../API/README.md)。
+
+内置类型的完整 API（基础类型、容器、any、Task、Reactive、Point 等）见 [内置类型的 API](../内置类型的API/README.md)。

@@ -1533,6 +1533,8 @@ struct vox_element_type { using type = void; };
 template <typename T>
 struct vox_element_type<T, std::void_t<typename T::element_type>> { using type = typename T::element_type; };
 
+template<typename T> inline bool vox_truthy(const T& v);
+
 template<typename T>
 class List {
 public:
@@ -1617,6 +1619,79 @@ public:
 
     int  size()  const { return (int)_data.size(); }
     bool empty() const { return _data.empty(); }
+
+    // ---- common sequence helpers ----
+    void extend(const List<T>& other) {
+        if (&other == this) {
+            List<T> copy(other);
+            _data.insert(_data.end(), copy._data.begin(), copy._data.end());
+            return;
+        }
+        _data.insert(_data.end(), other._data.begin(), other._data.end());
+    }
+
+    template <typename Fn>
+    bool any(Fn&& fn) const {
+        for (const auto& item : _data)
+            if (vox_truthy(fn(item))) return true;
+        return false;
+    }
+    bool any() const {
+        for (const auto& item : _data)
+            if (vox_truthy(item)) return true;
+        return false;
+    }
+
+    template <typename Fn>
+    bool all(Fn&& fn) const {
+        for (const auto& item : _data)
+            if (!vox_truthy(fn(item))) return false;
+        return true;
+    }
+    bool all() const {
+        for (const auto& item : _data)
+            if (!vox_truthy(item)) return false;
+        return true;
+    }
+
+    template <typename Fn>
+    void each(Fn&& fn) {
+        for (std::size_t i = 0; i < _data.size(); ++i) {
+            if constexpr (std::is_invocable_v<Fn&, std::size_t, T&>)
+                fn(i, _data[i]);
+            else
+                fn(_data[i]);
+        }
+    }
+
+    template <typename Fn>
+    auto map(Fn&& fn) const
+        -> List<std::decay_t<std::invoke_result_t<Fn&, const T&>>> {
+        using R = std::decay_t<std::invoke_result_t<Fn&, const T&>>;
+        List<R> out;
+        out._data.reserve(_data.size());
+        for (const auto& item : _data) out.add(fn(item));
+        return out;
+    }
+
+    void swap(int i, int j) {
+        int a = check_index(i);
+        int b = check_index(j);
+        if (a != b) std::swap(_data[a], _data[b]);
+    }
+    void swap(List<T>& other) {
+        _data.swap(other._data);
+    }
+
+    T pop(int index = -1) {
+        if (_data.empty()) {
+            throw IndexOutException("IndexOutException", "pop from empty list");
+        }
+        int idx = check_index(index);
+        T value = std::move(_data[idx]);
+        _data.erase(_data.begin() + idx);
+        return value;
+    }
 
     auto begin()       { return _data.begin(); }
     auto end()         { return _data.end(); }

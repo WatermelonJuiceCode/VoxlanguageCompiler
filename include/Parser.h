@@ -2339,6 +2339,13 @@ private:
                     {"size", "int"},
                     {"empty", "bool"},
                     {"join", "string"},
+                    {"extend", ""},
+                    {"any", "bool"},
+                    {"all", "bool"},
+                    {"each", ""},
+                    {"map", "List<any>"},
+                    {"swap", ""},
+                    {"pop", ""},
                     {"toString", "string"}
                 }
             },
@@ -2352,6 +2359,13 @@ private:
                     {"empty", "bool"},
                     {"join", "string"},
                     {"add", ""},
+                    {"extend", ""},
+                    {"any", "bool"},
+                    {"all", "bool"},
+                    {"each", ""},
+                    {"map", "List<any>"},
+                    {"swap", ""},
+                    {"pop", ""},
                     {"toString", "string"}
                 }
             },
@@ -2807,6 +2821,11 @@ private:
 
                 const std::string baseType = memberBaseType(objectType);
 
+                if ((baseType == "List" || baseType == "FinalList") &&
+                    member->member == "pop") {
+                    std::string elem = containerElementTypeOf(objectType);
+                    if (!elem.empty()) return elem;
+                }
                 const auto& allMembers = builtinMemberTypes();
 
                 auto typeIt = allMembers.find(baseType);
@@ -8575,7 +8594,8 @@ private:
                     break;   // ?
                 }
             } else if (match(TokenType::Dot)){
-                if (!check(TokenType::Identifier) && !check(TokenType::KwAwait)){
+                if (!check(TokenType::Identifier) && !check(TokenType::KwAwait) &&
+                    !check(TokenType::KwAny)){
                     raise(EX_SYNTAX, "Expected identifier after '.'", current().line);
                 }
                 Token memberTok = advance();
@@ -12960,6 +12980,11 @@ private:
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)){
                 const std::string objT = inferExprType(m->object);
                 const std::string base = memberBaseType(objT);
+                if ((base == "List" || base == "FinalList") &&
+                    m->member == "pop") {
+                    std::string elem = containerElementTypeOf(objT);
+                    if (!elem.empty()) return elem;
+                }
                 const auto& all = builtinMemberTypes();
                 auto typeIt = all.find(base);
                 if (typeIt != all.end()){
@@ -14795,6 +14820,13 @@ private:
                 {"join",       {1, 1}},
                 {"at",         {1, 1}},
                 {"slice",      {0, 3}},
+                {"extend",     {1, 1}},
+                {"any",        {0, 1}},
+                {"all",        {0, 1}},
+                {"each",       {1, 1}},
+                {"map",        {1, 1}},
+                {"swap",       {1, 2}},
+                {"pop",        {0, 1}},
             }},
             {"Dict", {
                 {"add",        {2, 2}},
