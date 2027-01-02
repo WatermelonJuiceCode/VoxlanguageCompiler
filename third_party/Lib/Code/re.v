@@ -158,6 +158,7 @@ const int RTOK_SEQ            = 9;
 const int RTOK_LOOKAHEAD_POS  = 10;   // (?=...)
 const int RTOK_LOOKAHEAD_NEG  = 11;   // (?!...)
 const int RTOK_BACKREF        = 12;   // \1 \2 ...
+const int RTOK_NONCAP         = 13;   // (?:...)
 
 // ===================== 编译后的 Token =====================
 /-
@@ -289,6 +290,10 @@ class Regex {
                 if (i < n && (char)self.pattern.byteAt(i) == '?') {
                     i = i + 1;
                     if (i < n && (char)self.pattern.byteAt(i) == '<') {
+                        if (i + 1 < n && ((char)self.pattern.byteAt(i + 1) == '=' ||
+                                           (char)self.pattern.byteAt(i + 1) == '!')) {
+                            raise ValueException("re: lookbehind is not supported");
+                        }
                         i = i + 1;
                         while (i < n && (char)self.pattern.byteAt(i) != '>') {
                             groupName = groupName + string((char)self.pattern.byteAt(i));
@@ -302,6 +307,13 @@ class Regex {
                     } else if (i < n && (char)self.pattern.byteAt(i) == '!') {
                         i = i + 1;
                         specialType = 2;
+                    } else if (i < n && (char)self.pattern.byteAt(i) == ':') {
+                        i = i + 1;
+                        specialType = 3;
+                    } else if (i < n && (char)self.pattern.byteAt(i) == '>') {
+                        raise ValueException("re: atomic groups are not supported");
+                    } else if (i < n && (char)self.pattern.byteAt(i) == '(') {
+                        raise ValueException("re: conditional groups are not supported");
                     }
                 }
 
@@ -324,8 +336,10 @@ class Regex {
                     i = innerEnd;
                     if (specialType == 1) {
                         tok.type = RTOK_LOOKAHEAD_POS;
-                    } else {
+                    } else if (specialType == 2) {
                         tok.type = RTOK_LOOKAHEAD_NEG;
+                    } else {
+                        tok.type = RTOK_NONCAP;
                     }
                     tok.children = inner;
                 }
@@ -351,10 +365,35 @@ class Regex {
                     string bytesLo = "";
                     if ((char)self.pattern.byteAt(i) == '\\' && i + 1 < n) {
                         char esc = (char)self.pattern.byteAt(i + 1);
-                        if (esc == 'u' && i + 5 < n) {
+                        if (esc == 'u' && i + 2 < n && (char)self.pattern.byteAt(i + 2) == '{') {
+                            int j = i + 3;
+                            int cp = 0;
+                            int digits = 0;
+                            bool bad = false;
+                            while (j < n && (char)self.pattern.byteAt(j) != '}') {
+                                int dv = self._hexVal((char)self.pattern.byteAt(j));
+                                if (dv < 0) { bad = true; break; }
+                                cp = cp * 16 + dv;
+                                digits = digits + 1;
+                                j = j + 1;
+                            }
+                            if (bad || j >= n || digits == 0 || digits > 6 || cp > 1114111) {
+                                raise ValueException("re: invalid \u{...} escape in character class");
+                            }
+                            cpLo = cp;
+                            bytesLo = self._cpToUtf8(cpLo);
+                            i = j + 1;
+                        } else if (esc == 'u' && i + 5 < n) {
                             cpLo = self._hex4(self.pattern, i + 2);
                             bytesLo = self._cpToUtf8(cpLo);
                             i = i + 6;
+                        } else if (esc == 'x' && i + 3 < n) {
+                            int hi = self._hexVal((char)self.pattern.byteAt(i + 2));
+                            int lo = self._hexVal((char)self.pattern.byteAt(i + 3));
+                            if (hi < 0 || lo < 0) { raise ValueException("re: invalid \x escape in character class"); }
+                            cpLo = hi * 16 + lo;
+                            bytesLo = self._cpToUtf8(cpLo);
+                            i = i + 4;
                         } else if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W'
                                    || esc == 's' || esc == 'S') {
                             set = set + self._classOf(esc);
@@ -457,6 +496,48 @@ class Regex {
                         tok.type     = RTOK_BACKREF;
                         tok.groupIdx = int(esc) - int('0');
                         i = i + 1;
+                    } else if (esc == 'k' && i + 1 < n && (char)self.pattern.byteAt(i + 1) == '<') {
+                        int j = i + 2;
+                        string refName = "";
+                        while (j < n && (char)self.pattern.byteAt(j) != '>') {
+                            refName = refName + string((char)self.pattern.byteAt(j));
+                            j = j + 1;
+                        }
+                        if (j >= n || refName.size() == 0 || !self._namedGroups.contains(refName)) {
+                            raise ValueException("re: unknown named backreference '" + refName + "'");
+                        }
+                        tok.type = RTOK_BACKREF;
+                        tok.groupIdx = self._namedGroups[refName];
+                        i = j + 1;
+                    } else if (esc == 'x' && i + 2 < n) {
+                        int hi = self._hexVal((char)self.pattern.byteAt(i + 1));
+                        int lo = self._hexVal((char)self.pattern.byteAt(i + 2));
+                        if (hi < 0 || lo < 0) { raise ValueException("re: invalid \x escape"); }
+                        string bytes = self._cpToUtf8(hi * 16 + lo);
+                        tok.type = RTOK_CHAR;
+                        tok.ch = bytes[0];
+                        tok.chars = bytes;
+                        i = i + 3;
+                    } else if (esc == 'u' && i + 1 < n && (char)self.pattern.byteAt(i + 1) == '{') {
+                        int j = i + 2;
+                        int cp = 0;
+                        int digits = 0;
+                        bool bad = false;
+                        while (j < n && (char)self.pattern.byteAt(j) != '}') {
+                            int dv = self._hexVal((char)self.pattern.byteAt(j));
+                            if (dv < 0) { bad = true; break; }
+                            cp = cp * 16 + dv;
+                            digits = digits + 1;
+                            j = j + 1;
+                        }
+                        if (bad || j >= n || digits == 0 || digits > 6 || cp > 1114111) {
+                            raise ValueException("re: invalid \u{...} escape");
+                        }
+                        string bytes = self._cpToUtf8(cp);
+                        tok.type = RTOK_CHAR;
+                        tok.ch = bytes[0];
+                        tok.chars = bytes;
+                        i = j + 1;
                     } else if (esc == 'u' && i + 4 < n) {
                         // \uXXXX —— 字符类外部也支持 Unicode 转义
                         int cp = self._hex4(self.pattern, i + 1);
@@ -633,6 +714,13 @@ class Regex {
         if ((byt & 0xF0) == 0xE0) { return 3; }
         if ((byt & 0xF8) == 0xF0) { return 4; }
         return 1;
+    }
+
+    private int _hexVal(char h) {
+        if (h >= '0' && h <= '9') { return int(h) - int('0'); }
+        if (h >= 'a' && h <= 'f') { return int(h) - int('a') + 10; }
+        if (h >= 'A' && h <= 'F') { return int(h) - int('A') + 10; }
+        return -1;
     }
 
     private int _hex4(string s, int off) {
@@ -935,6 +1023,16 @@ class Regex {
             }
             consumed = refLen;
             return true;
+        }
+
+        // ---- 非捕获分组 ----
+        if (tok.type == RTOK_NONCAP) {
+            int innerEnd = 0;
+            if (self._matchTokens(tok.children, 0, s, sIdx, ref innerEnd)) {
+                consumed = innerEnd - sIdx;
+                return true;
+            }
+            return false;
         }
 
         // ---- 分组 ----

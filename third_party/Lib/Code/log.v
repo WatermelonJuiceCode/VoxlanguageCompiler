@@ -84,10 +84,16 @@ using debugFor;
 
 extern {
     string vox_now_string();
-    void   vox_log_open(string path, bool append);
+    bool   vox_log_open(string path, bool append);
+    bool   vox_log_is_open();
     void   vox_log_write(string line);
     void   vox_log_flush();
     void   vox_log_close();
+    void   vox_log_count_pass();
+    void   vox_log_count_fail();
+    int64  vox_log_pass_count();
+    int64  vox_log_fail_count();
+    void   vox_log_reset_counts();
 }
 
 // ============ 级别常量 ============
@@ -109,8 +115,6 @@ private bool   _useTimestamp = true;
 private bool   _useLevelName = true;
 private int    _format       = 0;
 private int64  _maxFileSize  = 0;
-private int    _passCount    = 0;
-private int    _failCount    = 0;
 
 // ============ 配置 ============
 /-
@@ -170,26 +174,26 @@ How many assertions have passed so far.
 返回：
  - int：通过计数
 -/
-int  count()      { return _passCount; }
+int  count()      { return (int)vox_log_pass_count(); }
 /-
 How many assertions have failed so far.
 到目前为止失败了多少次断言。
 返回：
  - int：失败计数
 -/
-int  fail()       { return _failCount; }
+int  fail()       { return (int)vox_log_fail_count(); }
 /-
 Pass plus fail — the number of assertions seen.
 通过数加失败数，也就是一共跑了多少条断言。
 返回：
  - int：断言总数
 -/
-int  total()      { return _passCount + _failCount; }
+int  total()      { return (int)(vox_log_pass_count() + vox_log_fail_count()); }
 /-
 Sets both counters back to zero.
 把通过和失败两个计数器都清零。
 -/
-void resetCount() { _passCount = 0; _failCount = 0; }
+void resetCount() { vox_log_reset_counts(); }
 
 /-
 Puts every setting back to its default and closes the log file.
@@ -202,8 +206,7 @@ void reset() {
     _useLevelName = true;
     _format       = TEXT;
     _maxFileSize  = 0;
-    _passCount    = 0;
-    _failCount    = 0;
+    vox_log_reset_counts();
     vox_log_close();
 }
 
@@ -356,10 +359,10 @@ Counts a pass or a fail; it never throws, so the test keeps running.
 -/
 void assert(bool cond, *string parts) {
     if (cond) {
-        _passCount = _passCount + 1;
+        vox_log_count_pass();
         return;
     }
-    _failCount = _failCount + 1;
+    vox_log_count_fail();
     _emit(ERROR, "ERROR", "ASSERTION FAILED: " + _join(parts));
 }
 
@@ -375,10 +378,10 @@ Like assert, but a failure raises ValueException right away.
 -/
 void assertFatal(bool cond, *string parts) {
     if (cond) {
-        _passCount = _passCount + 1;
+        vox_log_count_pass();
         return;
     }
-    _failCount = _failCount + 1;
+    vox_log_count_fail();
     string msg = _join(parts);
     _emit(ERROR, "ERROR", "ASSERTION FAILED: " + msg);
     raise ValueException("assertion failed: " + msg);
@@ -401,8 +404,20 @@ void toFile(File file,
     } else {
         if (!file.isExists()) { file.create(); }
     }
+    if (!vox_log_open(path, mode == "append")) {
+        _file = "";
+        raise IOException("log: cannot open log file: " + path);
+    }
     _file = path;
-    vox_log_open(path, mode == "append");
+}
+
+/-
+True when a log file is currently open for output.
+当前是否已经打开了日志文件。
+-/
+bool isFileOpen() {
+    if (_file == "") { return false; }
+    return vox_log_is_open();
 }
 
 /-

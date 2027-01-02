@@ -91,6 +91,8 @@ Debug.log(v.stringifyCompact());
 | `asInt()` | `int64` | int 直接返回；double 截断；bool 转 0/1；其它返回 0 |
 | `asDouble()` | `double` | double 直接返回；int 转 double；其它返回 0.0 |
 | `asString()` | `string` | **只有** string 返回值，其它类型返回 `""` |
+| `asArray()` | `List<JsonValue>` | 只有数组返回值；返回元素副本，非数组返回空列表 |
+| `asObject()` | `Dict<string, JsonValue>` | 只有对象返回值；返回成员副本，非对象返回空字典 |
 
 ```vox
 json.JsonValue v = json.parse("{\"n\":1,\"f\":1.9,\"b\":true}");
@@ -100,6 +102,12 @@ Debug.log(v.get("f").asDouble());   // 1.9
 Debug.log(v.get("f").asInt());      // 1（截断，不是四舍五入）
 Debug.log(v.get("b").asInt());      // 1
 Debug.log(v.get("n").asString());   // ""（不会自动转成 "1"）
+
+json.JsonValue arr = json.parse("[10, 20, 30]");
+List<json.JsonValue> values = arr.asArray(); // 副本；修改 values 不改变 arr
+Debug.log(values.size());           // 3
+Debug.log(values[1].asInt());       // 20
+Debug.log(json.JsonValue.makeNull().asArray().size()); // 0（非数组返回空列表）
 ```
 
 ### 2.5 访问
@@ -127,7 +135,7 @@ Debug.log(root.get("a").get("b").size());        // 2
 | 方法 | 说明 |
 |---|---|
 | `stringify()` | 输出带换行、但不缩进（等价于 `stringify(0)`） |
-| `stringify(int indent)` | 每行缩进 `indent` 个空格（只缩进一层） |
+| `stringify(int indent)` | 按嵌套深度每层缩进 `indent` 个空格，闭合括号对齐 |
 | `stringifyCompact()` | 单行紧凑输出 |
 | `_string_()` | 直接打印时的形式，等价于 `stringifyCompact()` |
 
@@ -140,7 +148,7 @@ Debug.log(v.stringifyCompact()); // 一行
 - 浮点值如果是整数（如 `3.0`），输出时会补上 `.0`，避免被误读成整数。
 - 空数组输出 `[]`，空对象输出 `{}`。
 - 无参 `stringify()` **不会缩进**，只加换行；想要两空格请用 `stringify(2)` 或顶层 `json.stringify(v)`。
-- 缩进只作用于第一层：嵌套的数组/对象不会逐层增加缩进，闭合括号也不缩进。需要严格格式时请在外部再格式化。
+- 缩进按嵌套深度递归增加，闭合方括号/花括号会回到对应层级并与开头对齐。
 - 字符串会转义 `\`、`"`、`\n`、`\r`、`\t`、`\b`、`\f`。
 
 ---
@@ -198,7 +206,9 @@ json.JsonValue v = parser.parse();
 - **对象顺序不保证**：成员保存在 `Dict` 里，序列化顺序不保证与原文一致，不要依赖键的顺序。
 - **重复键后者覆盖前者**：解析和 `makeObject` 都使用 `Dict.add`，同名键只保留最后一个。
 - **整数是 `int64`**：超出 `int64` 范围会抛 `TypeException`；超长小数会丢精度（转成 `double`）。
-- **非 BMP 字符的 `\u` 代理对不会合并**：`\uD83D\uDE00` 这类写法会生成两个无效的三字节序列，不会得到 emoji；需要时请直接使用 UTF-8 字符。
+- **Unicode 转义**：支持 `\uXXXX` 和 UTF-16 代理对（`\uD83D\uDE00` 会生成 emoji）；孤立代理项、非法十六进制转义和字符串中未转义的控制字符会抛 `ValueException`。
+- **数字语法按标准 JSON 校验**：`01`、`1.`、`1e`、`-` 等非法写法会抛 `ValueException`。
 - **`asString()` 不做隐式转换**：数字、布尔、null 都返回 `""`，需要字符串请先判断类型再自行转换。
+- **`asArray()` / `asObject()` 返回副本**：非对应类型返回空容器；需要区分空容器和类型错误时先用 `isArray()` / `isObject()`。
 - **`stringify(0)` 不是紧凑输出**：它仍然有换行，只是没有缩进；要单行请用 `stringifyCompact()`。
 - **文件整体读入内存**：大文件请自行分片或使用流式方案。

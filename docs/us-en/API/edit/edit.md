@@ -101,11 +101,20 @@ string username -> edit.MinSize[3] & edit.MaxSize[16] = "vox";
 
 ```vox
 string mode -> edit.Equal["r", "w"] = "r";
-int level -> edit.Equal[1, 2, 3] = 1;
-double ratio -> edit.Equal[0.5, 1.0, 1.5] = 1.0;
+
+// Both int and int64 work directly with the integer overload
+void setLevel(int64 level -> edit.Equal[1, 2, 3]) {
+    Debug.log(string(level));
+}
+setLevel(1);
+
+// The double overload supports fractional candidates
+double ratio -> edit.Equal[0.5, 1.5, 2.5] = 0.5;
+ratio = 1.5;
 ```
 
-- There are separate overloads for strings, `int64`, and `double`; the compiler picks one from the variable's static type.
+- There are separate overloads for `string`, `int64`, `int`, and `double`; the variable's static type normally chooses one.
+- `double` candidates may be fractional (`0.5`, `1.5`, etc.), and reassigning an integer literal to either an `int` or `int64` variable no longer produces overload ambiguity.
 - An empty allow-list means every value fails.
 - String comparison is exact: case-sensitive and no automatic `trim()`.
 

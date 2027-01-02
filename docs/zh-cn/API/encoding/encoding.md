@@ -1,6 +1,6 @@
 # 编码转换（encoding.v）
 
-`Code.encoding` 负责在字节和文本之间来回转换：Base64（标准与 URL 安全两种字母表）、十六进制，以及 URL 百分号编码。所有函数都是 `string` 进、`string` 出的小工具，适合处理 token、查询串、文件名、二进制数据的文本化等场景。
+`Code.encoding` 负责在字节和文本之间来回转换：Base64（标准与 URL 安全两种字母表）、Base32、十六进制，以及 URL 百分号编码。所有函数都是 `string` 进、`string` 出的小工具，适合处理 token、查询串、文件名、二进制数据的文本化等场景。
 
 ```vox
 using Code;
@@ -68,7 +68,24 @@ Debug.log(encoding.base64UrlDecode(token));    // a+b/c?
 
 ---
 
-## 3. 十六进制
+## 3. Base32
+
+| 函数 | 返回 | 说明 |
+|---|---|---|
+| `base32Encode(string s)` | `string` | RFC 4648 标准 Base32 字母表（`A-Z` + `2-7`），用 `=` 补位到 8 的倍数 |
+| `base32Decode(string s)` | `string` | 解码 Base32；忽略空白和 `=`，也接受小写字母和未补位输入 |
+
+```vox
+string b32 = encoding.base32Encode("foobar");       // MZXW6YTBOI======
+Debug.log(encoding.base32Decode(b32));              // foobar
+Debug.log(encoding.base32Encode("f"));              // MY======
+```
+
+- 每 5 个字节编成 8 个字符；不足 5 字节时按 RFC 4648 补 `=` 到 8 的倍数。
+- 解码会校验字母表、长度（剩余字符模 8 不能是 1、3、6）和未使用的填充位；非法输入抛 `ValueException`。
+- 支持 UTF-8 文本和任意二进制字节。
+
+## 4. 十六进制
 
 | 函数 | 返回 | 说明 |
 |---|---|---|
@@ -88,7 +105,7 @@ Debug.log(encoding.hexDecode("48656c6c6f")); // Hello
 
 ---
 
-## 4. URL 编码
+## 5. URL 编码
 
 | 函数 | 返回 | 说明 |
 |---|---|---|
@@ -96,7 +113,7 @@ Debug.log(encoding.hexDecode("48656c6c6f")); // Hello
 | `urlEncodePath(string s)` | `string` | 路径风格：空格变 `%20`，`/` 原样保留 |
 | `urlDecode(string s)` | `string` | 把 `+` 还原成空格，并解码 `%XX` |
 
-### 4.1 查询参数 / 表单值
+### 5.1 查询参数 / 表单值
 
 ```vox
 string q = encoding.urlEncode("hello world&x=1");
@@ -106,7 +123,7 @@ Debug.log(q);   // hello+world%26x%3D1
 - 只保留非保留字符：`A-Z`、`a-z`、`0-9`、`-`、`_`、`.`、`~`。
 - 空格编码为 `+`，其余按 UTF-8 字节写成 `%XX`，十六进制字母大写。
 
-### 4.2 URL 路径
+### 5.2 URL 路径
 
 ```vox
 string p = encoding.urlEncodePath("/files/我的 文档.txt");
@@ -116,7 +133,7 @@ Debug.log(p);   // /files/%E6%88%91%E7%9A%84%20%E6%96%87%E6%A1%A3.txt
 - 与 `urlEncode` 的区别只有两点：空格使用 `%20`，并且 `/` 不编码。
 - 适合对已经拼好的路径逐段处理，但不会处理 `..`、`//` 等路径语义。
 
-### 4.3 解码
+### 5.3 解码
 
 ```vox
 Debug.log(encoding.urlDecode("hello+world"));      // hello world
@@ -128,12 +145,13 @@ Debug.log(encoding.urlDecode("a%26b%3Dc"));        // a&b=c
 
 ---
 
-## 5. 模块常量
+## 6. 模块常量
 
 | 常量 | 内容 |
 |---|---|
 | `BASE64_CHARS` | 标准 Base64 字母表 |
 | `BASE64_URL_CHARS` | URL 安全 Base64 字母表 |
+| `BASE32_CHARS` | RFC 4648 Base32 字母表 `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567` |
 | `HEX_LOWER` | `0123456789abcdef` |
 | `HEX_UPPER` | `0123456789ABCDEF` |
 
@@ -141,11 +159,10 @@ Debug.log(encoding.urlDecode("a%26b%3Dc"));        // a&b=c
 
 ---
 
-## 6. 说明与限制
+## 7. 说明与限制
 
 - **按字节工作，不按 Unicode 字符**：中文、emoji 都会先按 UTF-8 拆成字节再编码。往返能还原原文，但编码后的长度和「字符数」无关。
 - **不是加密**：Base64、十六进制和 URL 编码都只是表示形式转换，没有任何保密性。
-- **解码会抛异常**：Base64 非法字符/长度、十六进制奇数位或非法字符、URL 的非法 `%XX`，都会抛出 `ValueException`，需要时用 `try` / `catch` 包住。
-- **末尾不完整的 `%` 不会报错**：例如 `urlDecode("%4")` 会把 `%4` 原样留下。做严格校验时要自己先检查输入。
+- **解码会抛异常**：Base64/Base32 非法字符或长度、Base32 非法填充位、十六进制奇数位或非法字符、URL 的非法或不完整 `%XX`（如 `%4`、`%`），都会抛出 `ValueException`，需要时用 `try` / `catch` 包住。
 - **URL 编码区分用途**：拼查询串用 `urlEncode`，拼路径用 `urlEncodePath`；两者生成的空格形式不同，别混用。
 - **Base64 补位不统一**：标准编码带补位，URL 安全编码不带；解码器都能接受，但对外传递时要注意对方的要求。

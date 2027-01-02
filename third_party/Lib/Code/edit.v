@@ -180,6 +180,23 @@ class Equal(IDE) {
     }
 
     /-
+    Compare an int against a list of allowed numbers.
+    This exact overload avoids C++ ambiguity between the int64 and double
+    overloads when an int variable is validated after assigning an integer literal.
+    把 int 和一组允许的数字做比较。这个精确重载避免 int 变量重新赋值时
+    int64 与 double 重载之间的 C++ 二义性。
+    -/
+    self _init_(int num, *int64 goalNums) {
+        string goalList = "";
+        foreach (int64 goalNum; goalNum in goalNums) {
+            if ((int64)num == goalNum) { return; }
+            if (goalList != "") { goalList = goalList + ", "; }
+            goalList = goalList + (string)goalNum;
+        }
+        raise ValueException((string)num + " is not any of: " + goalList);
+    }
+
+    /-
     Compare a double against a list of allowed numbers.
     Args:
      - num (double): the number to check

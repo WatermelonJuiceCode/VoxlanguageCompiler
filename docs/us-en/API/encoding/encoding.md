@@ -68,7 +68,24 @@ Debug.log(encoding.base64UrlDecode(token));    // a+b/c?
 
 ---
 
-## 3. Hexadecimal
+## 3. Base32
+
+| Function | Returns | Description |
+|---|---|---|
+| `base32Encode(string s)` | `string` | RFC 4648 Base32 (`A-Z` + `2-7`), padded with `=` to a multiple of 8 |
+| `base32Decode(string s)` | `string` | Decode Base32; ignores whitespace and `=`, also accepts lowercase and unpadded input |
+
+```vox
+string b32 = encoding.base32Encode("foobar");       // MZXW6YTBOI======
+Debug.log(encoding.base32Decode(b32));              // foobar
+Debug.log(encoding.base32Encode("f"));              // MY======
+```
+
+- Five bytes become eight characters; short final blocks are padded with `=` per RFC 4648.
+- Decoding validates the alphabet, length (remainder modulo 8 cannot be 1, 3 or 6) and unused padding bits; invalid input raises `ValueException`.
+- UTF-8 text and arbitrary binary bytes are supported.
+
+## 4. Hexadecimal
 
 | Function | Returns | Description |
 |---|---|---|
@@ -88,7 +105,7 @@ Debug.log(encoding.hexDecode("48656c6c6f")); // Hello
 
 ---
 
-## 4. URL Encoding
+## 5. URL Encoding
 
 | Function | Returns | Description |
 |---|---|---|
@@ -96,7 +113,7 @@ Debug.log(encoding.hexDecode("48656c6c6f")); // Hello
 | `urlEncodePath(string s)` | `string` | Path style: spaces become `%20`, `/` is kept as-is |
 | `urlDecode(string s)` | `string` | Turns `+` back into a space and decodes `%XX` |
 
-### 4.1 Query Values / Form Fields
+### 5.1 Query Values / Form Fields
 
 ```vox
 string q = encoding.urlEncode("hello world&x=1");
@@ -106,7 +123,7 @@ Debug.log(q);   // hello+world%26x%3D1
 - Only unreserved characters survive: `A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`.
 - Spaces become `+`; everything else is written as `%XX` per UTF-8 byte, with uppercase hex letters.
 
-### 4.2 URL Paths
+### 5.2 URL Paths
 
 ```vox
 string p = encoding.urlEncodePath("/files/我的 文档.txt");
@@ -116,7 +133,7 @@ Debug.log(p);   // /files/%E6%88%91%E7%9A%84%20%E6%96%87%E6%A1%A3.txt
 - Differs from `urlEncode` only in two ways: a space becomes `%20`, and `/` is not encoded.
 - It does not normalize `..` or `//`; it only escapes characters.
 
-### 4.3 Decoding
+### 5.3 Decoding
 
 ```vox
 Debug.log(encoding.urlDecode("hello+world"));      // hello world
@@ -128,12 +145,13 @@ Debug.log(encoding.urlDecode("a%26b%3Dc"));        // a&b=c
 
 ---
 
-## 5. Module Constants
+## 6. Module Constants
 
 | Constant | Contents |
 |---|---|
 | `BASE64_CHARS` | Standard Base64 alphabet |
 | `BASE64_URL_CHARS` | URL-safe Base64 alphabet |
+| `BASE32_CHARS` | RFC 4648 Base32 alphabet `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567` |
 | `HEX_LOWER` | `0123456789abcdef` |
 | `HEX_UPPER` | `0123456789ABCDEF` |
 
@@ -141,11 +159,10 @@ You rarely need these directly; they are useful if you build a custom variant.
 
 ---
 
-## 6. Notes & Limitations
+## 7. Notes & Limitations
 
 - **Byte-oriented, not character-oriented**: Chinese text and emoji are encoded as their UTF-8 bytes. Round-trips restore the original, but encoded length is unrelated to character count.
 - **Not encryption**: Base64, hex and URL encoding only change representation; they provide no secrecy.
-- **Decoders throw**: invalid Base64, odd-length or invalid hex, and malformed `%XX` all raise `ValueException`. Wrap them in `try` / `catch` when input is untrusted.
-- **Truncated trailing `%` is not detected**: `urlDecode("%4")` leaves `%4` in place. Validate strictly yourself if that matters.
+- **Decoders throw**: invalid Base64/Base32 characters or length, invalid Base32 padding bits, odd-length or invalid hex, and malformed or incomplete URL `%XX` escapes (`%4`, `%`) all raise `ValueException`. Wrap them in `try` / `catch` when input is untrusted.
 - **Pick the right URL encoder**: use `urlEncode` for query strings and `urlEncodePath` for paths; their space handling differs.
 - **Padding differs**: standard Base64 includes padding, URL-safe Base64 does not. Decoders accept both, but check what the receiving side expects when sending data out.

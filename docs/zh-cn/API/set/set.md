@@ -48,6 +48,15 @@ Set<int> f = new Set<int>();
 | `unionWith(Set<T> other)` | `Set<T>` | 并集 |
 | `intersection(Set<T> other)` | `Set<T>` | 交集 |
 | `difference(Set<T> other)` | `Set<T>` | 差集 |
+| `addAllFrom(Set<T> other)` | `void` | 把另一个集合的全部元素加入当前集合（就地） |
+| `clone()` | `Set<T>` | 复制集合 |
+| `symmetricDifference(Set<T> other)` | `Set<T>` | 对称差集（只出现在其中一个集合的元素） |
+| `isSubsetOf(Set<T> other)` | `bool` | 当前集合是否为 other 的子集 |
+| `isSupersetOf(Set<T> other)` | `bool` | 当前集合是否包含 other 的全部元素 |
+| `disjoint(Set<T> other)` | `bool` | 两个集合是否无交集 |
+| `equals(Set<T> other)` | `bool` | 元素集合是否完全相同 |
+| `removeAll(Set<T> other)` | `void` | 删除 other 中的所有元素（就地） |
+| `retainAll(Set<T> other)` | `void` | 只保留 other 中也存在的元素（就地） |
 | `toString()` | `string` | `Set(...)` 形式 |
 
 ## 遍历
@@ -88,6 +97,8 @@ Set<int> d = a.difference(b);
 ```
 
 `union` 是 C++ 关键字，所以方法叫 `unionWith`。
+
+新集合运算都不修改输入；`removeAll` / `retainAll` / `addAllFrom` 是刻意命名的就地修改版本。原来的 `addAll` 只接收列表，集合版本叫 `addAllFrom`。
 
 ## 实现与复杂度
 

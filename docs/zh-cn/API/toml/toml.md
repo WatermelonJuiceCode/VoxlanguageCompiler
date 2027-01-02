@@ -1,6 +1,6 @@
 # TOML 配置（toml.v）
 
-`Code.toml` 是一个手写的小型 TOML 解析器：支持表、表数组、内联表、点号键、字符串、整数 / 浮点、布尔和日期时间。解析结果是 `TomlValue` 树，用 `get` / `at` / `asInt` 等方法取值。它**只负责读**，没有序列化器。
+`Code.toml` 是一个手写的小型 TOML 解析器：支持表、表数组、内联表、点号键、字符串、整数 / 浮点、布尔和日期时间。解析结果是 `TomlValue` 树，用 `get` / `at` / `asInt` 等方法取值，也可以通过 `stringify()` / `writeFile()` 写回 TOML。
 
 ```vox
 using Code;
@@ -108,6 +108,23 @@ Debug.log("keys = ", cfg.size());
 
 语法错误统一抛 `ValueException`，消息里会带 `TOML:` 前缀，例如 `TOML: expected '=' after key`、`TOML: duplicate key 'port'`。
 
+### 4.1 序列化与写文件
+
+| 函数 | 说明 |
+|---|---|
+| `v.stringify()` | 把 `TomlValue` 根表写成 TOML 文本；顶层每个键一行，嵌套表和数组使用内联写法 |
+| `toml.stringify(v)` | 等价于 `v.stringify()` |
+| `toml.writeFile(File file, TomlValue v)` | 把 TOML 文本写入文件，覆盖已有文件但不自动创建目录 |
+
+```vox
+toml.TomlValue cfg = toml.parse("[server]\nport = 8080\n");
+Debug.log(cfg.stringify());
+File outFile = new File("./copy.toml");
+toml.writeFile(outFile, cfg);
+```
+
+`stringify` 输出的顶层键顺序由 `Dict` 决定，不保证和原文件一致。`TomlValue` 的 null（`kind == 0`）在 TOML 中没有对应值，序列化会抛 `ValueException`；根值不是表也会抛异常。复数键名会自动加引号。嵌套表和表数组使用内联 `{ ... }` / `[ ... ]` 写法，合法且能被 `toml.parse` 读回。
+
 ## 5. 支持的语法
 
 | 语法 | 示例 |
@@ -128,9 +145,9 @@ Debug.log("keys = ", cfg.size());
 
 ## 6. 限制与注意事项
 
-1. **只能读，不能写**：模块没有 `stringify` / `writeFile`，需要生成 TOML 请自己拼字符串。
+1. **写回格式**：`stringify` / `writeFile` 使用内联表/数组；顶层键顺序由 `Dict` 决定，不保留原文件注释和排版。
 2. **日期时间只是字符串**：解析器只做格式识别，把原文存进 `kind == 7` 的 `s` 字段，不校验日期是否合法，也不拆出年月日；要处理时间请再交给 `Code.time`。
-3. **不支持特殊浮点**：`inf`、`nan` 会解析失败；`0x1F`、`0o17`、`0b1010` 等进制字面量也不支持。
+3. **特殊浮点与进制整数字面量**：支持 `inf` / `nan`（含符号），以及 `0x1F`、`0o17`、`0b1010` 等进制整数写法。
 4. **`get` 不是路径查询**：`cfg.get("server.host")` 找不到嵌套键，必须写 `cfg.get("server").get("host")`。
 5. **重复键会抛异常**：同一个表里重复定义键会抛 `ValueException`，这一点比某些宽松实现更严格。
 6. **数组可以混类型**：`[1, "two", true]` 能解析，取值时要逐个判断 `kind` / `isXxx()`。

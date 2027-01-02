@@ -212,3 +212,30 @@ Other common conversions:
 6. **`isNull()` is always `false` today** — it is a placeholder. To test for an unset path, check whether `path()` is empty.
 7. **`Debug.file()` adds no newline** and opens/closes the file on every call; for frequent logging, keep a `File` and call `append()`.
 8. **Separators** — Vox file APIs accept `/` on Windows too; use `Code.path`'s `normalize` / `join` when you need consistent handling.
+
+## 8. Runtime Class Reflection (2.5.0)
+`isHasAttr(obj, attrName)` checks the object's actual runtime class. `attrName` can be any `string`/`any` expression, including variables, parameters and loop variables. It checks public fields and public methods, follows inherited public members through the base chain, excludes private members and compiler-generated helper methods, and returns `false` for non-class values or null references.
+
+```vox
+Base b = new Derived();
+string name = "derivedField";
+Debug.log(isHasAttr(b, name)); // true
+Debug.log(typeof(b), b is Derived); // Derived true
+```
+
+`typeof(obj)` and `is` on class objects also use the runtime class type; `is` still requires a type name rather than a string variable. Reflection metadata is carried by the per-class virtual `vox_reflect_has` method and the type-erased callback stored in `any`. See `docs/us-en/2.5.0+ Updates/Class Reflection.md`.
+
+## 9. Dynamic Reflection API on any (2.5.0)
+- `any newAny(string className, *any args)`: dynamically instantiates a registered concrete class by simple name; returns null on failure.
+- `any.read(string name)`: reads a public field (custom read accessors included); returns null on failure.
+- `bool any.write(string name, any value)`: writes a public field (write accessors included; `const`/read-only or incompatible value types return false).
+- `any any.call(string name, *any args)`: calls a public method and returns its result; failure or void returns null. Methods with `ref`/variadic parameters are not supported by dynamic call yet.
+- `bool any.destroy()`: clears the any and releases its object (runs the destructor/`_del_` when it is the last owner).
+
+```vox
+any box = newAny("Box", 7);
+Debug.log(box.read("x"));
+box.write("x", 9);
+Debug.log(box.call("get"));
+box.destroy();
+```

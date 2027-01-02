@@ -1,4 +1,4 @@
-﻿#include <cstdio>
+#include <cstdio>
 #include <cstdlib>
 #include <cctype>
 #include <ctime>
@@ -17,6 +17,19 @@
 #include <atomic>
 #include <algorithm>
 #include <optional>
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#include <signal.h>
+#include <cerrno>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#endif
 
 #ifndef MAX_PATH
 #define MAX_PATH 260
@@ -125,6 +138,7 @@ extern "C" __declspec(dllimport) int __stdcall GetExitCodeProcess(
 extern "C" __declspec(dllimport) int __stdcall CloseHandle(void* hObject);
 extern "C" __declspec(dllimport) int __stdcall TerminateProcess(void* hProcess, unsigned int uExitCode);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId();
+extern "C" __declspec(dllimport) int __stdcall SetHandleInformation(void* hObject, unsigned long dwMask, unsigned long dwFlags);
 
 struct STARTUPINFOW {
     unsigned long cb;
@@ -168,11 +182,12 @@ static bool init_console_color() {
 // ============================================================
 namespace fs = std::filesystem;
 
-static const char* VOX_VERSION = "2.4.1";
+static const char* VOX_VERSION = "2.5.0";
 // ?ABImanifest ?"abi" ?
 static const int VOX_EXTENSION_ABI = 1;
 static std::vector<std::string> g_extraSearchDirs;
 static std::vector<std::string> g_programArgs;  // arguments passed to the Vox program by `vox run`
+static bool g_pointCheckEnabled = false;        // run --point-check: capture native pointer crashes
 static int g_errorLimit = 50;
 
 // ??C++20?string ?
@@ -208,6 +223,9 @@ static inline std::string quoteArg(const std::string& s) {
 static bool g_noWarning  = false;
 static fs::path g_vox_runtime_dir;
 static bool g_keepGoing  = false;    // ??run ?
+// Set only by the `vox build` command when `vox compile choice` selects a
+// downloaded cross toolchain. Run/warm/install keep using the host compiler.
+static fs::path g_selectedBuildCompiler;
 
 // allowKeepGoing?run ?true
 static void voxApplyParserFlags(Parser& p, bool allowKeepGoing){
@@ -228,6 +246,22 @@ static fs::path exeDir(){
     return fs::current_path();
 #else
     std::error_code ec;
+#ifdef __APPLE__
+    // macOS has no /proc/self/exe. Use dyld's executable path and resolve
+    // symlinks (install.sh links ~/.local/bin/vox to the real binary), so
+    // Lib/Code and vendor libraries are found relative to the install dir.
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::vector<char> buf(size);
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            fs::path exePath(buf.data());
+            auto resolved = fs::canonical(exePath, ec);
+            if (!ec) return resolved.parent_path();
+            if (exePath.has_parent_path()) return exePath.parent_path();
+        }
+    }
+#endif
     auto p = fs::canonical("/proc/self/exe", ec);
     if (!ec) return p.parent_path();
     return fs::current_path();
@@ -341,6 +375,16 @@ static const char* exeSuffix() {
     return ".exe";
 #else
     return "";
+#endif
+}
+
+static std::string voxHostTargetName() {
+#ifdef _WIN32
+    return "windows";
+#elif __APPLE__
+    return "macos";
+#else
+    return "linux";
 #endif
 }
 
@@ -469,6 +513,87 @@ static std::string readFileText(const fs::path& p){
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
+}
+
+static bool voxWriteTextIfChanged(const fs::path& p, const std::string& text) {
+    if (fs::exists(p) && readFileText(p) == text) return true;
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(text.data(), (std::streamsize)text.size());
+    return (bool)out;
+}
+
+// Write generated helper bodies / declarations / runtime metadata used by
+// statement-level hot reload. The files are intentionally tiny and only the
+// metadata changes when an edit merely shifts source line numbers.
+static bool voxWriteHotStmtArtifacts(const fs::path& dir) {
+    static const char* kMetaHeader = R"CPP(#pragma once
+#include "vox_runtime.h"
+namespace vox_hot {
+struct StmtMeta {
+    const char* unit;
+    int index;
+    const char* file;
+    int line;
+    const char* code;
+    int c1, l1, c2, l2;
+    const char* func;
+};
+const StmtMeta& stmt_meta(const char* unit, int index);
+struct StmtFrameGuard {
+    StmtFrameGuard(const char* unit, int index) {
+        const StmtMeta& m = stmt_meta(unit, index);
+        vox::vox_frames().push_back({std::string(m.file ? m.file : ""), m.line,
+            std::string(m.code ? m.code : ""), m.c1, m.l1, m.c2, m.l2,
+            m.func ? m.func : ""});
+    }
+    ~StmtFrameGuard() { if (!vox::vox_frames().empty()) vox::vox_frames().pop_back(); }
+    StmtFrameGuard(const StmtFrameGuard&) = delete;
+    StmtFrameGuard& operator=(const StmtFrameGuard&) = delete;
+};
+}
+)CPP";
+    if (!voxWriteTextIfChanged(dir / "vox_hot_stmt_meta.hpp", kMetaHeader)) return false;
+
+    auto units = vox_codegen_hot_stmt_units();
+    std::sort(units.begin(), units.end(), [](const VoxHotStmtUnit& a, const VoxHotStmtUnit& b) {
+        return a.name < b.name;
+    });
+    units.erase(std::unique(units.begin(), units.end(), [](const VoxHotStmtUnit& a, const VoxHotStmtUnit& b) {
+        return a.name == b.name;
+    }), units.end());
+
+    std::string helpers = "#pragma once\n\n";
+    for (const auto& u : units) {
+        helpers += "void " + u.name + "();\n";
+        std::string src = "#include \"vox_app_prefix.hpp\"\n"
+                          "#include \"vox_hot_stmt_meta.hpp\"\n"
+                          "#include \"vox_hot_helpers.hpp\"\n\n"
+                          "void " + u.name + "() {\n" + u.code + "\n}\n";
+        if (!voxWriteTextIfChanged(dir / ("vox_hot_unit_" + u.name + ".cpp"), src)) return false;
+    }
+    if (!voxWriteTextIfChanged(dir / "vox_hot_helpers.hpp", helpers)) return false;
+
+    std::string meta = "#include \"vox_hot_stmt_meta.hpp\"\n#include <cstring>\n#include <vector>\nnamespace vox_hot {\n"
+                       "static const std::vector<StmtMeta> kVoxStmtMeta = {\n";
+    std::set<std::pair<std::string, int>> seen;
+    for (const auto& m : vox_codegen_hot_stmt_meta_entries()) {
+        if (!seen.insert({m.unit, m.index}).second) continue;
+        meta += "    {\"" + m.unit + "\", " + std::to_string(m.index) + ", " +
+                m.file + ", " + m.line + ", " + m.source + ", " +
+                m.c1 + ", " + m.l1 + ", " + m.c2 + ", " + m.l2 + ", " + m.func + "},\n";
+    }
+    meta += "};\n"
+            "const StmtMeta& stmt_meta(const char* unit, int index) {\n"
+            "    for (const auto& m : kVoxStmtMeta) {\n"
+            "        if (m.unit && unit && std::strcmp(m.unit, unit) == 0 && m.index == index) return m;\n"
+            "    }\n"
+            "    static const StmtMeta empty{\"\", 0, \"\", 0, \"\", 0, 0, -1, 0, \"\"};\n"
+            "    return empty;\n"
+            "}\n"
+            "}\n";
+    if (!voxWriteTextIfChanged(dir / "vox_hot_stmt_meta.cpp", meta)) return false;
+    return true;
 }
 
 // 
@@ -616,6 +741,187 @@ static int run_process(const std::string& cmd,
 #endif
 }
 
+// Optional `vox run --point-check`: run the generated program in a hidden
+// captured process and turn native pointer crashes into a Vox Traceback.
+static int run_process_capture(const std::string& cmd,
+                               const fs::path& workingDir,
+                               const fs::path& prependPath,
+                               const fs::path& outFile,
+                               const fs::path& errFile) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd.c_str(), -1, NULL, 0);
+    if (wlen <= 0) return -1;
+    std::wstring wcmd(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, cmd.c_str(), -1, &wcmd[0], wlen);
+    std::wstring wdir;
+    if (!workingDir.empty()) {
+        std::string d = to_str(workingDir);
+        int wdlen = MultiByteToWideChar(CP_UTF8, 0, d.c_str(), -1, NULL, 0);
+        if (wdlen > 0) {
+            wdir.resize(wdlen);
+            MultiByteToWideChar(CP_UTF8, 0, d.c_str(), -1, &wdir[0], wdlen);
+            if (!wdir.empty() && wdir.back() == L'\0') wdir.pop_back();
+        }
+    }
+
+    int outFd = _wopen(outFile.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+    int errFd = _wopen(errFile.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (outFd < 0 || errFd < 0) {
+        if (outFd >= 0) _close(outFd);
+        if (errFd >= 0) _close(errFd);
+        return -1;
+    }
+    int inFd = _wopen(L"NUL", _O_RDONLY | _O_BINARY);
+    void* hOut = (void*)(intptr_t)_get_osfhandle(outFd);
+    void* hErr = (void*)(intptr_t)_get_osfhandle(errFd);
+    void* hIn = inFd >= 0 ? (void*)(intptr_t)_get_osfhandle(inFd) : nullptr;
+    SetHandleInformation(hOut, 1, 1);
+    SetHandleInformation(hErr, 1, 1);
+    if (hIn) SetHandleInformation(hIn, 1, 1);
+
+    std::wstring originalPath;
+    bool pathChanged = false;
+    if (!prependPath.empty()) {
+        std::string prefixUtf8 = to_str(prependPath);
+        int prefixLen = MultiByteToWideChar(CP_UTF8, 0, prefixUtf8.c_str(), -1, NULL, 0);
+        if (prefixLen > 0) {
+            std::wstring prefixWide(prefixLen, L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, prefixUtf8.c_str(), -1, &prefixWide[0], prefixLen);
+            prefixWide.pop_back();
+            unsigned long pathLen = GetEnvironmentVariableW(L"PATH", NULL, 0);
+            if (pathLen > 0) {
+                std::vector<wchar_t> pathBuffer(pathLen);
+                GetEnvironmentVariableW(L"PATH", pathBuffer.data(), pathLen);
+                originalPath.assign(pathBuffer.data());
+            }
+            std::wstring newPath = prefixWide;
+            if (!originalPath.empty()) newPath += L";" + originalPath;
+            pathChanged = SetEnvironmentVariableW(L"PATH", newPath.c_str()) != 0;
+        }
+    }
+
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    si.dwFlags = 0x00000100; // STARTF_USESTDHANDLES
+    si.hStdInput = hIn;
+    si.hStdOutput = hOut;
+    si.hStdError = hErr;
+    PROCESS_INFORMATION pi = {0};
+    // CREATE_NO_WINDOW: no child console flash; output is captured to files.
+    int started = CreateProcessW(NULL, &wcmd[0], NULL, NULL, 1, 0x08000000,
+                                 NULL, wdir.empty() ? NULL : wdir.c_str(), &si, &pi);
+    if (pathChanged) {
+        SetEnvironmentVariableW(L"PATH", originalPath.empty() ? NULL : originalPath.c_str());
+    }
+    _close(outFd);
+    _close(errFd);
+    if (inFd >= 0) _close(inFd);
+    if (!started) return -1;
+
+    WaitForSingleObject(pi.hProcess, (unsigned long)-1);
+    unsigned long exitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)exitCode;
+#else
+    std::string full;
+    if (!workingDir.empty()) full = "cd " + vox_quote_program_arg(to_str(workingDir)) + " && ";
+    full += cmd;
+    full += " > " + vox_quote_program_arg(to_str(outFile));
+    full += " 2> " + vox_quote_program_arg(to_str(errFile));
+    int st = std::system(full.c_str());
+    if (st == -1) return -1;
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return st;
+#endif
+}
+
+static void vox_replay_captured_file(const fs::path& file, bool toStdout) {
+    // Text mode avoids double CRLF conversion when replaying the captured file
+    // through std::cout/std::cerr on Windows.
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return;
+    // Copy in chunks instead of `cout << in.rdbuf()`. With an empty capture
+    // (for example a native crash before buffered stdout was flushed), the
+    // rdbuf insertion sets failbit on cout/cerr; that would suppress the
+    // PointCheckException report printed immediately afterwards.
+    char buffer[8192];
+    while (in) {
+        in.read(buffer, sizeof(buffer));
+        std::streamsize n = in.gcount();
+        if (n > 0) {
+            if (toStdout) std::cout.write(buffer, n);
+            else std::cerr.write(buffer, n);
+        }
+    }
+    if (toStdout) std::cout.flush(); else std::cerr.flush();
+}
+
+static int vox_run_point_check(const std::string& runCommand,
+                               const fs::path& workingDir,
+                               const fs::path& prependPath,
+                               bool verbose) {
+    std::error_code ec;
+    fs::path dir = vox_cache_root() / "point_check";
+    fs::create_directories(dir, ec);
+    unsigned long long stamp = (unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count();
+#ifdef _WIN32
+    stamp += (unsigned long long)GetCurrentProcessId() * 1000003ull;
+#endif
+    fs::path outFile = dir / ("stdout_" + std::to_string(stamp) + ".txt");
+    fs::path errFile = dir / ("stderr_" + std::to_string(stamp) + ".txt");
+    fs::path reportFile = dir / ("report_" + std::to_string(stamp) + ".txt");
+    fs::remove(outFile, ec); fs::remove(errFile, ec); fs::remove(reportFile, ec);
+
+    const char* oldEnvPtr = std::getenv("VOX_POINT_CHECK_REPORT");
+    bool hadOldEnv = oldEnvPtr != nullptr;
+    std::string oldEnv = hadOldEnv ? oldEnvPtr : "";
+#ifdef _WIN32
+    _putenv_s("VOX_POINT_CHECK_REPORT", to_str(reportFile).c_str());
+#else
+    setenv("VOX_POINT_CHECK_REPORT", to_str(reportFile).c_str(), 1);
+#endif
+
+    if (verbose) std::cerr << "[vox point-check] running in captured hidden mode...\n";
+    int rc = run_process_capture(runCommand, workingDir, prependPath, outFile, errFile);
+
+#ifdef _WIN32
+    if (hadOldEnv) _putenv_s("VOX_POINT_CHECK_REPORT", oldEnv.c_str());
+    else _putenv_s("VOX_POINT_CHECK_REPORT", "");
+#else
+    if (hadOldEnv) setenv("VOX_POINT_CHECK_REPORT", oldEnv.c_str(), 1);
+    else unsetenv("VOX_POINT_CHECK_REPORT");
+#endif
+
+    vox_replay_captured_file(outFile, true);
+    vox_replay_captured_file(errFile, false);
+
+    std::string report = readFileText(reportFile);
+    unsigned int ucode = static_cast<unsigned int>(rc);
+    bool nativeCrash = (ucode == 0xC0000005u || ucode == 0xC0000006u || rc == 139 || rc == 138);
+    if (!report.empty()) {
+        std::cout << report;
+        if (report.back() != '\n') std::cout << "\n";
+        std::cout.flush();
+        std::cerr << "[vox point-check] suspected invalid pointer access (best-effort)\n";
+    } else if (nativeCrash) {
+        std::ostringstream codeText;
+        codeText << "0x" << std::uppercase << std::hex << ucode;
+        std::cout << "Traceback:\n  File <unknown> line 0\n    <no Vox frame was captured>\n";
+        std::cout << "PointCheckException: suspected invalid pointer access (native exit code "
+                  << codeText.str() << ")\n";
+    } else if (rc == 0 && verbose) {
+        std::cerr << "[vox point-check] no native pointer crash detected\n";
+    }
+
+    fs::remove(outFile, ec);
+    fs::remove(errFile, ec);
+    fs::remove(reportFile, ec);
+    return rc;
+}
+
 // ============================================================
 // 
 // ============================================================
@@ -675,6 +981,55 @@ struct MetaData {
     std::vector<std::string> developers;
     std::string targetSystem = "";
 };
+
+static std::string voxJsonEscape(const std::string& s) {
+    std::string r;
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"':  r += "\\\""; break;
+        case '\\': r += "\\\\"; break;
+        case '\n': r += "\\n"; break;
+        case '\r': r += "\\r"; break;
+        case '\t': r += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                r += "\\u00";
+                r.push_back(hex[(c >> 4) & 0xf]);
+                r.push_back(hex[c & 0xf]);
+            } else {
+                r.push_back((char)c);
+            }
+        }
+    }
+    return r;
+}
+
+// Portable project metadata embedded in every built executable, independent of
+// the target's OS-specific resource format (PE VERSIONINFO, .desktop, Info.plist).
+static std::string voxPortableBuildMetadata(const MetaData& meta, const std::string& targetSys) {
+    std::string json = "{\"schema\":\"vox.build.metadata.v1\",";
+    json += "\"name\":\"" + voxJsonEscape(meta.name) + "\",";
+    json += "\"version\":\"" + voxJsonEscape(meta.version) + "\",";
+    json += "\"companyName\":\"" + voxJsonEscape(meta.companyName) + "\",";
+    json += "\"companyUrl\":\"" + voxJsonEscape(meta.companyUrl) + "\",";
+    json += "\"note\":\"" + voxJsonEscape(meta.note) + "\",";
+    json += "\"icon\":\"" + voxJsonEscape(meta.icon) + "\",";
+    json += "\"targetSystem\":\"" + voxJsonEscape(targetSys) + "\",";
+    json += "\"developers\":[";
+    for (std::size_t i = 0; i < meta.developers.size(); ++i) {
+        if (i) json += ",";
+        json += "\"" + voxJsonEscape(meta.developers[i]) + "\"";
+    }
+    json += "]}";
+    return std::string("\n\n// Portable Vox project metadata (searchable in the output binary)\n")
+         + "extern \"C\" {\n"
+         + "#if defined(__GNUC__) || defined(__clang__)\n"
+         + "__attribute__((used))\n"
+         + "#endif\n"
+         + "const char vox_build_metadata[] = \"VOX_BUILD_METADATA_V1|\" \"" + voxJsonEscape(json) + "\";\n"
+         + "}\n";
+}
 
 struct ProjectConfig {
     MetaData meta;
@@ -1037,10 +1392,23 @@ static unsigned long long vox_lib_stamp_hash(const fs::path& runtimeDir) {
     for (; it != end; it.increment(ec)) {
         if (ec) break;
         const fs::path& p = it->path();
-        std::string ps = p.string();
-        if (ps.find("vendor") != std::string::npos) continue;
+        // Skip generated directories by path component. Generated artifacts
+        // live inside Lib/Code: prebuilt modules/PCH and .voxcache outputs are
+        // written during a build. Hashing their mtimes here made the next
+        // invocation see a changed lib stamp, delete all module/PCH caches,
+        // and rebuild them again in an endless loop.
+        bool skipDir = false;
+        for (const auto& part : p.lexically_relative(runtimeDir)) {
+            const std::string name = part.string();
+            if (name == "vendor" || name == "prebuilt" || name == ".voxcache") {
+                skipDir = true;
+                break;
+            }
+        }
+        if (skipDir) continue;
         if (!it->is_regular_file(ec)) continue;
 
+        std::string ps = p.string();
         h = vox_fnv1a(ps, h);
         h = vox_fnv1a_u64((unsigned long long)fs::file_size(p, ec), h);
         auto t = fs::last_write_time(p, ec);
@@ -1095,6 +1463,38 @@ static void voxBuildProgress(const std::string& step) {
     std::cout << "[vox build] " << step << " (" << elapsed << ")\n" << std::flush;
 }
 
+static void voxCopyMacosMediaLibs(const fs::path& runtimeDir, const fs::path& destDir) {
+    fs::path libDir = runtimeDir / "vendor" / "cross" / "macos" / "lib";
+    if (!fs::exists(libDir)) return;
+    std::error_code mkec;
+    fs::create_directories(destDir, mkec);
+    for (const auto& entry : fs::directory_iterator(libDir)) {
+        std::string name = to_str(entry.path().filename());
+        if (name.size() <= 8 || name.substr(name.size() - 6) != ".dylib") continue;
+        if (name.rfind("libav", 0) != 0 && name.rfind("libsw", 0) != 0) continue;
+        std::error_code cec;
+        fs::copy_file(entry.path(), destDir / entry.path().filename(),
+                      fs::copy_options::overwrite_existing, cec);
+        if (cec) std::cerr << "[vox] warning: cannot copy " << name << ": " << cec.message() << "\n";
+    }
+}
+
+// The vendored SDL3 framework is stored as Versions/A only (for convenient
+// cross-platform packaging). macOS's codesign requires the standard framework
+// symlinks; create them on the target copy when the host supports symlinks.
+static void voxFixMacFrameworkLayout(const fs::path& fwDir) {
+    if (!fs::exists(fwDir / "Versions" / "A" / "SDL3")) return;
+    std::error_code ec;
+    auto linkIfMissing = [&](const fs::path& link, const fs::path& target) {
+        std::error_code e;
+        if (fs::exists(link, e) || fs::is_symlink(link, e)) return;
+        fs::create_symlink(target, link, e);
+    };
+    linkIfMissing(fwDir / "Versions" / "Current", "A");
+    linkIfMissing(fwDir / "SDL3", "Versions/Current/SDL3");
+    linkIfMissing(fwDir / "Resources", "Versions/Current/Resources");
+}
+
 static bool compileToExe(const std::string& generated,
                          const fs::path& outExe,
                          const fs::path& includeDir,
@@ -1118,7 +1518,13 @@ static bool compileToExe(const std::string& generated,
         hashData += (optimize ? "|opt=O2" : "|opt=O0");
         hashData += (guiMode ? "|gui" : "|console");
         hashData += "|v1.8.0";
-        hashData += "|" + pc.meta.companyName + pc.meta.version + pc.meta.icon + pc.meta.note + pc.meta.targetSystem;
+        hashData += "|meta=2|" + pc.meta.name + "|" + pc.meta.version + "|" + pc.meta.companyName
+                  + "|" + pc.meta.companyUrl + "|" + pc.meta.icon + "|" + pc.meta.note
+                  + "|" + pc.meta.targetSystem;
+        for (const auto& dev : pc.meta.developers) hashData += "|" + dev;
+        if (!g_selectedBuildCompiler.empty()) {
+            hashData += "|cc=" + to_str(g_selectedBuildCompiler);
+        }
 
         std::hash<std::string> hasher;
         size_t codeHash = hasher(hashData);
@@ -1154,7 +1560,7 @@ static bool compileToExe(const std::string& generated,
     }
 
     // 3. ?g++ ?runtime
-    fs::path gxx = gxxPath();
+    fs::path gxx = g_selectedBuildCompiler.empty() ? gxxPath() : g_selectedBuildCompiler;
     if (gxx.empty() || !fs::exists(gxx)){
         errOut = "Error: g++ compiler not found.";
         std::error_code ec; fs::remove(tmpCpp, ec);
@@ -1210,6 +1616,19 @@ static bool compileToExe(const std::string& generated,
         if (fs::exists(hp)) rtHash = vox_fnv1a(readFileText(hp), rtHash);
     }
 
+    // Resolve the target OS early: vendor libraries, flags and link rule
+    // selection below depend on the target, not on the host compiler binary.
+    std::string targetSys = pc.meta.targetSystem;
+    if (targetSys.empty()) {
+#ifdef _WIN32
+        targetSys = "windows";
+#elif __APPLE__
+        targetSys = "macos";
+#else
+        targetSys = "linux";
+#endif
+    }
+
     // 4. 
     std::string opFalg = optimize ? "-O2" : "-O0";
     if (!optimize) {
@@ -1218,12 +1637,25 @@ static bool compileToExe(const std::string& generated,
     
     // ?PCH flags?PCH D?
     std::string pchFlags = opFalg;
+    if (!g_selectedBuildCompiler.empty()) {
+        std::string tag = targetSys;
+        for (char& c : tag) {
+            c = (char)std::toupper((unsigned char)c);
+            if (!std::isalnum((unsigned char)c) && c != '_') c = '_';
+        }
+        pchFlags += " -DVOX_CROSS_TARGET_" + tag;
+        pchFlags += " -DVOX_CROSS_TOOLCHAIN_HASH=" +
+                    std::to_string(std::hash<std::string>{}(to_str(g_selectedBuildCompiler))) + "ULL";
+    }
 #if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
     pchFlags += " -pthread";
 #endif
 #if defined(_WIN32)
-    if (guiMode) pchFlags += " -mwindows";
+    if (guiMode && targetSys == "windows") pchFlags += " -mwindows";
 #endif
+    // Hot reload links helper/main objects into a shared library on POSIX.
+    // Those objects need position-independent code (notably for TLS guards).
+    if (targetSys != "windows") pchFlags += " -fPIC";
 
     // 5. 
     std::set<fs::path> includePaths;
@@ -1248,6 +1680,9 @@ static bool compileToExe(const std::string& generated,
         includePaths.insert(vendorDir);
         for (const auto& entry : fs::directory_iterator(vendorDir)) {
             if (!entry.is_directory()) continue;
+            // The cross/ subtree holds target-specific libraries (Linux ELF,
+            // macOS Mach-O). Never feed those to the host Windows linker.
+            if (to_str(entry.path().filename()) == "cross") continue;
             fs::path libRoot = entry.path();
             includePaths.insert(libRoot);
 
@@ -1302,13 +1737,60 @@ static bool compileToExe(const std::string& generated,
         }
     };
 
+    // Keep vendor headers available for every target (SDL3 / FreeType /
+    // FFmpeg headers are portable), but never link the Windows host binaries
+    // into a cross target. Non-Windows targets use the small prebuilt
+    // target library set under vendor/cross/<target>/lib.
     scanVendorDir(runtimeDir / "vendor");
     scanVendorDir(includeDir / "vendor");
-    std::string extensionError;
-    if (!scanExtensionManifests(runtimeDir, includePaths, libPaths, libNames,
-                                extensionSources, extensionError)) {
-        errOut = extensionError;
-        return false;
+    if (targetSys == "windows") {
+        std::string extensionError;
+        if (!scanExtensionManifests(runtimeDir, includePaths, libPaths, libNames,
+                                    extensionSources, extensionError)) {
+            errOut = extensionError;
+            return false;
+        }
+    } else {
+        libPaths.clear();
+        libNames.clear();
+        dllDirs.clear();
+        extensionSources.clear();
+        fs::path crossLib = runtimeDir / "vendor" / "cross" / targetSys / "lib";
+        if (fs::exists(crossLib) && fs::is_directory(crossLib)) {
+            libPaths.insert(crossLib);
+            for (const auto& e : fs::directory_iterator(crossLib)) {
+                std::string fn = to_str(e.path().filename());
+                if (fn.size() > 6 && fn.rfind("lib", 0) == 0 &&
+                    fn.substr(fn.size() - 2) == ".a") {
+                    libNames.insert(fn.substr(3, fn.size() - 5));
+                } else if (fn.size() > 9 && fn.rfind("lib", 0) == 0 &&
+                           fn.substr(fn.size() - 6) == ".dylib") {
+                    libNames.insert(fn.substr(3, fn.size() - 9));
+                }
+            }
+        }
+        // The Linux FreeType archive was built with UBSan instrumentation.
+        // Host g++ does not link libubsan implicitly when consuming that
+        // prebuilt archive, so add it when the GUI font library is linked.
+        if (targetSys == "linux" && g_selectedBuildCompiler.empty() &&
+            libNames.count("freetype")) {
+            // Only the native host link needs this explicit library. The Zig
+            // cross toolchain used by Windows->Linux builds provides its own
+            // compiler runtime and does not ship a linkable `ubsan` name.
+            libNames.insert("ubsan");
+        }
+        if (targetSys == "linux") {
+            // Link real FFmpeg for both the native Linux host compiler and
+            // Linux targets cross-built from Windows. The latter uses the
+            // matching ELF import libraries in vendor/cross/linux/lib; the
+            // target runtime must provide the FFmpeg 8 / Mesa shared libraries.
+            libNames.erase("vox_avstub");
+            for (const char* av : {"avformat", "avcodec", "avutil", "swscale", "swresample"}) {
+                libNames.insert(av);
+            }
+            // OpenGL is used directly by VoxWinInstance::destroy().
+            libNames.insert("GL");
+        }
     }
 
     // 6. ?include ?PCH D?
@@ -1507,6 +1989,24 @@ static bool compileToExe(const std::string& generated,
 
     if (splitBuild) {
         auto tMod = std::chrono::steady_clock::now();
+        // `vox run --hot` on a class/struct program takes the fullApp DLL path,
+        // which compiles the complete generated TU (including module
+        // implementations) and strips all module chunk objects from its link.
+        // Compiling those chunk objects first is pure wasted work; on a big
+        // imported module set (for example test-104.v) it can take minutes
+        // before the real hot build even starts.
+        bool hotFullAppPlanned = false;
+        if (std::getenv("VOX_HOT") && std::getenv("VOX_RUN_MODE") &&
+            std::getenv("VOX_NO_FULL_APP") == nullptr) {
+            fs::path plannedPrefix = vox_split_dir(includeDir) / "vox_app_prefix.hpp";
+            if (fs::exists(plannedPrefix)) {
+                std::string plannedText = readFileText(plannedPrefix);
+                hotFullAppPlanned = std::getenv("VOX_APP_FULL") != nullptr ||
+                    plannedText.find("\nclass ") != std::string::npos ||
+                    plannedText.find("\nstruct ") != std::string::npos ||
+                    plannedText.find("Exception") != std::string::npos;
+            }
+        }
         fs::path splitHdr = vox_split_dir(includeDir) / "vox_modules.hpp";
         fs::path splitGch = splitHdr; splitGch += ".gch";
         fs::path bundleDir = fs::path(runtimeDir) / ".voxcache" / "run" / "_shared";
@@ -1522,7 +2022,12 @@ static bool compileToExe(const std::string& generated,
         hh = vox_fnv1a_u64(rtHash, hh);
         fs::path hhFile = splitGch; hhFile += ".hash";
         std::string oldHh = readFileText(hhFile);
-        bool needPch = !hasPrebuiltModules &&
+        // Always validate the split module PCH against the current
+        // vox_modules.hpp. Reusing a PCH generated for a larger module set
+        // (for example test-104's full Code import) while compiling a tiny
+        // program's module chunks injects stale class definitions and
+        // produces undefined vtables at hot-reload link time.
+        bool needPch = !hotFullAppPlanned &&
                        (!fs::exists(splitGch) || oldHh != vox_hex64(hh));
         if (needPch) {
             std::error_code erg; fs::remove(splitGch, erg);
@@ -1545,6 +2050,10 @@ static bool compileToExe(const std::string& generated,
         // t691?
         mh = vox_fnv1a(pchFlags, mh);
         mh = vox_fnv1a_u64(rtHash, mh);
+        // Bump when generated class inheritance/codegen semantics change;
+        // old module chunk objects would otherwise be linked with new
+        // generated vtable declarations (multi-inheritance/diamond epoch).
+        mh = vox_fnv1a("vox-class-inheritance-codegen-v3", mh);
         fs::path modCacheDir = vox_cache_root() / "modules";
         std::error_code em; fs::create_directories(modCacheDir, em);
         splitModHash = mh;
@@ -1555,9 +2064,22 @@ static bool compileToExe(const std::string& generated,
         auto modChunks = vox_split_module_chunks(modSrc);
         std::vector<VoxCompileJob> compileJobs;
         for (std::size_t ci = 0; ci < modChunks.size(); ++ci) {
-            unsigned long long ch = vox_fnv1a(modChunks[ci], 1469598103934665603ull);
+            if (hotFullAppPlanned) {
+                // Recover the Lua/DLL flag for the app hash without compiling
+                // module objects that the fullApp branch will never link.
+                if (modChunks[ci].find("namespace vox_mod_Code_lua") != std::string::npos ||
+                    modChunks[ci].find("namespace vox_mod_lua") != std::string::npos) modulesHaveLua = true;
+                continue;
+            }
+            // The module chunk cache must include the generated module header: the same chunk
+            // source compiled against a larger engine header (all modules) can contain extra
+            // inline reflection methods and references to other module objects. Reusing that
+            // object for a smaller Code-only user program leaves those references unresolved.
+            unsigned long long ch = vox_fnv1a(modHdr, 1469598103934665603ull);
+            ch = vox_fnv1a(modChunks[ci], ch);
             ch = vox_fnv1a(pchFlags, ch);
             ch = vox_fnv1a_u64(rtHash, ch);
+            ch = vox_fnv1a("vox-class-inheritance-codegen-v3", ch);
             fs::path chunkObj = modCacheDir / (vox_hex64(ch) + ".o");
             fs::path prebuiltObj = g_vox_runtime_dir / "prebuilt" / "modules" / (vox_hex64(ch) + ".o");
             if (fs::exists(prebuiltObj)) {
@@ -1616,6 +2138,7 @@ static bool compileToExe(const std::string& generated,
         if (std::getenv("VOX_RUN_MODE") == nullptr) {
             std::string appSrc = readFileText(tmpCpp);
             unsigned long long ah = vox_fnv1a(appSrc, 1469598103934665603ull);
+            ah = vox_fnv1a(modHdr, ah);
             ah = vox_fnv1a(pchFlags, ah);
             ah = vox_fnv1a_u64(rtHash, ah);
             cachedAppObj = modCacheDir / ("app_" + vox_hex64(ah) + ".o");
@@ -1669,17 +2192,6 @@ static bool compileToExe(const std::string& generated,
     }
 
     // 7. 
-    std::string targetSys = pc.meta.targetSystem;
-    if (targetSys.empty()) {
-#ifdef _WIN32
-        targetSys = "windows";
-#elif __APPLE__
-        targetSys = "macos";
-#else
-        targetSys = "linux";
-#endif
-    }
-
     fs::path tmpRes;
     fs::path tmpRc;
     bool resCached = false;
@@ -1721,7 +2233,9 @@ static bool compileToExe(const std::string& generated,
             if (iconPath.is_relative()) iconPath = pc.rootDir / iconPath;
             if (fs::exists(iconPath)) {
                 std::string winIconPath = to_str(iconPath);
+#ifdef _WIN32
                 for (char& c : winIconPath) if (c == '/') c = '\\';
+#endif
                 rcContent += "IDI_ICON1 ICON \"" + escapeRcStr(winIconPath) + "\"\n";
             }
         }
@@ -1773,6 +2287,25 @@ static bool compileToExe(const std::string& generated,
             }
             std::error_code ec2;
             fs::remove(errFile, ec2);
+        } else {
+            // Cross hosts (Linux/macOS) use the Zig wrapper, whose directory
+            // contains Zig but no windres.exe. Zig ships a compatible resource
+            // compiler; use it so PE version/company/icon metadata survives
+            // cross-building Windows executables.
+            fs::path zig = gxx.parent_path() / "zig";
+            if (!fs::exists(zig)) zig = gxx.parent_path() / "zig.exe";
+            if (fs::exists(zig)) {
+                voxBuildProgress("  Embedding Windows resources (zig rc)");
+                std::string resCmd = "\"" + to_str(zig) + "\" rc /fo \"" + to_str(tmpRes)
+                    + "\" \"" + to_str(tmpRc) + "\"";
+                if (run_process(resCmd) == 0 && fs::exists(tmpRes)) {
+                    cmd += " \"" + to_str(tmpRes) + "\"";
+                } else {
+                    std::cerr << "Warning: zig rc failed; Windows resources were not embedded.\n";
+                }
+            } else {
+                std::cerr << "Warning: windres/zig rc not found; Windows resources were not embedded.\n";
+            }
         }
     }
 
@@ -1780,20 +2313,38 @@ static bool compileToExe(const std::string& generated,
     for (const auto& lib : libPaths) cmd += " -L \"" + to_str(lib) + "\"";
     
     if (!libNames.empty()) {
-        cmd += " -Wl,--start-group";
-        for (const auto& name : libNames) cmd += " -l" + name;
-        cmd += " -Wl,--end-group";
+        if (targetSys == "macos") {
+            // Mach-O ld does not support GNU --start-group; rely on the
+            // dependency order and the single-pass Mach-O linker.
+            for (const auto& name : libNames) cmd += " -l" + name;
+        } else {
+            cmd += " -Wl,--start-group";
+            for (const auto& name : libNames) cmd += " -l" + name;
+            cmd += " -Wl,--end-group";
+        }
     }
+
+#if !defined(__linux__)
+    if (targetSys == "linux") {
+        // The real FFmpeg/GL import libraries in vendor/cross/linux/lib are
+        // built for a modern Ubuntu (glibc 2.43) while Zig's default Linux
+        // sysroot is older. Link the executable against the target system's
+        // versioned symbols; the target needs Ubuntu 26.04's FFmpeg 8 runtime.
+        cmd += " -Wl,--allow-shlib-undefined";
+    }
+#endif
 
     cmd += " -o \"" + to_str(outExe) + "\"";
 
-    #ifdef _WIN32
+    if (targetSys == "windows") {
         cmd += " -lopengl32 -lgdi32 -luser32 -lshell32 -lcomdlg32 -lkernel32";
         cmd += " -lole32 -loleaut32 -limm32 -lwinmm -lversion -luuid -ladvapi32 -lsetupapi -lwinhttp";
         if (guiMode) cmd += " -mwindows";
-    #else
+    } else if (targetSys == "macos") {
+        cmd += " -pthread -lm -Wl,-rpath,@loader_path -framework OpenGL";
+    } else {
         cmd += " -pthread -lm -ldl";
-    #endif
+    }
 
     auto runCompileCmd = [&](const std::string& command) -> int {
     #ifdef _WIN32
@@ -1816,6 +2367,13 @@ static bool compileToExe(const std::string& generated,
 
     if (std::getenv("VOX_RUN_MODE") && splitBuild) {
         auto tRunSplit = std::chrono::steady_clock::now();
+        const bool voxHotVerbose = std::getenv("VOX_HOT") != nullptr;
+        auto voxHotStage = [&](const std::string& msg) {
+            if (voxHotVerbose) {
+                std::cerr << "[vox hot] " << msg << "\n" << std::flush;
+            }
+        };
+        voxHotStage("preparing hot reload build ...");
         fs::path appMainSrc = vox_split_dir(includeDir) / "vox_app_main.cpp";
         fs::path appPrefix = vox_split_dir(includeDir) / "vox_app_prefix.hpp";
         fs::path appPrefixCpp = vox_split_dir(includeDir) / "vox_app_prefix.cpp";
@@ -1858,8 +2416,55 @@ static bool compileToExe(const std::string& generated,
         mainPart.replace(0, needle.size(), repl);
         std::string fixedApp = appSrc;
         fixedApp.replace(mp, needle.size(), repl);
+        bool hotFullAppPch = false;
+        fs::path hotFullAppPchPath;
         if (fullApp) {
-            std::ofstream o(appDllCpp, std::ios::binary); o << fixedApp;
+            std::size_t fullSplit = vox_codegen_program_split();
+            if (targetSys == "macos" && fullSplit > 0 && fullSplit < fixedApp.size() &&
+                std::getenv("VOX_HOT_NO_FULL_PCH") == nullptr) {
+                std::string prefixCode = fixedApp.substr(0, fullSplit);
+                unsigned long long fph = 1469598103934665603ull;
+                fph = vox_fnv1a(prefixCode, fph);
+                fph = vox_fnv1a(pchFlags, fph);
+                fph = vox_fnv1a(includeFlags, fph);
+                fph = vox_fnv1a_u64(rtHash, fph);
+                fph = vox_fnv1a(to_str(gxx), fph);
+                fph = vox_fnv1a("hot-full-pch-v1", fph);
+                std::string fpk = vox_hex64(fph);
+                fs::path fphd = vox_split_dir(includeDir) / ("vox_fullapp_prefix_" + fpk + ".hpp");
+                fs::path fpch = fphd; fpch += ".gch";
+                voxWriteTextIfChanged(fphd, prefixCode);
+                if (!fs::exists(fpch)) {
+                    fs::path tmpPch = fpch; tmpPch += ".tmp";
+                    std::error_code tpe; fs::remove(tmpPch, tpe);
+                    std::string pcmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + " "
+                                     + includeFlags + " -DVOX_NO_STB_IMPL -x c++-header \""
+                                     + to_str(fphd) + "\" -o \"" + to_str(tmpPch) + "\"";
+                    voxHotStage("building full-app prefix PCH (cached for later edits) ...");
+                    auto tPch = std::chrono::steady_clock::now();
+                    if (runCompileCmd(pcmd) == 0) {
+                        std::error_code rne; fs::rename(tmpPch, fpch, rne);
+                        if (rne) {
+                            std::error_code tpe3; fs::remove(tmpPch, tpe3);
+                            voxHotStage("full-app prefix PCH rename failed; falling back to full translation unit");
+                        } else {
+                            voxHotStage("full-app prefix PCH built in " + std::to_string(vox_lap(tPch)) + "s");
+                        }
+                    } else {
+                        std::error_code tpe2; fs::remove(tmpPch, tpe2);
+                        voxHotStage("full-app prefix PCH build failed; falling back to full translation unit");
+                    }
+                }
+                if (fs::exists(fpch)) {
+                    std::ofstream o(appDllCpp, std::ios::binary); o << fixedApp.substr(fullSplit);
+                    hotFullAppPch = true;
+                    hotFullAppPchPath = fpch;
+                    voxHotStage("using cached full-app prefix PCH");
+                }
+            }
+            if (!hotFullAppPch) {
+                std::ofstream o(appDllCpp, std::ios::binary); o << fixedApp;
+            }
         } else {
             std::ofstream o(appDllCpp, std::ios::binary); o << "#include \"vox_app_prefix.hpp\"\n" << mainPart;
 
@@ -1910,6 +2515,108 @@ static bool compileToExe(const std::string& generated,
             std::ofstream o(appDllCpp, std::ios::binary); o << unity;
         }
 
+        bool hotHasUnits = vox_codegen_hot_stmt_wanted() && !vox_codegen_hot_stmt_units().empty();
+        bool hotStmtMode = hotHasUnits && !fullApp;
+        std::vector<fs::path> hotStmtObjects;
+        fs::path hotMainObj;
+        std::string hotBundleKey;
+        if (hotHasUnits) {
+            std::string hotFlags = " -DVOX_HOT_NO_REFLECT_REGISTER -DVOX_NO_STB_IMPL";
+            if (targetSys != "macos") hotFlags += " -fabi-version=0";
+            unsigned long long prefixH = vox_fnv1a(prefix, 1469598103934665603ull);
+            // The PCH includes vox_modules.hpp; module declarations change when
+            // imported .v files change (e.g. adding settingsWindow.update()).
+            // The wrapper's own text stays the same in that case, so hash the
+            // included module header explicitly to invalidate the PCH/helpers.
+            prefixH = vox_fnv1a(readFileText(vox_split_dir(includeDir) / "vox_modules.hpp"), prefixH);
+            prefixH = vox_fnv1a(pchFlags, prefixH);
+            prefixH = vox_fnv1a(includeFlags, prefixH);
+            prefixH = vox_fnv1a(hotFlags, prefixH);
+            prefixH = vox_fnv1a_u64(rtHash, prefixH);
+            hotBundleKey = vox_hex64(prefixH);
+            std::vector<VoxHotStmtUnit> hotUnits = vox_codegen_hot_stmt_units();
+            std::sort(hotUnits.begin(), hotUnits.end(), [](const VoxHotStmtUnit& a, const VoxHotStmtUnit& b) {
+                return a.name < b.name;
+            });
+            std::vector<VoxCompileJob> hotJobs;
+            for (const auto& u : hotUnits) {
+                fs::path usrc = vox_split_dir(includeDir) / ("vox_hot_unit_" + u.name + ".cpp");
+                std::string text = readFileText(usrc);
+                unsigned long long uh = vox_fnv1a(text, 1469598103934665603ull);
+                uh = vox_fnv1a(hotFlags, uh);
+                uh = vox_fnv1a_u64(rtHash, uh);
+                uh = vox_fnv1a_u64(prefixH, uh);
+                fs::path uo = vox_split_dir(includeDir) / ("vox_hot_unit_" + vox_hex64(uh) + ".o");
+                hotStmtObjects.push_back(uo);
+                if (!fs::exists(uo)) hotJobs.push_back({usrc, uo, hotFlags});
+                hotBundleKey += "|" + u.name + ":" + vox_hex64(vox_fnv1a(text, 1469598103934665603ull));
+            }
+            {
+                fs::path msrc = vox_split_dir(includeDir) / "vox_hot_stmt_meta.cpp";
+                std::string text = readFileText(msrc);
+                std::string metaFlags = " -DVOX_NO_STB_IMPL";
+                fs::path rtPch = g_vox_runtime_dir / "prebuilt" / "vox_runtime_pch.hpp";
+                if (fs::exists(rtPch) && fs::exists(rtPch.string() + ".gch"))
+                    metaFlags += " -include \"" + to_str(rtPch) + "\" -Winvalid-pch";
+                unsigned long long mh = vox_fnv1a(text, 1469598103934665603ull);
+                mh = vox_fnv1a(metaFlags, mh);
+                mh = vox_fnv1a(pchFlags, mh);
+                mh = vox_fnv1a_u64(rtHash, mh);
+                fs::path mo = vox_split_dir(includeDir) / ("vox_hot_meta_" + vox_hex64(mh) + ".o");
+                hotStmtObjects.push_back(mo);
+                if (!fs::exists(mo)) hotJobs.push_back({msrc, mo, metaFlags});
+                hotBundleKey += "|meta:" + vox_hex64(vox_fnv1a(text, 1469598103934665603ull));
+            }
+            if (hotStmtMode) {
+                std::string mainSource = "#include \"vox_app_prefix.hpp\"\n"
+                                         "#include \"vox_hot_stmt_meta.hpp\"\n"
+                                         "#include \"vox_hot_helpers.hpp\"\n";
+                if (appUnity) mainSource += unityUnits;
+                mainSource += mainPart;
+                fs::path msrc = vox_split_dir(includeDir) / "vox_hot_main_unit.cpp";
+                voxWriteTextIfChanged(msrc, mainSource);
+                unsigned long long mh = vox_fnv1a(mainSource, 1469598103934665603ull);
+                mh = vox_fnv1a(hotFlags, mh);
+                mh = vox_fnv1a_u64(rtHash, mh);
+                mh = vox_fnv1a_u64(prefixH, mh);
+                hotMainObj = vox_split_dir(includeDir) / ("vox_hot_main_" + vox_hex64(mh) + ".o");
+                if (!fs::exists(hotMainObj)) hotJobs.push_back({msrc, hotMainObj, hotFlags});
+                hotBundleKey += "|main:" + vox_hex64(vox_fnv1a(mainSource, 1469598103934665603ull));
+            }
+            if (!hotJobs.empty()) {
+                fs::path pch = appPrefix; pch += ".gch";
+                fs::path phash = vox_split_dir(includeDir) / "vox_hot_prefix_pch.hash";
+                // Direct compilation is faster for the small hot helper units:
+                // loading the ~200 MB prefix PCH costs more than parsing the
+                // prefix header, and cold builds also had to generate that PCH.
+                // Keep the old PCH route as an explicit opt-in for very large
+                // module sets via VOX_HOT_USE_PCH=1.
+                const bool hotUsePch = std::getenv("VOX_HOT_USE_PCH") != nullptr;
+                if (!hotUsePch) {
+                    std::error_code pce;
+                    fs::remove(pch, pce);
+                    fs::remove(phash, pce);
+                }
+                std::string pkey = vox_hex64(prefixH);
+                if (hotUsePch && (!fs::exists(pch) || readFileText(phash) != pkey)) {
+                    std::error_code pe; fs::remove(pch, pe);
+                    std::string pcmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
+                                     + hotFlags + " -x c++-header \"" + to_str(appPrefix)
+                                     + "\" -o \"" + to_str(pch) + "\"";
+                    if (runCompileCmd(pcmd) == 0) {
+                        std::ofstream ph(phash, std::ios::binary); ph << pkey;
+                    } else {
+                        std::error_code pe2; fs::remove(pch, pe2);
+                    }
+                }
+                if (!vox_compile_jobs_parallel(hotJobs, gxx, pchFlags, includeFlags,
+                                               vox_compile_workers(), "vox run: hot statement unit failed", errOut)) {
+                    return false;
+                }
+            }
+            if (!hotJobs.empty()) voxHotStage("hot statement units compiled");
+        }
+
         double tUnits = vox_lap(tRunSplit);
 
         unsigned long long appH = vox_fnv1a(appSrc, 1469598103934665603ull);
@@ -1918,13 +2625,15 @@ static bool compileToExe(const std::string& generated,
         appH = vox_fnv1a_u64(splitModHash, appH);
         {
             const char* md = std::getenv("VOX_MODULE_DLL");
-            bool dllMode = md && std::string(md) == "1";
+            bool dllMode = md && std::string(md) == "1" && targetSys == "windows";
             appH = vox_fnv1a(dllMode ? "moddll=1" : "moddll=0", appH);
             appH = vox_fnv1a(fullApp ? "app=full" : "app=units", appH);
             appH = vox_fnv1a(modulesHaveLua ? "lua=1" : "lua=0", appH);
             appH = vox_fnv1a("appcache=4", appH);
         }
-        fs::path appDll = vox_split_dir(includeDir) / ("vox_app_" + vox_hex64(appH) + ".dll");
+        if (hotHasUnits) appH = vox_fnv1a(hotBundleKey, appH);
+        const char* appSharedExt = targetSys == "macos" ? ".dylib" : (targetSys == "windows" ? ".dll" : ".so");
+        fs::path appDll = vox_split_dir(includeDir) / ("vox_app_" + vox_hex64(appH) + appSharedExt);
         fs::path appDllTmp = appDll; appDllTmp += ".tmp";
         bool dllReady = fs::exists(appDll);
 
@@ -1943,7 +2652,7 @@ static bool compileToExe(const std::string& generated,
             if (const char* md = std::getenv("VOX_MODULE_DLL")) {
                 if (std::string(md) == "1") wantModuleDll = true;
             }
-            if (modulesHaveLua) wantModuleDll = false;
+            if (modulesHaveLua || targetSys != "windows") wantModuleDll = false;
             if (wantModuleDll) {
                 if (!fs::exists(modDll) || !fs::exists(modImp)) {
                     std::string modCmd = cmd;
@@ -2002,13 +2711,16 @@ static bool compileToExe(const std::string& generated,
                 };
                 dllCmd = stripObjArgs(cmd) + " -s";
                 fs::path rtPch = g_vox_runtime_dir / "prebuilt" / "vox_runtime_pch.hpp";
-                if (fs::exists(rtPch) && fs::exists(rtPch.string() + ".gch")) {
+                if (hotFullAppPch) {
+                    dllCmd += " -include-pch \"" + to_str(hotFullAppPchPath) + "\"";
+                } else if (fs::exists(rtPch) && fs::exists(rtPch.string() + ".gch")) {
                     dllCmd += " -include \"" + to_str(rtPch) + "\" -Winvalid-pch";
                 }
                 auto tp = dllCmd.find("\"" + to_str(tmpCpp) + "\"");
                 if (tp != std::string::npos) dllCmd.replace(tp, ("\"" + to_str(tmpCpp) + "\"").size(), "\"" + to_str(appDllCpp) + "\"");
                 auto op = dllCmd.find(" -o \"" + to_str(outExe) + "\"");
                 if (op != std::string::npos) dllCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(), " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\"");
+                for (const auto& ho : hotStmtObjects) dllCmd += " \"" + to_str(ho) + "\"";
             } else if (moduleDllOk) {
                 dllCmd = "\"" + to_str(gxx) + "\" -std=c++20 " + pchFlags + includeFlags
                        + vox_lld_link_flags(gxx)
@@ -2017,10 +2729,24 @@ static bool compileToExe(const std::string& generated,
                 for (const auto& uo : appUnits) dllCmd += " \"" + to_str(uo) + "\"";
                 dllCmd += " \"" + to_str(modImp) + "\"";
                 usedModuleDll = true;
+            } else if (hotStmtMode) {
+                dllCmd = cmd;
+                auto tp = dllCmd.find("\"" + to_str(tmpCpp) + "\"");
+                if (tp != std::string::npos) dllCmd.replace(tp, ("\"" + to_str(tmpCpp) + "\"").size(), "\"" + to_str(hotMainObj) + "\"");
+                std::string src = "\"" + to_str(hotMainObj) + "\"";
+                auto sp = dllCmd.find(src);
+                if (sp != std::string::npos) {
+                    std::string extra;
+                    for (const auto& uo : appUnits) extra += " \"" + to_str(uo) + "\"";
+                    for (const auto& ho : hotStmtObjects) extra += " \"" + to_str(ho) + "\"";
+                    dllCmd.insert(sp + src.size(), extra);
+                }
+                auto op = dllCmd.find(" -o \"" + to_str(outExe) + "\"");
+                if (op != std::string::npos) dllCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(), " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\"");
             } else {
                 dllCmd = cmd;
                 if (appUnity) {
-                    dllCmd += " -fabi-version=0";
+                    if (targetSys != "macos") dllCmd += " -fabi-version=0";
                     fs::path rtPch = g_vox_runtime_dir / "prebuilt" / "vox_runtime_pch.hpp";
                     if (fs::exists(rtPch) && fs::exists(rtPch.string() + ".gch"))
                         dllCmd += " -include \"" + to_str(rtPch) + "\" -Winvalid-pch";
@@ -2037,8 +2763,15 @@ static bool compileToExe(const std::string& generated,
                 auto op = dllCmd.find(" -o \"" + to_str(outExe) + "\"");
                 if (op != std::string::npos) dllCmd.replace(op, (" -o \"" + to_str(outExe) + "\"").size(), " -DVOX_NO_STB_IMPL -shared -o \"" + to_str(appDllTmp) + "\"");
             }
+            if (targetSys == "macos") {
+                for (std::size_t sp = 0; (sp = dllCmd.find(" -shared ", sp)) != std::string::npos; )
+                    dllCmd.replace(sp, 9, " -dynamiclib ");
+            }
             if (verbose) std::cout << "\nCompiling run DLL: " << dllCmd << std::endl;
             auto tLink = std::chrono::steady_clock::now();
+            voxHotStage(std::string("compiling and linking hot application (") +
+                        (fullApp ? "fullApp" : (hotStmtMode ? "statement units" : "app units")) +
+                        "); this may take 1-2 minutes on macOS ...");
             int rc = runCompileCmd(dllCmd);
             if (rc != 0 && usedModuleDll) {
                 //  DLL  app ?
@@ -2057,6 +2790,7 @@ static bool compileToExe(const std::string& generated,
                 rc = runCompileCmd(dllCmd);
             }
             if (rc != 0) { errOut = "vox run: DLL compile failed"; return false; }
+            voxHotStage("hot application built in " + std::to_string(vox_lap(tLink)) + "s");
             if (vox_timing_on()) {
                 std::fprintf(stderr, "[timing] units=%.2fs link=%.2fs fullApp=%d\n",
                              tUnits, vox_lap(tLink), (int)fullApp);
@@ -2077,6 +2811,19 @@ static bool compileToExe(const std::string& generated,
                 std::error_code er; fs::remove(manifest, er); fs::rename(manifestTmp, manifest, er);
             }
         }
+#if !defined(_WIN32)
+        if (targetSys == "macos") {
+            fs::path srcFw = runtimeDir / "vendor" / "cross" / "macos" / "runtime" / "SDL3.framework";
+            fs::path hotFw = vox_split_dir(includeDir) / "SDL3.framework";
+            if (fs::exists(srcFw) && !fs::exists(hotFw)) {
+                std::error_code cfh;
+                fs::copy(srcFw, hotFw, fs::copy_options::recursive | fs::copy_options::overwrite_existing, cfh);
+                if (cfh) std::cerr << "[vox] warning: cannot copy SDL3.framework for hot reload: " << cfh.message() << "\n";
+            }
+            voxCopyMacosMediaLibs(runtimeDir, vox_split_dir(includeDir));
+            voxFixMacFrameworkLayout(vox_split_dir(includeDir) / "SDL3.framework");
+        }
+#endif
         if (std::getenv("VOX_HOT_CHILD")) return true;
 
 #if defined(_WIN32)
@@ -2093,6 +2840,7 @@ static bool compileToExe(const std::string& generated,
 #else
         setenv("VOX_APP_DLL", to_str(appDll).c_str(), 1);
         setenv("VOX_APP_MANIFEST", to_str(vox_split_dir(includeDir) / "vox_app.manifest").c_str(), 1);
+        setenv("VOX_HOT_HOLD", guiMode ? "1" : "0", 1);
 #endif
         fs::path hostCpp = vox_cache_root() / "vox_runner.cpp";
         fs::create_directories(hostCpp.parent_path());
@@ -2115,6 +2863,13 @@ static void vox_hot_log(const char* msg) {
     if (!lf) return;
     fprintf(lf, "%s\n", msg);
     fclose(lf);
+}
+static void vox_hot_exit_now(int rc) {
+    // The GUI runtime may leave WindowsCodecs.dll spinning during normal
+    // LdrShutdownProcess detach after the game window closes. A hot host has
+    // already unloaded its app DLL and written its result, so terminate it
+    // directly instead of waiting forever in that loader detach.
+    TerminateProcess(GetCurrentProcess(), (UINT)rc);
 }
 static void vox_read_manifest(const char* mp, char* path, int cap) {
     if (!mp || !*mp) return;
@@ -2199,39 +2954,124 @@ int main(int argc, char** argv) {
         FreeLibrary(h);
         if (!hot) return rc;
         const char* holdEnv = getenv("VOX_HOT_HOLD");
-        if (!holdEnv || holdEnv[0] != '1') { vox_hot_log("exit"); return rc; }
+        if (!holdEnv || holdEnv[0] != '1') { vox_hot_log("exit"); vox_hot_exit_now(rc); return rc; }
         bool changed = false;
         for (int tick = 0; tick < 50; ++tick) {
             Sleep(200);
             if (parentPid) {
                 HANDLE ph = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parentPid);
-                if (!ph) return rc;
+                if (!ph) { vox_hot_exit_now(rc); return rc; }
                 DWORD w = WaitForSingleObject(ph, 0);
                 CloseHandle(ph);
-                if (w == 0) return rc;
+                if (w == 0) { vox_hot_exit_now(rc); return rc; }
             }
             WIN32_FILE_ATTRIBUTE_DATA after;
             BOOL ok = (mp && *mp) ? GetFileAttributesExA(mp, GetFileExInfoStandard, &after)
                                   : GetFileAttributesExA(path, GetFileExInfoStandard, &after);
             if (ok && CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime) != 0) { changed = true; break; }
         }
-        if (!changed) { vox_hot_log("exit"); return rc; }
+        if (!changed) { vox_hot_log("exit"); vox_hot_exit_now(rc); return rc; }
         vox_hot_log("reload");
     }
 }
 #else
 #include <dlfcn.h>
+#include <unistd.h>
+#include <signal.h>
+#include <cerrno>
 #include <cstring>
+#include <filesystem>
+static void vox_hot_log(const char* msg) {
+    const char* lp = getenv("VOX_HOT_LOG");
+    if (!lp || !*lp) return;
+    FILE* lf = fopen(lp, "a");
+    if (!lf) return;
+    fprintf(lf, "%s\n", msg);
+    fclose(lf);
+}
+static bool vox_read_manifest(const char* mp, std::string& path) {
+    if (!mp || !*mp) return false;
+    std::ifstream f(mp, std::ios::binary);
+    if (!f) return false;
+    std::string s;
+    std::getline(f, s);
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    if (s.empty()) return false;
+    path = s;
+    return true;
+}
+static bool vox_hot_mtime(const char* p, std::filesystem::file_time_type& t) {
+    std::error_code ec;
+    t = std::filesystem::last_write_time(p, ec);
+    return !ec;
+}
 int main(int argc, char** argv) {
-    Dl_info info; dladdr((void*)&main, &info);
-    char path[4096]; std::snprintf(path, sizeof(path), "%s/vox_app.so", info.dli_fname);
-    void* h = dlopen(path, RTLD_NOW);
-    if (!h) { std::fprintf(stderr, "vox run: %s\n", dlerror()); return 1; }
-    using Fn = int(*)(int, char**);
-    Fn f = (Fn)dlsym(h, "vox_user_main");
-    int rc = f ? f(argc, argv) : 1;
-    dlclose(h);
-    return rc;
+    std::string path;
+    if (const char* e = getenv("VOX_APP_DLL")) {
+        if (*e) path = e;
+    }
+    if (path.empty()) {
+        Dl_info info;
+        if (dladdr((void*)&main, &info) && info.dli_fname) {
+            path = info.dli_fname;
+            auto slash = path.find_last_of('/');
+            if (slash != std::string::npos) path.erase(slash + 1);
+            path += "vox_app.so";
+        } else {
+            path = "vox_app.so";
+        }
+    }
+    const char* mp = getenv("VOX_APP_MANIFEST");
+    const char* hotEnv = getenv("VOX_HOT");
+    bool hot = hotEnv && hotEnv[0] == '1';
+    long parentPid = 0;
+    if (const char* pp = getenv("VOX_PARENT_PID")) parentPid = atol(pp);
+    for (;;) {
+        std::string manifestPath;
+        if (vox_read_manifest(mp, manifestPath)) path = manifestPath;
+        std::filesystem::file_time_type before;
+        bool haveBefore = vox_hot_mtime((mp && *mp) ? mp : path.c_str(), before);
+        vox_hot_log("load");
+        void* h = dlopen(path.c_str(), RTLD_NOW);
+        if (!h) {
+            vox_hot_log("load-failed");
+            const char* de = dlerror();
+            std::fprintf(stderr, "vox run: cannot load %s: %s\n", path.c_str(), de ? de : "unknown error");
+            return 1;
+        }
+        using Fn = int(*)(int, char**);
+        Fn f = (Fn)dlsym(h, "vox_user_main");
+        if (!f) {
+            vox_hot_log("load-failed");
+            const char* de = dlerror();
+            std::fprintf(stderr, "vox run: missing vox_user_main: %s\n", de ? de : "unknown error");
+            dlclose(h);
+            return 1;
+        }
+        vox_hot_log("run");
+        int rc = f(argc, argv);
+        vox_hot_log("run-return");
+        dlclose(h);
+        if (!hot) return rc;
+        const char* holdEnv = getenv("VOX_HOT_HOLD");
+        if (!holdEnv || holdEnv[0] != '1') { vox_hot_log("exit"); return rc; }
+        bool changed = false;
+        for (int tick = 0; tick < 50; ++tick) {
+            usleep(200000);
+            if (parentPid > 0) {
+                if (kill((pid_t)parentPid, 0) != 0 && errno == ESRCH) {
+                    vox_hot_log("exit");
+                    return rc;
+                }
+            }
+            std::filesystem::file_time_type after;
+            if (vox_hot_mtime((mp && *mp) ? mp : path.c_str(), after)) {
+                if (haveBefore && after != before) { changed = true; break; }
+            }
+        }
+        if (!changed) { vox_hot_log("exit"); return rc; }
+        vox_hot_log("reload");
+    }
 }
 #endif
 )CPP";
@@ -2245,6 +3085,8 @@ int main(int argc, char** argv) {
             std::string hostCmd = "\"" + to_str(gxx) + "\" -std=c++20 -O0 " + vox_lld_link_flags(gxx) + " \"" + to_str(hostCpp) + "\" -o \"" + to_str(hostExe) + "\"";
 #ifdef _WIN32
             hostCmd += " -luser32 -pthread";
+#elif defined(__APPLE__)
+            hostCmd += " -pthread";
 #else
             hostCmd += " -ldl";
 #endif
@@ -2341,16 +3183,20 @@ int main(int argc, char** argv) {
 
     if (!debug && targetSys == "linux" && guiMode) {
         fs::path linuxExe = outExe.parent_path() / outExe.stem();
-        fs::rename(outExe, linuxExe, ec);
-        if (ec) {
-            fs::copy_file(outExe, linuxExe, fs::copy_options::overwrite_existing, ec);
-            fs::remove(outExe, ec);
+        if (linuxExe != outExe) {
+            fs::rename(outExe, linuxExe, ec);
+            if (ec) {
+                fs::copy_file(outExe, linuxExe, fs::copy_options::overwrite_existing, ec);
+                fs::remove(outExe, ec);
+            }
         }
+        std::string desktopExec = to_str(linuxExe);
+        for (char& c : desktopExec) if (c == '\\') c = '/';
 
         std::string desktopContent = 
             "[Desktop Entry]\nType=Application\n"
             "Name=" + pc.meta.name + "\nComment=" + pc.meta.note + "\n"
-            "Exec=" + to_str(linuxExe) + "\nVersion=" + pc.meta.version + "\nTerminal=false\n";
+            "Exec=" + desktopExec + "\nVersion=" + pc.meta.version + "\nTerminal=false\n";
         if (!pc.meta.icon.empty()) {
             fs::path iconPath = fs::path(pc.meta.icon);
             if (iconPath.is_relative()) iconPath = pc.rootDir / iconPath;
@@ -2393,6 +3239,49 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 10.5 Cross-target GUI runtime dependencies.
+    // macOS links SDL3 as a dynamic framework (@rpath/SDL3.framework/...);
+    // copy the framework next to the executable so @loader_path resolves it.
+    if (ret == 0 && targetSys == "macos") {
+        fs::path srcFw = runtimeDir / "vendor" / "cross" / "macos" / "runtime" / "SDL3.framework";
+        fs::path dstFw = outExe.parent_path() / "SDL3.framework";
+        bool hasBuiltExe = fs::exists(outExe);
+        if (guiMode) {
+            // The macOS --gui path moved the executable into
+            // <name>.app/Contents/MacOS and removed outExe. Keep the framework
+            // next to that executable so @loader_path resolves it.
+            fs::path appDir = outExe.parent_path() / (pc.meta.name + ".app");
+            fs::path appExe = appDir / "Contents" / "MacOS" / outExe.stem();
+            if (fs::exists(appExe)) {
+                dstFw = appExe.parent_path() / "SDL3.framework";
+                hasBuiltExe = true;
+            }
+        }
+        if (hasBuiltExe && fs::exists(srcFw)) {
+            std::error_code ce;
+            if (!fs::exists(dstFw)) {
+                fs::copy(srcFw, dstFw, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ce);
+                if (ce) std::cerr << "[vox] warning: cannot copy SDL3.framework: " << ce.message() << "\n";
+            }
+            // Hot reload loads vox_app_*.dylib from the split/_shared directory;
+            // its @loader_path therefore needs its own copy of the framework.
+            fs::path hotDir = vox_split_dir(includeDir);
+            fs::path hotFw = hotDir / "SDL3.framework";
+            if (hotFw != dstFw && !fs::exists(hotFw)) {
+                std::error_code ch;
+                fs::copy(srcFw, hotFw, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ch);
+                if (ch) std::cerr << "[vox] warning: cannot copy SDL3.framework for hot reload: " << ch.message() << "\n";
+            }
+            voxFixMacFrameworkLayout(dstFw);
+            voxFixMacFrameworkLayout(hotFw);
+        }
+        if (hasBuiltExe) {
+            voxCopyMacosMediaLibs(runtimeDir, dstFw.parent_path());
+            fs::path hotDir = vox_split_dir(includeDir);
+            if (hotDir != dstFw.parent_path()) voxCopyMacosMediaLibs(runtimeDir, hotDir);
+        }
+    }
+
     // 11. 
     if (!debug) voxBuildProgress("  Updating build cache");
     if (!debug && ret == 0 && fs::exists(outExe) && !cacheExe.empty()) {
@@ -2411,14 +3300,15 @@ static int cmdHelp(){
         "  vox run <file.vox> [options]    Compile and run immediately\n"
         "    -v, --verbose [mode]  Print detailed logs (modes: source, ast, c, all)\n"
         "    -g, --gui                     Build as GUI app\n"
-        "    -O, --op                      Enable O2 optimization\n\n"
+        "    -O, --op                      Enable O2 optimization\n"
+        "    --point-check                 Run hidden and report native pointer crashes with a Vox Traceback\n\n"
         "    -d, --debug                   Fast debug build: skip cache, resource embedding,\n"
         "                                  packaging; add -fno-stack-protector for faster iteration\n"
         "    --hot                         Run through a persistent DLL runner and watch changes\n"
         "    --nowarning                   suppress all warnings\n"
         "    -k, --keepgoing               List all type errors at once\n\n"
         "  vox build <file.vox|exe> [options] Compile into a distributable package\n"
-        "    -O, --op                      Use O2 optimization (default for build)\n"
+        "    -O, --op                      Use O2 optimization (default: off)\n"
         "    -v, --verbose                 Print detailed logs\n"
         "    -g, --gui                     Build as GUI app (no console window)\n"
         "    -w, --window                  Copy dependency DLLs next to exe\n"
@@ -2440,6 +3330,9 @@ static int cmdHelp(){
         "  vox install-extension [path]    Install Vox VSCode extension (.vsix)\n"
         "  vox config <key> [value]        Set or view config (e.g. cpp <path>)\n"
         "  vox cpp <MinGW-root>            Alias for config cpp\n"
+        "  vox compile install <target>    Download/install a cross compiler into compile/\n"
+        "  vox compile choice [target]     Select the build compiler (default = host)\n"
+        "  vox compile list                Show installed targets and current choice\n"
         "  vox warm                        Prebuild standard module objects/PCH\n"
         "  vox clean                       Clear compilation cache\n"
         "  vox -V | -version               Print version\n";
@@ -2468,6 +3361,379 @@ static int cmdConfig(const std::string& key, const std::string& val) {
         std::cout << "Config updated: " << key << " = " << stored << "\n";
         return 0;
     }
+    return 1;
+}
+
+
+// ============================================================
+// `vox compile install|choice|list` -- downloaded cross toolchains
+// ============================================================
+static const char* kVoxZigVersion = "0.17.1";
+
+static std::string voxHostZigArchive() {
+    std::string h = voxHostTargetName();
+    if (h == "windows") return "zig-x86_64-windows-0.17.1.zip";
+    if (h == "macos")   return "zig-x86_64-macos-0.17.1.tar.xz";
+    return "zig-x86_64-linux-0.17.1.tar.xz";
+}
+static std::string voxHostZigUrl() {
+    return std::string("https://ziglang.org/download/0.17.1/") + voxHostZigArchive();
+}
+static std::string voxHostZigSha256() {
+    std::string h = voxHostTargetName();
+    if (h == "windows") return "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e";
+    if (h == "macos")   return "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7";
+    return "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a";
+}
+
+static fs::path voxCompileRoot() { return exeDir() / "compile"; }
+static fs::path voxZigInstallDir() {
+    return voxCompileRoot() / ("zig-x86_64-" + voxHostTargetName() + "-0.17.1");
+}
+static fs::path voxZigExecutablePath() {
+    return voxZigInstallDir() / (voxHostTargetName() == "windows" ? "zig.exe" : "zig");
+}
+static fs::path voxCompilerChoiceFile() { return voxCompileRoot() / "choice.txt"; }
+static fs::path voxCrossCompilerFor(const std::string& target) {
+    std::string suffix = (voxHostTargetName() == "windows") ? ".exe" : "";
+    return voxZigInstallDir() / ("vox-cxx-" + target + suffix);
+}
+
+static std::string voxAsciiLower(std::string s) {
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+static std::string voxTrimAscii(std::string s) {
+    while (!s.empty() && std::isspace((unsigned char)s.front())) s.erase(s.begin());
+    while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
+    return s;
+}
+
+static std::string voxNormalizeCompileTarget(std::string target) {
+    target = voxAsciiLower(voxTrimAscii(target));
+    if (target == "win" || target == "windows" || target == "win64" || target == "x64-windows")
+        return "windows";
+    if (target == "mac" || target == "macos" || target == "osx" || target == "x64-macos")
+        return "macos";
+    if (target == "linux" || target == "linux64" || target == "x64-linux" || target == "x86_64-linux")
+        return "linux";
+    if (target == "android") return "android";
+    if (target == "ios" || target == "iphone" || target == "iphoneos") return "ios";
+    if (target == "host" || target == "default") return "default";
+    return target;
+}
+
+static std::string voxReadCompilerChoice() {
+    std::string choice = voxTrimAscii(readFileText(voxCompilerChoiceFile()));
+    choice = voxAsciiLower(choice);
+    if (choice.empty() || choice == "default") return "default";
+    return voxNormalizeCompileTarget(choice);
+}
+
+static bool voxWriteCompilerChoice(const std::string& choice) {
+    std::error_code ec;
+    fs::create_directories(voxCompileRoot(), ec);
+    std::ofstream out(voxCompilerChoiceFile(), std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out << choice << "\n";
+    return (bool)out;
+}
+
+static std::string voxCompileSingleQuote(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+}
+
+static bool voxVerifySha256(const fs::path& file, const std::string& expected) {
+    fs::path hashFile = voxCompileRoot() / ".download.sha256";
+    std::error_code ec;
+    fs::remove(hashFile, ec);
+    std::string cmd;
+#ifdef _WIN32
+    std::string script = "$h=(Get-FileHash -Algorithm SHA256 -LiteralPath " +
+        voxCompileSingleQuote(to_str(file)) + ").Hash.ToLower(); [IO.File]::WriteAllText(" +
+        voxCompileSingleQuote(to_str(hashFile)) + ",$h)";
+    cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"" + script + "\"";
+#else
+    std::string q = "\"" + to_str(file) + "\"";
+    cmd = "{ sha256sum " + q + " 2>/dev/null || shasum -a 256 " + q + "; } > \"" +
+          to_str(hashFile) + "\"";
+#endif
+    if (run_process(cmd) != 0) return false;
+    std::string actual = readFileText(hashFile);
+    std::size_t endp = actual.find_first_of(" \t\r\n");
+    actual = voxAsciiLower(endp == std::string::npos ? actual : actual.substr(0, endp));
+    fs::remove(hashFile, ec);
+    return actual == voxAsciiLower(expected);
+}
+
+static std::string voxZigTargetTriple(const std::string& target) {
+    if (target == "windows") return "x86_64-windows-gnu";
+    if (target == "macos") return "x86_64-macos";
+    return "x86_64-linux-gnu";
+}
+
+static std::string voxCrossWrapperSource(const std::string& target) {
+    std::string triple = voxZigTargetTriple(target);
+    if (voxHostTargetName() != "windows") {
+        std::ostringstream sh;
+        sh << "#!/bin/sh\n"
+           << "DIR=\"$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\"\n"
+           << "exec \"$DIR/zig\" c++ -target " << triple << " -fno-access-control \"$@\"\n";
+        return sh.str();
+    }
+    std::ostringstream o;
+    o << "#include <windows.h>\n"
+         "#include <string>\n"
+         "#include <vector>\n"
+         "#include <filesystem>\n"
+         "static std::wstring qarg(const std::wstring& s) {\n"
+         "    if (!s.empty() && s.find_first_of(L\" \\t\\n\\v\\\"\") == std::wstring::npos) return s;\n"
+         "    std::wstring r = L\"\\\"\"; size_t bs = 0;\n"
+         "    for (wchar_t c : s) {\n"
+         "        if (c == L'\\\\') { ++bs; continue; }\n"
+         "        if (c == L'\\\"') { r.append(bs * 2 + 1, L'\\\\'); r += L'\\\"'; bs = 0; }\n"
+         "        else { r.append(bs, L'\\\\'); bs = 0; r += c; }\n"
+         "    }\n"
+         "    r.append(bs * 2, L'\\\\'); r += L'\\\"'; return r;\n"
+         "}\n"
+         "int wmain(int argc, wchar_t** argv) {\n"
+         "    wchar_t exePath[MAX_PATH]; GetModuleFileNameW(nullptr, exePath, MAX_PATH);\n"
+         "    std::filesystem::path zig = std::filesystem::path(exePath).parent_path() / L\"zig.exe\";\n"
+         "    std::wstring cmd = qarg(zig.wstring()) + L\" c++ -target " << triple <<
+         " -fno-access-control\";\n"
+         "    for (int i = 1; i < argc; ++i) cmd += L\" \" + qarg(argv[i]);\n"
+         "    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};\n"
+         "    std::vector<wchar_t> buf(cmd.begin(), cmd.end()); buf.push_back(0);\n"
+         "    if (!CreateProcessW(zig.c_str(), buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return 1;\n"
+         "    WaitForSingleObject(pi.hProcess, INFINITE); DWORD rc = 1; GetExitCodeProcess(pi.hProcess, &rc);\n"
+         "    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return (int)rc;\n"
+         "}\n";
+    return o.str();
+}
+
+static void voxPrintCompileStatus() {
+    std::string choice = voxReadCompilerChoice();
+    std::string host = voxHostTargetName();
+    std::string effective = (choice == "default") ? host : choice;
+    std::cout << "Host target: " << host << "\n";
+    std::cout << "Current compiler: " << choice;
+    if (choice == "default") {
+        std::cout << " -> " << host << " (host toolchain)\n";
+    } else if (effective == host) {
+        std::cout << " (explicit host target; host toolchain, no download needed)\n";
+    } else {
+        fs::path c = voxCrossCompilerFor(effective);
+        std::cout << " (" << (fs::exists(c) ? to_str(c) : "not installed") << ")\n";
+    }
+    std::cout << "Targets:\n";
+    std::cout << "  default   host " << host << " (host compiler; no download needed)\n";
+    for (const char* target : {"windows", "linux", "macos"}) {
+        std::string tn = target;
+        std::string status;
+        if (tn == host) {
+            status = "host toolchain (available; no download needed)";
+        } else {
+            fs::path c = voxCrossCompilerFor(tn);
+            status = fs::exists(c) ? "installed" : "not installed";
+        }
+        std::cout << "  " << tn << std::left << std::string(10 - tn.size(), ' ') << status << "\n";
+    }
+    std::cout << "  android   not supported yet\n";
+    std::cout << "  ios       not supported yet\n";
+}
+
+static int cmdCompileHelp() {
+    std::cout <<
+        "Usage: vox compile <command>\n\n"
+        "Commands:\n"
+        "  install <target>    Download and install a cross compiler into <vox>/compile\n"
+        "                      targets: windows, linux, macos; a target matching the host needs no download\n"
+        "                      downloads host Zig automatically for non-host targets on Windows/Linux/macOS x64\n"
+        "                      android / ios are not supported yet\n"
+        "  choice [target]     Show or select the compiler used by `vox build`\n"
+        "                      default = current host OS (Windows -> windows, Linux -> linux, macOS -> macos)\n"
+        "                      choice windows / linux / macos selects that target explicitly;\n"
+        "                      choosing the host target needs no cross compiler download\n"
+        "  list | status       Show installed targets and current choice\n\n"
+        "The downloaded toolchain lives next to the vox executable under `compile/`.\n"
+        "Linux/macOS cross builds include Code.window GUI via SDL3 + FreeType (bundled).\n"
+        "Video playback and Linux audio output are not available yet.\n";
+    return 0;
+}
+
+static int cmdCompileInstall(const std::string& rawTarget) {
+    std::string target = voxNormalizeCompileTarget(rawTarget);
+    std::string host = voxHostTargetName();
+    if (target == host) {
+        std::cout << "Target '" << target << "' matches the host target; using the local compiler, no download is needed.\n"
+                     "Run: vox compile choice " << target << "\n";
+        return 0;
+    }
+    if (target == "android" || target == "ios") {
+        std::cerr << "Cross compiler installation for '" << target
+                  << "' is not supported yet (mobile platform runtime is not ported).\n";
+        return 1;
+    }
+    if (target != "windows" && target != "linux" && target != "macos") {
+        std::cerr << "Unknown compile target: " << rawTarget << "\n";
+        cmdCompileHelp();
+        return 1;
+    }
+
+    fs::path root = voxCompileRoot();
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    if (ec) { std::cerr << "Cannot create " << to_str(root) << ": " << ec.message() << "\n"; return 1; }
+    fs::path zigDir = voxZigInstallDir();
+    fs::path zigExe = voxZigExecutablePath();
+    if (!fs::exists(zigExe)) {
+        fs::path archive = root / (voxHostZigArchive() + ".tmp");
+        fs::remove(archive, ec);
+        std::cout << "[compile] Downloading Zig " << kVoxZigVersion << " for host '" << host
+                  << "' (about 60-100 MB) ...\n" << std::flush;
+        std::string curlName = (host == "windows") ? "curl.exe" : "curl";
+        std::string curl = to_str(findInPath(curlName));
+        if (curl.empty()) curl = curlName;
+        std::string dlCmd = "\"" + curl + "\" --fail --location --retry 2 --progress-bar --output \"" +
+                            to_str(archive) + "\" \"" + voxHostZigUrl() + "\"";
+        int rc = run_process(dlCmd);
+        if (rc != 0 || !fs::exists(archive)) {
+            fs::remove(archive, ec);
+            std::cerr << "[compile] Download failed (curl exit code " << rc << ").\n";
+            return 1;
+        }
+        std::cout << "[compile] Verifying SHA-256 ...\n" << std::flush;
+        if (!voxVerifySha256(archive, voxHostZigSha256())) {
+            fs::remove(archive, ec);
+            std::cerr << "[compile] SHA-256 verification failed; removed the download.\n";
+            return 1;
+        }
+        std::cout << "[compile] Extracting toolchain ...\n" << std::flush;
+        std::string tarName = (host == "windows") ? "tar.exe" : "tar";
+        std::string tar = to_str(findInPath(tarName));
+        if (tar.empty()) tar = tarName;
+        std::string exCmd = "\"" + tar + "\" -xf \"" + to_str(archive) + "\" -C \"" + to_str(root) + "\"";
+        rc = run_process(exCmd);
+        fs::remove(archive, ec);
+        if (rc != 0 || !fs::exists(zigExe)) {
+            std::cerr << "[compile] Extraction failed (tar exit code " << rc << ").\n";
+            return 1;
+        }
+    }
+
+    fs::path src = root / ("vox-cxx-" + target + (host == "windows" ? ".cpp" : ".sh"));
+    fs::path out = voxCrossCompilerFor(target);
+    {
+        std::ofstream o(src, std::ios::binary | std::ios::trunc);
+        if (!o) { std::cerr << "Cannot write " << to_str(src) << "\n"; return 1; }
+        o << voxCrossWrapperSource(target);
+    }
+    if (host == "windows") {
+        fs::path hostGxx = gxxPath();
+        if (hostGxx.empty()) {
+            std::cerr << "[compile] Bundled MinGW g++ not found. Expected mingw64/bin/g++.exe next to vox.exe; "
+                         "you can also run: vox config cpp <MinGW-root>\n";
+            return 1;
+        }
+        std::cout << "[compile] Building " << target << " compiler wrapper ...\n" << std::flush;
+        std::string buildCmd = "\"" + to_str(hostGxx) + "\" -std=c++20 -O2 -municode \"" +
+                               to_str(src) + "\" -o \"" + to_str(out) + "\"";
+        int rc = run_process(buildCmd);
+        if (rc != 0 || !fs::exists(out)) {
+            std::cerr << "[compile] Failed to build cross compiler wrapper (g++ exit code " << rc << ").\n";
+            return 1;
+        }
+    } else {
+        std::error_code cec;
+        fs::copy_file(src, out, fs::copy_options::overwrite_existing, cec);
+        if (cec) {
+            std::cerr << "Failed to write cross compiler wrapper: " << to_str(out)
+                      << " (" << cec.message() << ")\n";
+            return 1;
+        }
+        std::error_code pec;
+        fs::permissions(out, fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all,
+                        fs::perm_options::replace, pec);
+        if (!fs::exists(out)) {
+            std::cerr << "[compile] Failed to write cross compiler wrapper: " << to_str(out) << "\n";
+            return 1;
+        }
+        if (pec) std::cerr << "[vox] warning: cannot mark wrapper executable: " << pec.message() << "\n";
+        std::cout << "[compile] Created POSIX " << target << " compiler wrapper.\n";
+    }
+    std::cout << "[compile] Installed " << target << " compiler:\n  " << to_str(out) << "\n"
+              << "[compile] Select it with: vox compile choice " << target << "\n";
+    return 0;
+}
+
+static int cmdCompile(int argc, char** argv) {
+    if (argc < 3 || std::string(argv[2]) == "-h" || std::string(argv[2]) == "--help" ||
+        std::string(argv[2]) == "help") {
+        return cmdCompileHelp();
+    }
+    std::string sub = voxAsciiLower(ansiToUtf8(argv[2]));
+    if (sub == "install") {
+        if (argc < 4) {
+            cmdCompileHelp();
+            return 1;
+        }
+        return cmdCompileInstall(ansiToUtf8(argv[3]));
+    }
+    if (sub == "choice") {
+        if (argc < 4) {
+            voxPrintCompileStatus();
+            return 0;
+        }
+        std::string requested = voxNormalizeCompileTarget(ansiToUtf8(argv[3]));
+        std::string host = voxHostTargetName();
+        if (requested == "default") {
+            if (!voxWriteCompilerChoice("default")) {
+                std::cerr << "Cannot write compiler choice file.\n";
+                return 1;
+            }
+            std::cout << "Compiler choice: default (host target " << host << ")\n";
+            return 0;
+        }
+        if (requested != "windows" && requested != "linux" && requested != "macos") {
+            std::cerr << "No compiler choice available for target '" << requested
+                      << "'. Supported targets: default, windows, linux, macos.\n";
+            return 1;
+        }
+        if (requested == host) {
+            if (!voxWriteCompilerChoice(requested)) {
+                std::cerr << "Cannot write compiler choice file.\n";
+                return 1;
+            }
+            std::cout << "Compiler choice: " << requested
+                      << " (matches host '" << host << "'; using host compiler, no download needed)\n";
+            return 0;
+        }
+        fs::path compiler = voxCrossCompilerFor(requested);
+        if (!fs::exists(compiler)) {
+            std::cerr << "Cross compiler for '" << requested
+                      << "' is not installed. Run: vox compile install " << requested << "\n";
+            return 1;
+        }
+        if (!voxWriteCompilerChoice(requested)) {
+            std::cerr << "Cannot write compiler choice file.\n";
+            return 1;
+        }
+        std::cout << "Compiler choice: " << requested << "\n  " << to_str(compiler) << "\n";
+        return 0;
+    }
+    if (sub == "list" || sub == "status") {
+        voxPrintCompileStatus();
+        return 0;
+    }
+    std::cerr << "Unknown compile subcommand: " << sub << "\n";
+    cmdCompileHelp();
     return 1;
 }
 
@@ -2590,6 +3856,14 @@ static int cmdTemplate(const std::string& tmplName, const std::string& projName)
 
 // ?
 static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bool showAst, bool showC, bool window, bool gui, bool optimize, bool standalone, const MetaData& cliMeta, bool doRun, bool debug) {
+    vox_codegen_hot_stmt_wanted() = false;
+    vox_codegen_hot_stmt_active() = false;
+    vox_codegen_hot_stmt_disable_depth() = 0;
+    vox_codegen_hot_stmt_scope().clear();
+    vox_codegen_hot_stmt_block_path().clear();
+    vox_codegen_hot_stmt_block_seq() = 0;
+    vox_codegen_hot_stmt_units().clear();
+    vox_codegen_hot_stmt_meta_entries().clear();
     // Avox build ?TU?
     if (!optimize && !standalone && std::getenv("VOX_HOT") &&
         std::getenv("VOX_MODULE_OBJECTS") == nullptr) {
@@ -2673,10 +3947,11 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
 
         if (std::getenv("VOX_DUMP_SPLIT") || std::getenv("VOX_MODULE_OBJECTS")) {
             if (auto prog = std::dynamic_pointer_cast<ProgramNode>(ast)) {
-                std::ofstream h(vox_split_dir(includeDir) / "vox_modules.hpp", std::ios::binary);
-                std::ofstream c(vox_split_dir(includeDir) / "vox_modules.cpp", std::ios::binary);
-                h << prog->toCModuleHeader();
-                c << prog->toCModuleImpl();
+                if (!voxWriteTextIfChanged(vox_split_dir(includeDir) / "vox_modules.hpp", prog->toCModuleHeader()) ||
+                    !voxWriteTextIfChanged(vox_split_dir(includeDir) / "vox_modules.cpp", prog->toCModuleImpl())) {
+                    std::cerr << "Cannot write split module sources.\n";
+                    return 1;
+                }
             }
         }
 
@@ -2757,7 +4032,66 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
         }
 
         auto afterType = std::chrono::steady_clock::now();
+        bool voxHotStmtMode = doRun && !optimize && !standalone &&
+                              std::getenv("VOX_HOT") != nullptr &&
+                              std::getenv("VOX_RUN_MODE") != nullptr;
+        if (voxHotStmtMode) {
+            vox_codegen_hot_stmt_wanted() = true;
+            vox_codegen_hot_stmt_units().clear();
+            vox_codegen_hot_stmt_meta_entries().clear();
+        }
         generated = ast->toC();
+        if (voxHotStmtMode) {
+            bool voxForceFullApp = std::getenv("VOX_APP_FULL") != nullptr;
+            if (auto prog = std::dynamic_pointer_cast<ProgramNode>(ast)) {
+                for (const auto& st : prog->statements) {
+                    if (std::dynamic_pointer_cast<ClassNode>(st)) { voxForceFullApp = true; break; }
+                }
+            }
+            if (generated.find("co_await") != std::string::npos ||
+                generated.find("co_return") != std::string::npos ||
+                generated.find("vox::Task") != std::string::npos ||
+                generated.find("vox::Signal") != std::string::npos ||
+                generated.find("vox::Reactive") != std::string::npos ||
+                generated.find("vox::Dynamic") != std::string::npos) {
+                voxForceFullApp = true;
+            }
+            if (voxForceFullApp) {
+                // fullApp uses inline app globals/module declarations emitted in
+                // the single generated TU; separately compiled helpers cannot
+                // safely reference those. Keep the proven fullApp path.
+                vox_codegen_hot_stmt_wanted() = false;
+                vox_codegen_hot_stmt_active() = false;
+                vox_codegen_hot_stmt_disable_depth() = 0;
+                vox_codegen_hot_stmt_units().clear();
+                vox_codegen_hot_stmt_meta_entries().clear();
+                generated = ast->toC();
+                voxHotStmtMode = false;
+            }
+        }
+        // A top-level statement can be unsafe to split on its own (for example
+        // a call whose argument contains a lambda with `return`). In that case
+        // ast->toC() may produce zero statement units while main still contains
+        // transformed guards. Falling back to normal codegen is essential:
+        // otherwise the app-unit branch links code referencing
+        // vox_hot::stmt_meta without linking the hot metadata object.
+        if (voxHotStmtMode && vox_codegen_hot_stmt_units().empty()) {
+            vox_codegen_hot_stmt_wanted() = false;
+            vox_codegen_hot_stmt_active() = false;
+            vox_codegen_hot_stmt_disable_depth() = 0;
+            vox_codegen_hot_stmt_meta_entries().clear();
+            vox_codegen_hot_stmt_units().clear();
+            generated = ast->toC();
+            voxHotStmtMode = false;
+        }
+        if (voxHotStmtMode) {
+            std::size_t mainPos = generated.find("int main(");
+            if (mainPos != std::string::npos) {
+                std::string mainCode = generated.substr(mainPos);
+                vox_hot_transform_frame_guards(mainCode, "vox_hot_main");
+                generated.replace(mainPos, std::string::npos, mainCode);
+            }
+        }
         auto afterCodegen = std::chrono::steady_clock::now();
 
         // ?vox build ?modules + app ?TU17
@@ -2807,8 +4141,13 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
                         fs::path ph = vox_split_dir(includeDir) / "vox_app_prefix.hpp";
                         fs::path pc = vox_split_dir(includeDir) / "vox_app_prefix.cpp";
                         fs::path pm = vox_split_dir(includeDir) / "vox_app_main.cpp";
-                        { std::ofstream h(ph, std::ios::binary); h << prog->toCRootHeader(); }
-                        { std::ofstream c(pc, std::ios::binary); c << "#include \"vox_app_prefix.hpp\"\n\n" << prog->toCRootImpl(); }
+                        bool oldWanted = vox_codegen_hot_stmt_wanted();
+                        vox_codegen_hot_stmt_wanted() = false;
+                        std::string prefixHeader = prog->toCRootHeader();
+                        std::string prefixImpl = "#include \"vox_app_prefix.hpp\"\n\n" + prog->toCRootImpl();
+                        vox_codegen_hot_stmt_wanted() = oldWanted;
+                        voxWriteTextIfChanged(ph, prefixHeader);
+                        voxWriteTextIfChanged(pc, prefixImpl);
                         std::ofstream um(vox_split_dir(includeDir) / "vox_app_units.txt", std::ios::binary);
                         int ui = 0;
                         // ??const 1?
@@ -2858,7 +4197,12 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
 #endif
                             }
                             fs::path uf = vox_split_dir(includeDir) / ("vox_app_unit_" + std::to_string(ui++) + ".cpp");
-                            { std::ofstream u(uf, std::ios::binary); u << "#include \"vox_app_prefix.hpp\"\n\n" << code; }
+                            { std::ofstream u(uf, std::ios::binary);
+                              u << "#include \"vox_app_prefix.hpp\"\n";
+                              if (vox_codegen_hot_stmt_wanted()) {
+                                  u << "#include \"vox_hot_stmt_meta.hpp\"\n#include \"vox_hot_helpers.hpp\"\n";
+                              }
+                              u << "\n" << code; }
                             um << to_str(uf.filename()) << "\n";
                         }
                         auto mp = generated.find("int main(");
@@ -2868,6 +4212,13 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
                         }
                     }
                 }
+            }
+        }
+
+        if (voxHotStmtMode) {
+            if (!voxWriteHotStmtArtifacts(vox_split_dir(includeDir))) {
+                std::cerr << "Cannot write hot statement artifacts.\n";
+                return 1;
             }
         }
 
@@ -2913,6 +4264,11 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
         if (!cliMeta.targetSystem.empty()) pc.meta.targetSystem = cliMeta.targetSystem;
     }
 
+    {
+        std::string metaTarget = pc.meta.targetSystem.empty() ? voxHostTargetName() : pc.meta.targetSystem;
+        generated += voxPortableBuildMetadata(pc.meta, metaTarget);
+    }
+
     fs::path outExe = srcAbs;
     outExe.replace_extension(exeSuffix());
     if (std::getenv("VOX_RUN_MODE")) {
@@ -2942,8 +4298,21 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             if (f) f << s << "\n";
         };
         void* hotHost = nullptr;
+        fs::path hotPointReport;
+        if (g_pointCheckEnabled) {
+            hotPointReport = vox_split_dir(includeDir) / "hot_point_check_report.txt";
+            std::error_code hpce; fs::remove(hotPointReport, hpce);
+#if defined(_WIN32)
+            _putenv_s("VOX_POINT_CHECK_REPORT", to_str(hotPointReport).c_str());
+#else
+            setenv("VOX_POINT_CHECK_REPORT", to_str(hotPointReport).c_str(), 1);
+#endif
+        }
         auto launchHost = [&]() -> void* {
 #if defined(_WIN32)
+            if (g_pointCheckEnabled && !hotPointReport.empty()) {
+                std::error_code hpce; fs::remove(hotPointReport, hpce);
+            }
             std::string hs = "\"" + to_str(outExe) + "\"" + vox_program_args_cmdline();
             int wlen = MultiByteToWideChar(CP_UTF8, 0, hs.c_str(), -1, NULL, 0);
             std::wstring wcmd(wlen, 0);
@@ -2956,13 +4325,23 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             }
             return nullptr;
 #else
-            std::string launch = "\"" + to_str(outExe) + "\" &";
-            std::system(launch.c_str());
-            return nullptr;
+            std::string exePath = to_str(outExe);
+            pid_t pid = fork();
+            if (pid == 0) {
+                std::vector<char*> childArgs;
+                childArgs.push_back(const_cast<char*>(exePath.c_str()));
+                for (const auto& a : g_programArgs) childArgs.push_back(const_cast<char*>(a.c_str()));
+                childArgs.push_back(nullptr);
+                execv(exePath.c_str(), childArgs.data());
+                _exit(127);
+            }
+            return pid > 0 ? (void*)(intptr_t)pid : nullptr;
 #endif
         };
 #if defined(_WIN32)
         _putenv_s("VOX_PARENT_PID", std::to_string(GetCurrentProcessId()).c_str());
+#else
+        setenv("VOX_PARENT_PID", std::to_string(getpid()).c_str(), 1);
 #endif
         hotHost = launchHost();
         std::error_code te;
@@ -2971,7 +4350,44 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
         std::cout << "[vox hot] watching " << fileStr << "\n" << std::flush;
         for (;;) {
 #if defined(_WIN32)
-            if (hotHost && WaitForSingleObject(hotHost, 0) == 0) return 0;
+            if (hotHost && WaitForSingleObject(hotHost, 0) == 0) {
+                unsigned long exitCode = 0;
+                GetExitCodeProcess(hotHost, &exitCode);
+                CloseHandle(hotHost);
+                hotHost = nullptr;
+                if (g_pointCheckEnabled) {
+                    std::string report = readFileText(hotPointReport);
+                    if (!report.empty()) {
+                        std::cout << report;
+                        if (report.back() != '\n') std::cout << "\n";
+                        std::cout.flush();
+                        std::cerr << "[vox point-check] suspected invalid pointer access (best-effort)\n";
+                    }
+                }
+                return (int)exitCode;
+            }
+#else
+            if (hotHost) {
+                int status = 0;
+                pid_t hostPid = (pid_t)(intptr_t)hotHost;
+                pid_t wr = waitpid(hostPid, &status, WNOHANG);
+                if (wr == hostPid) {
+                    hotHost = nullptr;
+                    int exitCode = 0;
+                    if (WIFEXITED(status)) exitCode = WEXITSTATUS(status);
+                    else if (WIFSIGNALED(status)) exitCode = 128 + WTERMSIG(status);
+                    if (g_pointCheckEnabled) {
+                        std::string report = readFileText(hotPointReport);
+                        if (!report.empty()) {
+                            std::cout << report;
+                            if (report.back() != '\n') std::cout << "\n";
+                            std::cout.flush();
+                            std::cerr << "[vox point-check] suspected invalid pointer access (best-effort)\n";
+                        }
+                    }
+                    return exitCode;
+                }
+            }
 #endif
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
             std::error_code ce;
@@ -3045,7 +4461,14 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
             hotHost = launchHost();
             std::cout << "[vox hot] rebuilt in " << secBuf << "s, restarted\n" << std::flush;
 #else
-            std::cout << "[vox hot] rebuilt in " << secBuf << "s\n" << std::flush;
+            if (hotHost) {
+                pid_t hostPid = (pid_t)(intptr_t)hotHost;
+                kill(hostPid, SIGKILL);
+                waitpid(hostPid, nullptr, 0);
+                hotHost = nullptr;
+            }
+            hotHost = launchHost();
+            std::cout << "[vox hot] rebuilt in " << secBuf << "s, restarted\n" << std::flush;
 #endif
         }
     }
@@ -3079,9 +4502,16 @@ static int doBuild(const std::string& fileStr, bool verbose, bool showSource, bo
                 _putenv_s("PATH", dp.c_str());
             }
 #endif
-            int runResult = run_process(runCommand,
-                fs::path(fileStr).parent_path(),
-                gxxPath().parent_path());
+            int runResult;
+            if (g_pointCheckEnabled) {
+                runResult = vox_run_point_check(runCommand,
+                    fs::path(fileStr).parent_path(),
+                    gxxPath().parent_path(), verbose);
+            } else {
+                runResult = run_process(runCommand,
+                    fs::path(fileStr).parent_path(),
+                    gxxPath().parent_path());
+            }
 
             std::cerr << "[vox] executable exit code: " << runResult << "\n";
 
@@ -3732,6 +5162,10 @@ int main(int argc, char** argv){
         return cmdConfig("cpp", (argc >= 3) ? ansiToUtf8(argv[2]) : "");
     }
 
+    if (sub == "compile") {
+        return cmdCompile(argc, argv);
+    }
+
     if (sub == "template") {
         if (argc < 3 || std::string(argv[2]) == "-h" || std::string(argv[2]) == "--help") {
             std::cout << "Usage: vox template <template-name> <project-name>\n\n"
@@ -3849,11 +5283,12 @@ int main(int argc, char** argv){
         bool isBuild = (sub == "build");
         std::string file;
         bool verbose = false, window = false, gui = false, standalone = false;
-        bool optimize = isBuild; // release builds use O2 by default
+        bool optimize = false; // O2 is opt-in via -O / --op; normal builds use the normal flags
         bool debug = false;
         bool showSource = false, showAst = false, showC = false;
         g_extraSearchDirs.clear();
         g_programArgs.clear();
+        g_pointCheckEnabled = false;
         MetaData cliMeta;
         
         fs::path bundleExeName;
@@ -3866,7 +5301,7 @@ int main(int argc, char** argv){
                              "Options:\n"
                              "  -g, --gui             Build as GUI app (no console window)\n"
                              "  -w, --window          Copy dependency DLLs next to exe\n"
-                             "  -O, --op              Enable O2 optimization (default for build)\n"
+                             "  -O, --op              Enable O2 optimization (default: off)\n"
                              "  -s, --standalone      Static link (single executable if possible)\n"
                              "  -v, --verbose         Print detailed logs\n\n"
                              "Bundling Options (Append to exe):\n"
@@ -3893,6 +5328,7 @@ int main(int argc, char** argv){
                             "  -g, --gui             Build as GUI app\n"
                             "  -O, --op              Enable O2 optimization\n"
                             "  -d, --debug           Fast debug build (skip cache/resources/packaging)\n"
+                            "  --point-check         Run hidden and report native pointer crashes with a Vox Traceback\n"
                             "  -v, --verbose [mode]  Print detailed logs (modes: source, ast, c, all)\n"
                             "  --nowarning                   suppress all warnings\n"
                             "  -k, --keepgoing       List all type errors at once\n\n";
@@ -3932,6 +5368,7 @@ int main(int argc, char** argv){
             else if (isBuild && (a == "--window" || a == "-w")) window = true;
             else if (a == "--gui" || a == "-g") gui = true;
             else if (a == "--op" || a == "-O" || a == "-O2" || a == "--O2") optimize = true;
+            else if (!isBuild && a == "--point-check") g_pointCheckEnabled = true;
             else if (!isBuild && (a == "--debug" || a == "-d")) debug = true;
             else if (!isBuild && a == "--hot") {
 #if defined(_WIN32)
@@ -4039,6 +5476,41 @@ int main(int argc, char** argv){
                 std::cout << "\nSource Code:\n" << code << std::endl;
             }
 
+            // Reject the Windows-only window/GUI module at the Vox layer for
+            // console cross builds. Otherwise it would leak a missing-vendor
+            // header error from Clang later.
+            {
+                std::string crossTarget = voxReadCompilerChoice();
+                if (crossTarget != "default" && crossTarget != "windows" &&
+                    crossTarget != "linux" && crossTarget != "macos") {
+                    std::size_t offset = 0;
+                    int lineNo = 1;
+                    while (offset <= code.size()) {
+                        std::size_t nl = code.find('\n', offset);
+                        std::size_t end = (nl == std::string::npos) ? code.size() : nl;
+                        std::string lineText = code.substr(offset, end - offset);
+                        std::string trimmed = voxTrimAscii(lineText);
+                        if (trimmed.rfind("//", 0) != 0) {
+                            std::size_t p1 = lineText.find("Code.window");
+                            std::size_t p2 = lineText.find("Code/window");
+                            std::size_t p = (p1 == std::string::npos) ? p2 :
+                                            ((p2 == std::string::npos) ? p1 : std::min(p1, p2));
+                            if (p != std::string::npos) {
+                                std::size_t tokenLen = (lineText.compare(p, 11, "Code.window") == 0) ? 11 : 11;
+                                throw CompileError(EX_TYPE,
+                                    "Code.window GUI is not available when cross-compiling to '" +
+                                    crossTarget + "' yet",
+                                    to_str(srcAbs), lineText, lineNo, (int)p, (int)tokenLen,
+                                    "cross-compile");
+                            }
+                        }
+                        if (nl == std::string::npos) break;
+                        offset = nl + 1;
+                        lineNo += 1;
+                    }
+                }
+            }
+
             voxBuildProgress("[2/6] Parsing source");
             Lexer lexer(code, to_str(srcAbs));
             std::vector<Token> tokens = lexer.tokenize();
@@ -4107,8 +5579,46 @@ int main(int argc, char** argv){
         if (!cliMeta.developers.empty()) pc.meta.developers = cliMeta.developers;
         if (!cliMeta.targetSystem.empty()) pc.meta.targetSystem = cliMeta.targetSystem;
 
+        // `vox compile choice` selects a downloaded cross compiler for build.
+        // `vox run`/warm continue to use the host toolchain.
+        std::string requestedChoice = voxReadCompilerChoice();
+        std::string hostTarget = voxHostTargetName();
+        std::string selectedTarget = (requestedChoice == "default") ? hostTarget : requestedChoice;
+        if (requestedChoice != "default") {
+            if (!cliMeta.targetSystem.empty() && cliMeta.targetSystem != selectedTarget) {
+                std::cerr << "Selected compiler targets '" << selectedTarget
+                          << "', but --system requested '" << cliMeta.targetSystem
+                          << "'. Change it with: vox compile choice "
+                          << cliMeta.targetSystem << "\n";
+                return 1;
+            }
+            // Explicitly choosing the host target (e.g. `choice linux` on
+            // Linux, `choice windows` on Windows) uses the host compiler and
+            // never needs a downloaded cross compiler.
+            if (selectedTarget != hostTarget) {
+                fs::path selectedCompiler = voxCrossCompilerFor(selectedTarget);
+                if (!fs::exists(selectedCompiler)) {
+                    std::cerr << "Cross compiler for '" << selectedTarget
+                              << "' is not installed. Run: vox compile install "
+                              << selectedTarget << "\n";
+                    return 1;
+                }
+                g_selectedBuildCompiler = selectedCompiler;
+            }
+            pc.meta.targetSystem = selectedTarget;
+        } else if (!pc.meta.targetSystem.empty() && pc.meta.targetSystem != hostTarget) {
+            std::cerr << "Cross target '" << pc.meta.targetSystem
+                      << "' requires a selected cross compiler. Run: vox compile install "
+                      << pc.meta.targetSystem << " && vox compile choice "
+                      << pc.meta.targetSystem << "\n";
+            return 1;
+        }
+
+        std::string effectiveTarget = pc.meta.targetSystem.empty() ? hostTarget : pc.meta.targetSystem;
+        generated += voxPortableBuildMetadata(pc.meta, effectiveTarget);
         fs::path outExe = src;
-        outExe.replace_extension(exeSuffix());
+        std::string targetExt = (effectiveTarget == "windows") ? ".exe" : "";
+        outExe.replace_extension(targetExt);
 
         std::string err;
         voxBuildProgress("[5/6] Compiling C++");

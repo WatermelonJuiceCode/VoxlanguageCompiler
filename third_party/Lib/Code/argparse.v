@@ -146,6 +146,15 @@ private class _ArgSpec {
     }
 }
 
+private class _ExclusiveGroup {
+    public FinalList<string> names;
+    public bool required;
+    public void _init_() {
+        self.names = [];
+        self.required = false;
+    }
+}
+
 // ===================== Namespace =====================
 
 /-
@@ -395,6 +404,7 @@ class ArgumentParser {
     private List<string> _subNames;
     private Dict<string, int> _subIdx;
     private List<ArgumentParser> _subparsers;
+    private List<_ExclusiveGroup> _exclusiveGroups;
 
     /-
     Create a parser for a program name; the help flag is registered for you.
@@ -414,6 +424,7 @@ class ArgumentParser {
         self._subNames = [];
         self._subIdx = {};
         self._subparsers = [];
+        self._exclusiveGroups = [];
         self.addFlag("--help", "-h", "show this help message and exit");
     }
 
@@ -437,6 +448,7 @@ class ArgumentParser {
         self._subNames = [];
         self._subIdx = {};
         self._subparsers = [];
+        self._exclusiveGroups = [];
         self.addFlag("--help", "-h", "show this help message and exit");
     }
 
@@ -897,6 +909,80 @@ class ArgumentParser {
     -/
     public bool hasOption(string name) { return self._optMap.contains(name); }
 
+    private string _exclusiveJoin(FinalList<string> names) {
+        string r = "";
+        int i = 0;
+        while (i < names.size()) {
+            if (i > 0) { r = r + ", "; }
+            r = r + names[i];
+            i = i + 1;
+        }
+        return r;
+    }
+
+    private int _addExclusiveGroup(FinalList<string> longNames, bool required) {
+        FinalList<string> normalized = [];
+        int i = 0;
+        while (i < longNames.size()) {
+            string ln = longNames[i];
+            if (!self._optMap.contains(ln)) {
+                raise ValueException("argparse: unknown option in mutually exclusive group: " + ln);
+            }
+            _ArgSpec s = self._options[self._optMap[ln]];
+            string canonical = s.longName;
+            bool seen = false;
+            int k = 0;
+            while (k < normalized.size()) {
+                if (normalized[k] == canonical) { seen = true; break; }
+                k = k + 1;
+            }
+            if (!seen) { normalized.add(canonical); }
+            i = i + 1;
+        }
+        if (normalized.size() < 2) {
+            raise ValueException("argparse: mutually exclusive group needs at least two distinct options");
+        }
+        i = 0;
+        while (i < self._exclusiveGroups.size()) {
+            _ExclusiveGroup eg = self._exclusiveGroups[i];
+            int j = 0;
+            while (j < normalized.size()) {
+                int k = 0;
+                while (k < eg.names.size()) {
+                    if (eg.names[k] == normalized[j]) {
+                        raise ValueException("argparse: option already belongs to a mutually exclusive group: " + normalized[j]);
+                    }
+                    k = k + 1;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        _ExclusiveGroup g = new _ExclusiveGroup();
+        g.names = normalized;
+        g.required = required;
+        self._exclusiveGroups.add(g);
+        return self._exclusiveGroups.size() - 1;
+    }
+
+    /-
+    Declare that at most one of the given registered option long names may be
+    supplied on the command line. Returns the new group index.
+    声明这些已注册选项（长名）在命令行中最多只能出现一个；返回组编号。
+    -/
+    public int addMutuallyExclusive(FinalList<string> longNames) {
+        return self._addExclusiveGroup(longNames, false);
+    }
+
+    /-
+    Declare that exactly one of the given registered option long names must be
+    supplied on the command line. Returns the new group index.
+    声明这些已注册选项（长名）中必须且只能出现一个；返回组编号。
+    -/
+    public int addMutuallyExclusiveRequired(FinalList<string> longNames) {
+        return self._addExclusiveGroup(longNames, true);
+    }
+
     // ---------- 子命令 ----------
     /-
     Register a subcommand parser under a name.
@@ -961,6 +1047,7 @@ class ArgumentParser {
     -/
     public Namespace parseArgs(FinalList<string> argv) {
         Namespace ns = new Namespace();
+        Dict<string, bool> provided = {};
 
         // 1. 填默认值（含 env 兜底）
         int i = 0;
@@ -1093,6 +1180,7 @@ class ArgumentParser {
                         return self._fail("option " + optName + " does not take a value");
                     }
                     ns._set(spec.dest, "true");
+                    provided.add(spec.dest, true);
                     i = i + 1;
                 } else {
                     if (!hasInline) {
@@ -1112,6 +1200,7 @@ class ArgumentParser {
                     } else {
                         ns._set(spec.dest, optValue);
                     }
+                    provided.add(spec.dest, true);
                 }
             } else {
                 posVals.add(tok);
@@ -1184,6 +1273,32 @@ class ArgumentParser {
             _ArgSpec s = self._options[i];
             if (s.required && !ns.has(s.dest)) {
                 return self._fail("missing required option: " + s.longName);
+            }
+            i = i + 1;
+        }
+
+        // 7.1 互斥组检查（只统计命令行显式提供的选项，不受 env/default 影响）
+        i = 0;
+        while (i < self._exclusiveGroups.size()) {
+            _ExclusiveGroup eg = self._exclusiveGroups[i];
+            int count = 0;
+            string first = "";
+            string second = "";
+            int k = 0;
+            while (k < eg.names.size()) {
+                _ArgSpec gs = self._options[self._optMap[eg.names[k]]];
+                if (provided.contains(gs.dest)) {
+                    count = count + 1;
+                    if (count == 1) { first = eg.names[k]; }
+                    else if (count == 2) { second = eg.names[k]; }
+                }
+                k = k + 1;
+            }
+            if (count > 1) {
+                return self._fail("argument " + second + " not allowed with argument " + first);
+            }
+            if (eg.required && count == 0) {
+                return self._fail("one of the arguments is required: " + self._exclusiveJoin(eg.names));
             }
             i = i + 1;
         }
@@ -1307,6 +1422,24 @@ class ArgumentParser {
                     suffix = suffix + " (env: " + s.envVar + ")";
                 }
                 r = r + self._emitRow(names, s.help, suffix) + "\n";
+                i = i + 1;
+            }
+        }
+
+        if (self._exclusiveGroups.size() > 0) {
+            r = r + "\nmutually exclusive groups:\n";
+            i = 0;
+            while (i < self._exclusiveGroups.size()) {
+                _ExclusiveGroup eg = self._exclusiveGroups[i];
+                string line = "";
+                int k = 0;
+                while (k < eg.names.size()) {
+                    if (k > 0) { line = line + " | "; }
+                    line = line + eg.names[k];
+                    k = k + 1;
+                }
+                if (eg.required) { line = line + " (required)"; }
+                r = r + "  " + line + "\n";
                 i = i + 1;
             }
         }

@@ -1,9 +1,9 @@
 /-
 ## encoding (module)
-Turn bytes into text and back again: Base64, hexadecimal and URL encoding,
+Turn bytes into text and back again: Base64, Base32, hexadecimal and URL encoding,
 all as plain string in, string out helpers 🧩
 
-在字节和文本之间来回转换：Base64、十六进制和 URL 编码，
+在字节和文本之间来回转换：Base64、Base32、十六进制和 URL 编码，
 全是传字符串、返回字符串的小工具。
 -/
 using Code;
@@ -188,6 +188,78 @@ Raises:
 -/
 string base64UrlDecode(string s) {
     return _base64DecodeWith(s, BASE64_URL_CHARS);
+}
+
+// ===================== Base32 =====================
+
+const string BASE32_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+private int _base32Index(char c) {
+    if (c >= 'a' && c <= 'z') { c = (char)(int(c) - int('a') + int('A')); }
+    return _base64Index(BASE32_CHARS, c);
+}
+
+/-
+Encode a string as RFC 4648 Base32 with `=` padding.
+把字符串编码成带 `=` 补位的 RFC 4648 Base32。
+-/
+string base32Encode(string s) {
+    string result = "";
+    int buffer = 0;
+    int bits = 0;
+    int i = 0;
+    while (i < s.byteSize()) {
+        buffer = ((buffer << 8) | _byteAt(s, i)) & 0xFFFF;
+        bits = bits + 8;
+        while (bits >= 5) {
+            bits = bits - 5;
+            result = result + string(BASE32_CHARS[(buffer >> bits) & 31]);
+        }
+        i = i + 1;
+    }
+    if (bits > 0) {
+        result = result + string(BASE32_CHARS[(buffer << (5 - bits)) & 31]);
+    }
+    while (result.size() % 8 != 0) { result = result + "="; }
+    return result;
+}
+
+/-
+Decode RFC 4648 Base32 text; whitespace and `=` padding are ignored.
+解码 RFC 4648 Base32；忽略空白和 `=` 补位。
+-/
+string base32Decode(string s) {
+    string result = "";
+    int buffer = 0;
+    int bits = 0;
+    int count = 0;
+    int i = 0;
+    while (i < s.byteSize()) {
+        char c = (char)s.byteAt(i);
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ' || c == '\t') {
+            i = i + 1;
+            continue;
+        }
+        int v = _base32Index(c);
+        if (v < 0) { raise ValueException("Invalid Base32 character"); }
+        buffer = (buffer << 5) | v;
+        bits = bits + 5;
+        count = count + 1;
+        if (bits >= 8) {
+            bits = bits - 8;
+            result = result + string(char((buffer >> bits) & 0xFF));
+            if (bits > 0) { buffer = buffer & ((1 << bits) - 1); }
+            else { buffer = 0; }
+        }
+        i = i + 1;
+    }
+    if (count % 8 == 1 || count % 8 == 3 || count % 8 == 6) {
+        raise ValueException("Invalid Base32 length");
+    }
+    if (bits > 0 && buffer != 0) {
+        raise ValueException("Invalid Base32 padding bits");
+    }
+    return result;
 }
 
 // ===================== Hex =====================
@@ -384,7 +456,10 @@ string urlDecode(string s) {
         if (b == '+') {
             result = result + " ";
             i = i + 1;
-        } else if (b == '%' && i + 2 < s.byteSize()) {
+        } else if (b == '%') {
+            if (i + 2 >= s.byteSize()) {
+                raise ValueException("Invalid URL encoding");
+            }
             int hi = _hexDigit(char(s.byteAt(i + 1)));
             int lo = _hexDigit(char(s.byteAt(i + 2)));
             if (hi < 0 || lo < 0) {

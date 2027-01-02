@@ -38,3 +38,9 @@ Extensions are ignored in folder mode.
 ## Result
 
 `open()` returns the selected `File`. Canceling returns `new File("")`.
+
+## Linux / macOS
+
+Non-Windows platforms now implement `FileDialog.open()` with the SDL3 native dialog API: Linux uses XDG Desktop Portal (requires a working desktop session and DBus, normally present on Ubuntu desktop; verified on a real Ubuntu 26.04.1 GNOME desktop for file selection, cancel returning an empty path, and folder selection), while macOS uses the system file panel, which has not yet been verified on real macOS hardware.
+
+The Linux portal dialog is asynchronous; `vox_open_file_dialog` waits for the SDL callback while pumping events, then returns once the user chooses or cancels, preserving the original blocking `FileDialog.open()` contract.

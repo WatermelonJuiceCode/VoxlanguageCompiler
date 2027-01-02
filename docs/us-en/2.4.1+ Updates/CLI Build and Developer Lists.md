@@ -1,16 +1,17 @@
 # CLI Builds, Developer Lists and Diagnostic Names (2.4.1)
 
-2.4.1 changes the default optimization for `vox build`, adds team support to developer metadata, and continues improving the CLI and diagnostics.
+2.4.1 refines the O2 option for `vox build`, adds team support to developer metadata, and continues improving the CLI and diagnostics.
 
-## `vox build` enables O2 by default
+## The `vox build` O2 option
 
 ```powershell
-vox build main.v
+vox build main.v        # normal build (O0)
+vox build main.v -O     # opt into O2
 ```
 
-`vox build` now compiles the generated C++ with `-O2` by default before producing the target executable. `-O`, `--op`, `-O2` and `--O2` are still accepted.
+Pass `-O`, `--op`, `-O2` or `--O2` explicitly when optimization is needed. Starting with 2.5.0, `vox build` no longer enables O2 by default and uses the same normal flags as `vox run`; no `-O2` is used without an optimization option.
 
-`vox run` still defaults to O0 for fast iteration; use `vox run main.v -O` when optimization is needed. The verbose modes for `vox run -v` remain available:
+`vox run` defaults to O0 for fast iteration; use `vox run main.v -O` when optimization is needed. The verbose modes for `vox run -v` remain available:
 
 ```powershell
 vox run main.v -v
@@ -73,3 +74,19 @@ ArgumentException: no matching overload for 'window.init' with the supplied argu
 instead of `vox_mod_Code_window.init`. Imported types in diagnostics are also shown as `window.Window` rather than internal names.
 
 `vox --version` prints `2.4.1`.
+
+
+## Cross-platform build metadata
+
+Project metadata from `vox.json` (or `--company/--url/--icon/--version/--note/--dev`) travels with `vox build` outputs:
+
+- **Every target executable** embeds a portable text record:
+  `VOX_BUILD_METADATA_V1|{"schema":"vox.build.metadata.v1","name":...,"version":...,"companyName":...,"companyUrl":...,"note":...,"icon":...,"targetSystem":...,"developers":[...]}`
+  It lives in read-only data and can be found with `strings`; it does not depend on `.desktop`, `Info.plist`, or Windows resources.
+- **Windows exe** also has PE `VERSIONINFO` (`ProductName`, `CompanyName`, `FileVersion`, `FileDescription`, `Comments`, etc.) and an icon. Native Windows builds use MinGW `windres`; Linux/macOS-host Windows cross builds now fall back to Zig's built-in `zig rc`, so version/company/developer/icon metadata is not lost when the host changes.
+- **Linux `--gui`** additionally writes a `.desktop` with `Name`, `Comment`, `Version`, `Exec` and `Icon`. Plain ELF has no standard OS file-property version fields, but the portable record is still in the ELF.
+- **macOS `--gui`** additionally creates an `.app` with `Info.plist` (`CFBundleName`, `CFBundleIdentifier`, versions, icon, etc.) and copies `SDL3.framework`; plain Mach-O still contains the portable record.
+
+Note: ELF/Mach-O do not have Windows-style built-in file-property version fields; the portable record is the cross-platform common denominator, while GUI bundles use each OS's package/resource format.
+
+Verified: native Windows-host and Linux-host cross-built Windows exes both carry PE VersionInfo and the portable record (`ProductName=VoxMetaDemo`, `CompanyName=Acme Labs`, `FileVersion=2.3.4`, `Comments=Alice, Bob`, etc. on Windows); Windows-host cross-built Linux GUI ELF + `.desktop` and the ELF portable record also passed.

@@ -11,7 +11,7 @@ Lib/Code/lua/
 Lib/Code/vendor/lua/
 ├─ include/      # Lua 5.4 头文件
 ├─ src/          # Lua 5.4 源码（便于重建静态库）
-└─ lib/liblua.a  # 当前 Windows/MinGW 构建
+└─ lib/liblua.a  # Windows/MinGW 构建；Linux/macOS 另用 vendor/cross/linux/lib/liblua.a 与 vendor/cross/macos/lib/liblua.a
 ```
 
 > 这是“第三方库”式接入：编译器底层没有为 Lua 增加特殊逻辑，`Code.lua` 只是普通的 Vox 模块 + C++ 绑定。
@@ -204,7 +204,7 @@ try {
 1. **参数目前是字符串**：`callInt` 收到 Lua 返回的整数；传给 Lua 的参数是字符串，Lua 侧自行 `tonumber`。
 2. **表接口只覆盖字段级读写**：没有实现 lupa 那样完整的 Lua 表代理、遍历和元表对象。
 3. **协程/线程**：Lua 状态不是线程安全的；不要在多个线程同时使用同一个 `LuaState`。
-4. **静态库平台**：`vendor/lua/lib/liblua.a` 是 Windows/MinGW 构建；其他平台需要重新编译 Lua 源码。
+4. **静态库平台**：`vendor/lua/lib/liblua.a` 是 Windows/MinGW 构建；Linux 与 macOS 目标分别使用 `vendor/cross/linux/lib/liblua.a` 和 `vendor/cross/macos/lib/liblua.a`（已由同一份 Lua 5.4 源码构建并实测）。
 5. **eval 是表达式**：`evalString("1 + 2")` 可以；`evalString("x = 1")` 不行，请用 `exec`。
 
 ## 示例：Lua 插件脚本

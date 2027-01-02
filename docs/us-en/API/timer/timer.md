@@ -1,22 +1,18 @@
 # Stopwatch (timer.v)
 
-`Code.timer` provides a stopwatch with `start()` / `stop()`: start the clock, stop it to freeze the duration, and read `get()` as a `double` number of milliseconds. Under the hood it uses `Code.time.now()` (integer milliseconds), so the resolution is still 1 ms — only the result type is floating point.
+`Code.timer` provides a stopwatch with `start()` / `stop()`: start the clock, stop it to freeze the duration, and read `get()` as a `double` number of milliseconds. Under the hood it uses an integer-millisecond native clock (`vox_time_now()`), so the resolution is still 1 ms — only the result type is floating point.
 
 ```vox
 using Code;
-using Code.time;     // required first (see the note below)
 using Code.timer;
 ```
 
-> **Important limitation in the current version:** both `Code.timer` and `Code.time` declare a class named `Timer`. Importing `Code.timer` on its own fails with
-> `NameException: class 'Timer' is already declared as 'class'` while compiling `timer.v`.
-> Importing `Code.time` **before** `Code.timer` works; refer to the class as `timer.Timer` (`time.Timer` remains usable too).
+> Current versions allow `using Code.timer;` directly; `Code.time` is no longer required first. Older versions had an import-order limitation. Examples still use `timer.Timer` for compatibility when names collide: both `Code.time` and `Code.timer` declare `Timer`, so when both modules are imported, qualify it as `timer.Timer` / `time.Timer`.
 
 ## 1. Minimal Example
 
 ```vox
 using Code;
-using Code.time;
 using Code.timer;
 
 timer.Timer t = new timer.Timer();   // not started yet
@@ -79,9 +75,9 @@ Debug.log(t.get());      // duration of the new run
 | Starts automatically | No, call `start()` | Yes, starts on creation |
 | Stop / freeze | `stop()` | Not supported |
 | Restart | `start()` | `start()` / `reset()` |
-| Import requirement | Must import `Code.time` first | Works on its own |
+| Import requirement | `using Code.timer;` alone is enough | `using Code.time;` alone is enough |
 
-If you only need “how long since some point”, `time.Timer` is simpler and has no name clash. Reach for `timer.Timer` when you need start / stop / freeze semantics.
+If you only need “how long since some point”, `time.Timer` is simpler. Reach for `timer.Timer` when you need start / stop / freeze semantics. When both modules are imported, write `timer.Timer` / `time.Timer` because both declare `Timer`.
 
 ## 4. Multiple Phases and Repeated Runs
 
@@ -131,7 +127,7 @@ Debug.log("avg ms = ", sum / (double)n);
 
 ## 6. Pitfalls
 
-1. **`Code.time` must be imported first** — this is a current implementation constraint of `timer.v`, not a design goal; importing `Code.timer` alone does not compile.
+1. **`Code.timer` can be imported on its own** — no preceding `using Code.time;` is required in current versions. Only when both `Code.time` and `Code.timer` are imported do you need `timer.Timer` / `time.Timer` to disambiguate `Timer`.
 2. **`stop()` requires a preceding `start()`** — before starting, `startTime` is 0, so `stop()` records the current timestamp as `endTime` and `get()` returns a huge value close to the current Unix time in milliseconds.
 3. **Do not call `stop()` twice** — the second call moves `endTime` to “now”, so the frozen duration keeps growing.
 4. **Resolution is 1 ms** — the result is a `double`, but `time.now()` only provides milliseconds, so you cannot measure 0.1 ms differences; very short sections usually read 0 or 1.

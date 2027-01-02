@@ -95,6 +95,23 @@ string backup = path.join(dir, name + ".bak");
 Debug.log(backup);
 ```
 
+### 3.1 文件系统 glob
+
+```vox
+List<string> txt = path.globPaths("assets", "**/*.txt");
+path.Path dir = new path.Path("assets");
+List<string> md = dir.glob("docs/*.md");
+```
+
+| 函数 / 方法 | 返回 | 说明 |
+|---|---|---|
+| `globPaths(string root, string pattern)` | `List<string>` | 在 root 下按相对 glob 查找，返回规范化 `/` 风格绝对路径 |
+| `Path.glob(string pattern)` | `List<string>` | 等价于 `globPaths(this.raw(), pattern)` |
+
+- 支持段内 `*`、`?`（一个字节）和跨段 `**`（零个或多个目录段）。
+- 模式相对于 root；`**/*.txt` 匹配递归 txt，`sub/**/*.txt` 匹配 sub 下任意深度。
+- 返回绝对规范路径，顺序不保证；通过 `Code.system.listDirRecursive` 遍历真实磁盘条目，打包资源不参与。
+
 ## 4. `path.Path` 类
 
 `Path` 只是包住一个路径字符串，方法名更短一些：
@@ -124,6 +141,7 @@ Debug.log(string(p));         // docs/guide/intro.md
 | `exists()` | `bool` | 磁盘上是否存在 |
 | `isFile()` | `bool` | 是否普通文件 |
 | `isDir()` | `bool` | 是否目录 |
+| `glob(string pattern)` | `List<string>` | 在本路径下按相对 glob 查找，返回规范化绝对 `/` 路径 |
 | `_string_()` | `string` | 打印或拼接时返回 `raw()` |
 
 `join` / `normalize` / `toPlatform` / `toUnix` **不会修改原对象**，每次都返回新的 `Path`；需要保留结果时记得接住返回值。`exists()`、`isFile()`、`isDir()` 内部会用 `Code.File` 检查，因此打包进 exe 的资源也会被 `exists()` 视为存在。

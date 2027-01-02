@@ -370,6 +370,55 @@ class JsonValue {
      - string：存下来的文本，或者 ""
     -/
     public string asString() { if (self.kind == 4) { return self.s; } return ""; }
+    /-
+    Read the value as an array; a non-array gives an empty list.
+    Returns a copy of the items, so changing the returned list does not
+    change this JsonValue. Check isArray() first when an empty array and a
+    wrong-type value must be distinguished.
+    Returns:
+     - List<JsonValue>: the array items, or an empty list
+
+    把值当作数组读取；不是数组时返回空列表。
+    返回的是元素副本，修改返回的列表不会改变当前 JsonValue。
+    需要区分空数组和类型错误时，请先调用 isArray()。
+    返回：
+     - List<JsonValue>：数组元素，或者空列表
+    -/
+    public List<JsonValue> asArray() {
+        List<JsonValue> out = [];
+        if (self.kind != 5) { return out; }
+        int i = 0;
+        while (i < self.arr.size()) {
+            out.add(self.arr[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+    /-
+    Read the value as an object; a non-object gives an empty dictionary.
+    Returns a copy of the members, so changing the returned dictionary does
+    not change this JsonValue. Check isObject() first when an empty object
+    and a wrong-type value must be distinguished.
+    Returns:
+     - Dict<string, JsonValue>: the object members, or an empty dictionary
+
+    把值当作对象读取；不是对象时返回空字典。
+    返回的是成员副本，修改返回的字典不会改变当前 JsonValue。
+    需要区分空对象和类型错误时，请先调用 isObject()。
+    返回：
+     - Dict<string, JsonValue>：对象成员，或者空字典
+    -/
+    public Dict<string, JsonValue> asObject() {
+        Dict<string, JsonValue> out = {};
+        if (self.kind != 6) { return out; }
+        List<string> keys = self.obj.keys();
+        int i = 0;
+        while (i < keys.size()) {
+            out.add(keys[i], self.obj[keys[i]]);
+            i = i + 1;
+        }
+        return out;
+    }
 
     // ---------- 访问 ----------
     /-
@@ -446,16 +495,17 @@ class JsonValue {
 
     // ---------- 序列化 ----------
     /-
-    Render the value as pretty JSON, two spaces per level.
+    Render the value as pretty JSON with newlines and no indentation
+    (the same layout as stringify(0)).
     Returns:
      - string: the JSON text
 
-    把值渲染成漂亮的 JSON，每层缩进两个空格。
+    把值渲染成带换行的 JSON，不缩进（等价于 stringify(0)）。
     返回：
      - string：JSON 文本
     -/
     public string stringify() {
-        return self._serialize(0, true);
+        return self._serialize(0, true, 0);
     }
 
     /-
@@ -472,7 +522,7 @@ class JsonValue {
      - string：JSON 文本
     -/
     public string stringify(int indent) {
-        return self._serialize(indent, true);
+        return self._serialize(indent, true, 0);
     }
 
     /-
@@ -485,7 +535,7 @@ class JsonValue {
      - string：JSON 文本
     -/
     public string stringifyCompact() {
-        return self._serialize(0, false);
+        return self._serialize(0, false, 0);
     }
 
     private string _pad(int depth, int indent) {
@@ -513,6 +563,16 @@ class JsonValue {
             else if (c == '\t') { r = r + "\\t"; }
             else if (c == '\b') { r = r + "\\b"; }
             else if (c == '\f') { r = r + "\\f"; }
+            else if ((int)c >= 0 && (int)c < 32) {
+                int code = (int)c;
+                int hi = code / 16;
+                int lo = code % 16;
+                r = r + "\\u00";
+                if (hi < 10) { r = r + string(char('0' + hi)); }
+                else         { r = r + string(char('a' + hi - 10)); }
+                if (lo < 10) { r = r + string(char('0' + lo)); }
+                else         { r = r + string(char('a' + lo - 10)); }
+            }
             else                { r = r + string(c); }
             i = i + 1;
         }
@@ -520,7 +580,7 @@ class JsonValue {
         return r;
     }
 
-    private string _serialize(int indent, bool pretty) {
+    private string _serialize(int indent, bool pretty, int depth) {
         if (self.kind == 0) { return "null"; }
         if (self.kind == 1) { return self.b ? "true" : "false"; }
         if (self.kind == 2) { return string(self.i); }
@@ -541,7 +601,7 @@ class JsonValue {
                 int i = 0;
                 while (i < self.arr.size()) {
                     if (i > 0) { r = r + ","; }
-                    r = r + self.arr[i]._serialize(indent, pretty);
+                    r = r + self.arr[i]._serialize(indent, false, depth + 1);
                     i = i + 1;
                 }
                 r = r + "]";
@@ -550,12 +610,13 @@ class JsonValue {
             string r = "[\n";
             int i = 0;
             while (i < self.arr.size()) {
-                r = r + self._pad(1, indent) + self.arr[i]._serialize(indent, pretty);
+                r = r + self._pad(depth + 1, indent)
+                      + self.arr[i]._serialize(indent, true, depth + 1);
                 if (i + 1 < self.arr.size()) { r = r + ","; }
                 r = r + "\n";
                 i = i + 1;
             }
-            r = r + "]";
+            r = r + self._pad(depth, indent) + "]";
             return r;
         }
 
@@ -567,7 +628,7 @@ class JsonValue {
                 int i = 0;
                 while (i < keys.size()) {
                     if (i > 0) { r = r + ","; }
-                    r = r + self._escapeString(keys[i]) + ":" + self.obj[keys[i]]._serialize(indent, pretty);
+                    r = r + self._escapeString(keys[i]) + ":" + self.obj[keys[i]]._serialize(indent, false, depth + 1);
                     i = i + 1;
                 }
                 r = r + "}";
@@ -576,14 +637,14 @@ class JsonValue {
             string r = "{\n";
             int i = 0;
             while (i < keys.size()) {
-                r = r + self._pad(1, indent)
+                r = r + self._pad(depth + 1, indent)
                       + self._escapeString(keys[i]) + ": "
-                      + self.obj[keys[i]]._serialize(indent, pretty);
+                      + self.obj[keys[i]]._serialize(indent, true, depth + 1);
                 if (i + 1 < keys.size()) { r = r + ","; }
                 r = r + "\n";
                 i = i + 1;
             }
-            r = r + "}";
+            r = r + self._pad(depth, indent) + "}";
             return r;
         }
         return "null";
@@ -611,6 +672,7 @@ class JsonParser {
      - t (string)：JSON 文本
     -/
     public void _init_(string t) {
+        if (t.byteSize() >= 3 && t.byteAt(0) == 239 && t.byteAt(1) == 187 && t.byteAt(2) == 191) { t = t.byteSubstr(3); }
         self.text = t;
         self.pos  = 0;
         self.len  = t.byteSize();
@@ -770,6 +832,9 @@ class JsonParser {
                 raise ValueException("Unterminated JSON string");
             }
             if (c == '"') { break; }
+            if ((int)c >= 0 && (int)c < 32) {
+                raise ValueException("Unescaped control character in JSON string");
+            }
             if (c == '\\') {
                 char e = self.next();
                 if (e == '"')       { r = r + "\""; }
@@ -781,20 +846,23 @@ class JsonParser {
                 else if (e == 'b')  { r = r + "\b"; }
                 else if (e == 'f')  { r = r + "\f"; }
                 else if (e == 'u')  {
-                    // \uXXXX —— 解成 UTF-8 字节序列
-                    int cp = 0;
-                    int k = 0;
-                    while (k < 4) {
-                        char h = self.next();
-                        int dv = -1;
-                        if (h >= '0' && h <= '9')      { dv = int(h) - int('0'); }
-                        else if (h >= 'a' && h <= 'f') { dv = int(h) - int('a') + 10; }
-                        else if (h >= 'A' && h <= 'F') { dv = int(h) - int('A') + 10; }
-                        if (dv < 0) {
-                            raise ValueException("Invalid \u escape in JSON");
+                    // \uXXXX —— 解成 UTF-8 字节序列；UTF-16 代理对合并为一个码点
+                    int cp = self._readHex4();
+                    if (cp >= 55296 && cp <= 56319) {
+                        if (self.peek() != '\\') {
+                            raise ValueException("Missing low surrogate in JSON string");
                         }
-                        cp = cp * 16 + dv;
-                        k = k + 1;
+                        self.next();
+                        if (self.next() != 'u') {
+                            raise ValueException("Invalid low surrogate escape in JSON string");
+                        }
+                        int low = self._readHex4();
+                        if (low < 56320 || low > 57343) {
+                            raise ValueException("Invalid low surrogate in JSON string");
+                        }
+                        cp = 65536 + (cp - 55296) * 1024 + (low - 56320);
+                    } else if (cp >= 56320 && cp <= 57343) {
+                        raise ValueException("Unpaired low surrogate in JSON string");
                     }
                     r = r + self._cpToUtf8(cp);
                 } else {
@@ -805,6 +873,24 @@ class JsonParser {
             }
         }
         return r;
+    }
+
+    private int _readHex4() {
+        int cp = 0;
+        int k = 0;
+        while (k < 4) {
+            char h = self.next();
+            int dv = -1;
+            if (h >= '0' && h <= '9')      { dv = int(h) - int('0'); }
+            else if (h >= 'a' && h <= 'f') { dv = int(h) - int('a') + 10; }
+            else if (h >= 'A' && h <= 'F') { dv = int(h) - int('A') + 10; }
+            if (dv < 0) {
+                raise ValueException("Invalid \u escape in JSON");
+            }
+            cp = cp * 16 + dv;
+            k = k + 1;
+        }
+        return cp;
     }
 
     private string _cpToUtf8(int cp) {
@@ -852,29 +938,39 @@ class JsonParser {
     private JsonValue parseNumber() {
         int start = self.pos;
         if (self.peek() == '-') { self.pos = self.pos + 1; }
-        while (self.pos < self.len) {
-            char c = (char)self.text.byteAt(self.pos);
-            if (c >= '0' && c <= '9') { self.pos = self.pos + 1; }
-            else { break; }
+        if (self.peek() < '0' || self.peek() > '9') {
+            raise ValueException("Invalid JSON number, position " + string(start));
+        }
+        if (self.peek() == '0') {
+            self.pos = self.pos + 1;
+            if (self.peek() >= '0' && self.peek() <= '9') {
+                raise ValueException("Leading zero in JSON number, position " + string(start));
+            }
+        } else {
+            while (self.peek() >= '0' && self.peek() <= '9') {
+                self.pos = self.pos + 1;
+            }
         }
         bool isFloat = false;
         if (self.peek() == '.') {
             isFloat = true;
             self.pos = self.pos + 1;
-            while (self.pos < self.len) {
-                char c = (char)self.text.byteAt(self.pos);
-                if (c >= '0' && c <= '9') { self.pos = self.pos + 1; }
-                else { break; }
+            if (self.peek() < '0' || self.peek() > '9') {
+                raise ValueException("Invalid fraction in JSON number, position " + string(start));
+            }
+            while (self.peek() >= '0' && self.peek() <= '9') {
+                self.pos = self.pos + 1;
             }
         }
         if (self.peek() == 'e' || self.peek() == 'E') {
             isFloat = true;
             self.pos = self.pos + 1;
             if (self.peek() == '+' || self.peek() == '-') { self.pos = self.pos + 1; }
-            while (self.pos < self.len) {
-                char c = (char)self.text.byteAt(self.pos);
-                if (c >= '0' && c <= '9') { self.pos = self.pos + 1; }
-                else { break; }
+            if (self.peek() < '0' || self.peek() > '9') {
+                raise ValueException("Invalid exponent in JSON number, position " + string(start));
+            }
+            while (self.peek() >= '0' && self.peek() <= '9') {
+                self.pos = self.pos + 1;
             }
         }
         string tok = self.text.byteSubstr(start, self.pos - start);

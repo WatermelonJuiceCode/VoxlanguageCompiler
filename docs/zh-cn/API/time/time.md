@@ -38,6 +38,8 @@ sw.reset();                           // 归零重新计时
 | `time.hour(int64 ts)` | 小时，`0`–`23` |
 | `time.minute(int64 ts)` | 分钟，`0`–`59` |
 | `time.second(int64 ts)` | 秒，`0`–`59` |
+| `time.fromDateTime(int y, int mo, int d, int h, int mi, int sec)` | 用本地时区字段构造毫秒时间戳；字段非法抛 `ValueException` |
+| `time.parse(string text)` | 解析 ISO 风格日期/日期时间，返回毫秒时间戳；非法输入抛 `ValueException` |
 
 所有拆解函数都接收**毫秒**时间戳，并按**本地时区**换算。模块只提供本地时间，需要 UTC 时请自己减去时区偏移。
 
@@ -128,9 +130,24 @@ Debug.log(time.format(ts, "%Y-%m-%d"));   // 2026-11-28
 Debug.log(time.format(ts, "%H:%M:%S"));   // 10:30:00
 ```
 
-### 5.5 没有“字符串 → 时间戳”的接口
+### 5.5 日期构造与 ISO 解析
 
-模块只能取当前时间、拆字段和格式化，**不能解析日期字符串**，也不能用年月日构造时间戳。需要处理用户输入的日期时，自己用 `string` 拆分 + 计算，或借助 `Code.toml` / `Code.yaml` 中保存的 ISO 文本自行换算。
+```vox
+int64 local = time.fromDateTime(2026, 12, 27, 21, 30, 0);
+int64 a = time.parse("2026-12-27 21:30:00");   // 不带时区：按本地时间解释
+int64 b = time.parse("2026-12-27T21:30:00.123");
+int64 c = time.parse("1970-01-01T00:00:00Z"); // 带时区：按绝对 UTC 时间解释
+```
+
+`parse` 支持：
+
+- 仅日期：`YYYY-MM-DD`（当天 00:00:00）
+- `T` 或空格分隔的 `YYYY-MM-DD HH:MM:SS`
+- 小数秒：`.1` / `.123` / `.123456`（只保留到毫秒，多出部分截断）
+- 时区：`Z`，或 `+HH:MM` / `-HH:MM`
+- 年月日时分秒会做范围校验（包括闰年）；非法格式或非法字段抛 `ValueException`
+
+不带时区的输入按**本地时区**解释，带时区的输入按绝对 UTC 时间计算；`fromDateTime` 同样按本地时区解释。DST（夏令时）切换附近的本地时间可能映射到不明确/不存在的时刻，建议跨时区数据直接使用带 `Z` 或偏移的输入。
 
 ## 6. 注意事项
 

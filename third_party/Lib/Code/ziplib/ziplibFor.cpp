@@ -16,11 +16,20 @@
 #include "vendor/miniz/miniz.h"
 #include "vendor/miniz/miniz.c"
 
+// miniz pulls in the C assert macro. Vox modules may declare a public
+// `log.assert(...)` function in the generated translation unit; leaving the
+// macro active breaks that declaration for any program importing both
+// Code.log and Code.ziplib (not only on Windows).
+#ifdef assert
+#undef assert
+#endif
+
 namespace vox {
     struct ZipHandle {
         mz_zip_archive archive{};
         bool isReader = false;
         bool isWriter = false;
+        int compressionLevel = MZ_DEFAULT_COMPRESSION;
         std::string filePath;
         std::vector<uint8_t> mem_data;
     };
@@ -233,7 +242,7 @@ void vox_zip_write_text(int64_t id, vox::String entry, vox::String content) {
     }
     if (!mz_zip_writer_add_mem(&h->archive, entry.raw().c_str(),
                                content.raw().data(), content.raw().size(),
-                               MZ_DEFAULT_COMPRESSION)) {
+                               h->compressionLevel)) {
         throw vox::IOException("IOException", "zip write failed: " + entry.raw());
     }
 }
@@ -250,9 +259,21 @@ void vox_zip_write_bytes(int64_t id, vox::String entry, vox::List<uint8_t> data)
     }
     if (!mz_zip_writer_add_mem(&h->archive, entry.raw().c_str(),
                                data._data.data(), data._data.size(),
-                               MZ_DEFAULT_COMPRESSION)) {
+                               h->compressionLevel)) {
         throw vox::IOException("IOException", "zip write failed: " + entry.raw());
     }
+}
+
+void vox_zip_set_compression_level(int64_t id, int level) {
+    std::lock_guard<std::mutex> lk(vox::zip_mtx());
+    auto it = vox::zip_table().find(id);
+    if (it == vox::zip_table().end() || !it->second || !it->second->isWriter) {
+        throw vox::IOException("IOException", "zip not open for writing");
+    }
+    if (level < -1 || level > 9) {
+        throw vox::ArgumentException("ArgumentException", "zip compression level must be -1 (default) or 0..9");
+    }
+    it->second->compressionLevel = level;
 }
 
 void vox_zip_add_file(int64_t id, vox::String srcPath, vox::String archivePath) {
@@ -270,14 +291,14 @@ void vox_zip_add_file(int64_t id, vox::String srcPath, vox::String archivePath) 
     if (vox_get_bundled_resource(srcPath.raw(), memData)) {
         if (!mz_zip_writer_add_mem(&h->archive, archivePath.raw().c_str(),
                                    memData.data(), memData.size(),
-                                   MZ_DEFAULT_COMPRESSION)) {
+                                   h->compressionLevel)) {
             throw vox::IOException("IOException", "zip write from memory failed: " + srcPath.raw());
         }
     } else {
         // 如果源文件在硬盘上，走原本逻辑
         if (!mz_zip_writer_add_file(&h->archive, archivePath.raw().c_str(),
                                     srcPath.raw().c_str(), nullptr, 0,
-                                    MZ_DEFAULT_COMPRESSION)) {
+                                    h->compressionLevel)) {
             throw vox::FileNotFoundException(
                 "FileNotFoundException", "cannot add file to zip: " + srcPath.raw());
         }
@@ -322,19 +343,29 @@ void vox_zip_extract(int64_t id, vox::String entry, vox::String destPath) {
     }
     fs::path dest = fs::path(destPath.raw());
     fs::path parent = dest.parent_path();
-    if (!vox_path_is_within(destPath.raw(), parent.string())) {
+    if (parent.empty()) { parent = fs::path("."); }
+    std::error_code pathEc;
+    fs::path destAbs = fs::weakly_canonical(fs::absolute(dest), pathEc);
+    if (pathEc) {
+        throw vox::IOException("IOException", "invalid extract destination: " + destPath.raw());
+    }
+    fs::path parentAbs = fs::weakly_canonical(fs::absolute(parent), pathEc);
+    if (pathEc) {
+        throw vox::IOException("IOException", "invalid extract destination directory: " + parent.string());
+    }
+    if (!vox_path_is_within(destAbs.string(), parentAbs.string())) {
         throw vox::PermissionException(
             "PermissionException",
             "zip slip: entry '" + entry.raw() + "' escapes target directory");
     }
-    fs::create_directories(parent);
+    fs::create_directories(parentAbs);
     int idx = mz_zip_reader_locate_file(&h->archive, entry.raw().c_str(), nullptr, 0);
     if (idx < 0) {
         throw vox::FileNotFoundException(
             "FileNotFoundException", "zip entry not found: " + entry.raw());
     }
     if (!mz_zip_reader_extract_to_file(&h->archive, idx,
-                                       destPath.raw().c_str(), 0)) {
+                                       destAbs.string().c_str(), 0)) {
         throw vox::IOException("IOException", "extract failed: " + entry.raw());
     }
 }

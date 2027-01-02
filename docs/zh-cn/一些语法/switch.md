@@ -59,6 +59,19 @@ switch (userInput) {
 }
 ```
 
+`when` 也可以判断 `VoxObject`（判断值是否为内置基础类型），并支持直接写 `case 类型:` 的简写（等价于用类型对 `switch` 的值做 `is` 检测，不再先做 `==` 比较）：
+
+```vox
+any value = 42;
+
+switch (value.value) {
+    case VoxObject:
+        Debug.log("built-in value");
+    case value.value when int:
+        Debug.log("int");
+}
+```
+
 ### 特性 3：`when` 组合条件
 
 `when` 后面支持用 `&&` / `||` 组合**类型判断**和**普通表达式**：

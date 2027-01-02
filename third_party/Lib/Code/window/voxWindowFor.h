@@ -28,6 +28,10 @@
 #include <SDL3/SDL_opengl.h>
 #include <SDL3/SDL_system.h>
 
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
     #define WIN32_LEAN_AND_MEAN
@@ -414,6 +418,19 @@ struct VoxWinInstance {
 	int manualWinH = 0;
 #ifdef _WIN32
 	WNDPROC origWndProc = nullptr;
+#else
+	// Non-Windows native window managers perform the drag themselves. Poll
+	// their resulting window position while the left button is held, so the
+	// portable path can still report dragging and apply post-release snapping.
+	bool manualPollButtonDown = false;
+	bool manualPollMoved = false;
+	int manualPollLastX = 0;
+	int manualPollLastY = 0;
+	int manualPollLastW = 0;
+	int manualPollLastH = 0;
+	float manualPollPressX = 0.0f;
+	float manualPollPressY = 0.0f;
+	bool manualPollResizing = false;
 #endif
 
 	//   ( glBegin/glEnd)
@@ -485,7 +502,11 @@ inline std::map<int64_t, VoxWinInstance*>&  vox_a_windows()  { static std::map<i
 inline std::map<int64_t, VoxFontInstance*>& vox_a_fonts()    { static std::map<int64_t, VoxFontInstance*> m; return m; }
 inline std::map<int64_t, VoxImageInstance*>& vox_a_images()  { static std::map<int64_t, VoxImageInstance*> m; return m; }
 inline std::map<int64_t, VoxSvgInstance*>&  vox_a_svgs()     { static std::map<int64_t, VoxSvgInstance*>  m; return m; }
-inline std::map<int64_t, VoxVideoInstance*>& vox_a_videos()  { static std::map<int64_t, VoxVideoInstance*> m; return m; }
+// Keep the registry alive through static destruction: a top-level Vox Video
+// object is destroyed after main() returns, which can be after a function-local
+// static map would already have run its destructor. The tiny map intentionally
+// lives for the process lifetime.
+inline std::map<int64_t, VoxVideoInstance*>& vox_a_videos()  { static auto* m = new std::map<int64_t, VoxVideoInstance*>(); return *m; }
 inline std::map<int64_t, VoxAudioInstance*>& vox_a_music()   { static std::map<int64_t, VoxAudioInstance*> m; return m; }
 inline std::map<int64_t, VoxAudioInstance*>& vox_a_sounds()  { static std::map<int64_t, VoxAudioInstance*> m; return m; }
 inline std::map<int64_t, VoxGamepadInstance*>& vox_a_gamepads(){ static std::map<int64_t, VoxGamepadInstance*> m; return m; }
@@ -850,8 +871,181 @@ inline void vox_window_manual_update(VoxWinInstance* inst) {
 }
 #endif
 
+#if defined(__linux__)
+namespace vox_x11_ext { bool get_window_root_position(SDL_Window* win, int& x, int& y); }
+namespace vox_x11_ext { bool get_window_geometry(SDL_Window* win, int& x, int& y, int& w, int& h); }
+#endif
+#if defined(__APPLE__)
+static bool vox_macos_window_frame_size(SDL_Window* window, int* w, int* h);
+#endif
+
 #ifndef _WIN32
-inline void vox_window_manual_update(VoxWinInstance*) {}
+inline void vox_window_sync_size(VoxWinInstance* inst) {
+    if (!inst || !inst->window) return;
+    int w = inst->width;
+    int h = inst->height;
+    SDL_GetWindowSizeInPixels(inst->window, &w, &h);
+    if (w != inst->width || h != inst->height) {
+        inst->resizeBuffer(w, h);
+    }
+}
+inline void vox_window_manual_update(VoxWinInstance* inst) {
+    if (!inst || !inst->window || !inst->manualFrame || inst->isFullscreen) return;
+
+    float gx = 0.0f, gy = 0.0f;
+    SDL_MouseButtonFlags buttons = SDL_GetGlobalMouseState(&gx, &gy);
+    bool down = (buttons & SDL_BUTTON_LMASK) != 0;
+    int wx = 0, wy = 0, ww = 0, wh = 0;
+    SDL_GetWindowPosition(inst->window, &wx, &wy);
+    SDL_GetWindowSize(inst->window, &ww, &wh);
+#if defined(__APPLE__)
+    // SDL's cached content size can stay unchanged until a native resize grab
+    // ends. Read the live NSWindow frame so isResizing() becomes true while
+    // the title-bar border is actually being dragged.
+    int liveFrameW = 0, liveFrameH = 0;
+    if (vox_macos_window_frame_size(inst->window, &liveFrameW, &liveFrameH)) {
+        ww = liveFrameW;
+        wh = liveFrameH;
+    }
+#endif
+#if defined(__linux__)
+    // SDL3 on X11 can keep its cached window position unchanged until the
+    // WM drag grab ends. Query the live X11 root coordinates so isDragging()
+    // and post-release snapping work during an Openbox/Mutter native drag.
+    int liveX = wx, liveY = wy, liveW = ww, liveH = wh;
+    if (vox_x11_ext::get_window_geometry(inst->window, liveX, liveY, liveW, liveH)) {
+        wx = liveX;
+        wy = liveY;
+        ww = liveW;
+        wh = liveH;
+    }
+#endif
+
+    if (!down) {
+        bool didRelease = false;
+        if (inst->manualPollButtonDown) {
+            inst->manualPollButtonDown = false;
+            didRelease = true;
+            // Some window managers keep SDL's cached window position unchanged
+            // during a native title-bar drag and only commit the new position
+            // when the grab ends. Compare the release-time position too.
+            bool moved = !inst->manualPollResizing && (inst->manualPollMoved ||
+                         wx != inst->manualPollLastX || wy != inst->manualPollLastY);
+            if (moved) inst->manualMode = 1;
+            if (moved && inst->manualMode == 1) {
+                // Basic edge snapping after a native WM drag. The WM has
+                // already finished moving the window; this mirrors the
+                // Windows implementation's top-maximize, left/right half and
+                // four corner-quarter behavior.
+                SDL_DisplayID display = SDL_GetDisplayForWindow(inst->window);
+                SDL_Rect wa{};
+                if (display && SDL_GetDisplayUsableBounds(display, &wa)) {
+                    const int edge = 8;
+                    bool top = gy <= wa.y + edge;
+                    bool bottom = gy >= wa.y + wa.h - edge;
+                    bool left = gx <= wa.x + edge;
+                    bool right = gx >= wa.x + wa.w - edge;
+                    int x = wa.x, y = wa.y, w = wa.w, h = wa.h;
+                    bool snap = true;
+                    if (top && left) { w /= 2; h /= 2; }
+                    else if (top && right) { x += wa.w / 2; w /= 2; h /= 2; }
+                    else if (bottom && left) { y += wa.h / 2; w /= 2; h /= 2; }
+                    else if (bottom && right) { x += wa.w / 2; y += wa.h / 2; w /= 2; h /= 2; }
+                    else if (left) { w /= 2; }
+                    else if (right) { x += wa.w / 2; w /= 2; }
+                    else if (top) { SDL_MaximizeWindow(inst->window); snap = false; }
+                    else snap = false;
+                    if (snap) {
+                        SDL_RestoreWindow(inst->window);
+                        SDL_SetWindowSize(inst->window, w, h);
+                        SDL_SetWindowPosition(inst->window, x, y);
+                        vox_window_sync_size(inst);
+                    }
+                }
+            }
+            inst->manualPollMoved = false;
+            inst->manualPollResizing = false;
+            inst->manualMode = 0;
+        }
+#if defined(__APPLE__)
+        if (!didRelease) {
+            // macOS performs native edge resizing in AppKit's own tracking
+            // loop. The Vox main loop typically gets control back only after
+            // the mouse is released, so the button-down state machine above
+            // never sees a resize. Compare the NSWindow frame size with the
+            // last geometry we observed and keep isResizing() true for one
+            // poll after the native resize event.
+            bool haveLast = inst->manualPollLastW != 0 || inst->manualPollLastH != 0;
+            bool sizeChanged = haveLast && (ww != inst->manualPollLastW || wh != inst->manualPollLastH);
+            if (sizeChanged) {
+                inst->manualMode = 3;
+                inst->manualPollResizing = true;
+            } else if (inst->manualMode >= 2 && inst->manualMode <= 9) {
+                inst->manualMode = 0;
+                inst->manualPollResizing = false;
+            }
+        } else {
+            // Re-read after any post-drag snap so the snap's new size/position
+            // is not misclassified as a user resize on the next idle poll.
+            int fw = 0, fh = 0;
+            if (vox_macos_window_frame_size(inst->window, &fw, &fh)) {
+                ww = fw;
+                wh = fh;
+            }
+            SDL_GetWindowPosition(inst->window, &wx, &wy);
+        }
+#endif
+        inst->manualPollLastX = wx;
+        inst->manualPollLastY = wy;
+        inst->manualPollLastW = ww;
+        inst->manualPollLastH = wh;
+        return;
+    }
+
+    if (!inst->manualPollButtonDown) {
+        inst->manualPollButtonDown = true;
+        inst->manualPollMoved = false;
+        inst->manualPollResizing = false;
+        inst->manualMode = 0;
+        inst->manualWinX = wx;
+        inst->manualWinY = wy;
+        inst->manualWinW = ww;
+        inst->manualWinH = wh;
+        inst->manualPollPressX = gx;
+        inst->manualPollPressY = gy;
+    } else {
+        bool sizeChanged = ww != inst->manualPollLastW || wh != inst->manualPollLastH;
+        bool posChanged = wx != inst->manualPollLastX || wy != inst->manualPollLastY;
+        if (sizeChanged && !inst->manualPollMoved) {
+            inst->manualPollResizing = true;
+            bool left = inst->manualPollPressX <= inst->manualWinX + 16.0f;
+            bool right = inst->manualPollPressX >= inst->manualWinX + inst->manualWinW - 16.0f;
+            bool top = inst->manualPollPressY <= inst->manualWinY + 16.0f;
+            bool bottom = inst->manualPollPressY >= inst->manualWinY + inst->manualWinH - 16.0f;
+            int mode = 0;
+            if (top && left) mode = 5;
+            else if (top && right) mode = 6;
+            else if (bottom && left) mode = 8;
+            else if (bottom && right) mode = 9;
+            else if (left) mode = 2;
+            else if (right) mode = 3;
+            else if (top) mode = 4;
+            else if (bottom) mode = 7;
+            if (!mode) {
+                if (ww != inst->manualPollLastW) mode = (wx != inst->manualPollLastX) ? 2 : 3;
+                else mode = (wy != inst->manualPollLastY) ? 4 : 7;
+            }
+            inst->manualMode = mode;
+        } else if (posChanged && !inst->manualPollResizing) {
+            inst->manualPollMoved = true;
+            inst->manualMode = 1;
+        }
+    }
+    inst->manualPollLastX = wx;
+    inst->manualPollLastY = wy;
+    inst->manualPollLastW = ww;
+    inst->manualPollLastH = wh;
+}
 #endif
 
 inline void vox_window_system_init() {
@@ -1379,6 +1573,11 @@ static inline std::string vox_dialog_wide_to_utf8(const std::wstring& w) {
 }
 #endif
 
+#if defined(__APPLE__)
+static bool vox_macos_cancel_active_file_panel();
+static bool vox_macos_pick_active_file_panel(const std::string& target, bool folder, int stage);
+#endif
+
 inline vox::String vox_open_file_dialog(bool folder, vox::List<vox::String> extensions, vox::String title) {
 #ifdef _WIN32
     std::wstring wtitle = vox_utf8_to_wide(title.raw());
@@ -1420,8 +1619,100 @@ inline vox::String vox_open_file_dialog(bool folder, vox::List<vox::String> exte
     if (!GetOpenFileNameW(&ofn)) return vox::String("");
     return vox::String(vox_dialog_wide_to_utf8(std::wstring(file)));
 #else
-    (void)folder; (void)extensions; (void)title;
-    return vox::String("");
+    // SDL3 native picker (XDG portal on Linux, native panel on macOS).
+    // SDL's dialog API is asynchronous and its callback may run on another
+    // thread, so bridge it back to the blocking FileDialog.open() contract.
+    struct VoxSdlDialogState {
+        std::mutex mutex;
+        bool done = false;
+        std::string path;
+    };
+    VoxSdlDialogState state;
+    SDL_DialogFileCallback callback = [](void* userdata, const char* const* filelist, int) {
+        VoxSdlDialogState* st = static_cast<VoxSdlDialogState*>(userdata);
+        std::string chosen;
+        if (filelist && filelist[0] && filelist[0][0]) chosen = filelist[0];
+        {
+            std::lock_guard<std::mutex> lock(st->mutex);
+            st->path = std::move(chosen);
+            st->done = true;
+        }
+    };
+
+    // Vox uses shell-style patterns such as "*.v"/"*.vox"; SDL expects a
+    // semicolon-separated extension list such as "v;vox".
+    std::vector<std::string> patternParts;
+    for (int i = 0; i < extensions.size(); ++i) {
+        std::string p = extensions[i].raw();
+        while (!p.empty() && (p.front() == ' ' || p.front() == '\t')) p.erase(p.begin());
+        while (!p.empty() && (p.back() == ' ' || p.back() == '\t')) p.pop_back();
+        if (p.empty()) continue;
+        if (p == "*" || p == "*.*") {
+            patternParts.clear();
+            patternParts.push_back("*");
+            break;
+        }
+        if (p.rfind("*.", 0) == 0) p = p.substr(2);
+        else if (p.front() == '.') p = p.substr(1);
+        if (!p.empty()) patternParts.push_back(p);
+    }
+    std::string pattern;
+    for (size_t i = 0; i < patternParts.size(); ++i) {
+        if (i) pattern += ";";
+        pattern += patternParts[i];
+    }
+    std::string filterName = pattern.empty() ? std::string() : ("Files (" + pattern + ")");
+    SDL_DialogFileFilter filter{};
+    filter.name = filterName.c_str();
+    filter.pattern = pattern.c_str();
+    SDL_Window* dialogWindow = nullptr;
+    for (auto& kv : g_windows) {
+        if (kv.second && kv.second->window) {
+            dialogWindow = kv.second->window;
+            if (SDL_GetWindowFlags(dialogWindow) & SDL_WINDOW_INPUT_FOCUS) break;
+        }
+    }
+    if (folder) {
+        SDL_ShowOpenFolderDialog(callback, &state, dialogWindow, nullptr, false);
+    } else {
+        SDL_ShowOpenFileDialog(callback, &state, dialogWindow,
+                               pattern.empty() ? nullptr : &filter,
+                               pattern.empty() ? 0 : 1, nullptr, false);
+    }
+#if defined(__APPLE__)
+    auto dialogStart = std::chrono::steady_clock::now();
+    bool autoCancelRequested = false;
+    int autoCancelMs = 0;
+    if (const char* p = std::getenv("VOX_FILEDIALOG_TEST_CANCEL_MS")) autoCancelMs = std::atoi(p);
+    const char* autoPickPath = std::getenv("VOX_FILEDIALOG_TEST_PICK");
+    bool autoPickRequested = false;
+    bool autoPickOkRequested = false;
+#endif
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (state.done) return vox::String(state.path);
+        }
+#if defined(__APPLE__)
+        if (autoCancelMs > 0 && !autoCancelRequested &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - dialogStart).count() >= autoCancelMs) {
+            if (vox_macos_cancel_active_file_panel()) autoCancelRequested = true;
+        }
+        if (autoPickPath && *autoPickPath && !autoPickRequested &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - dialogStart).count() >= 500) {
+            if (vox_macos_pick_active_file_panel(autoPickPath, folder, 1)) autoPickRequested = true;
+        }
+        if (autoPickRequested && !autoPickOkRequested &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - dialogStart).count() >= 1200) {
+            if (vox_macos_pick_active_file_panel(autoPickPath, folder, 2)) autoPickOkRequested = true;
+        }
+#endif
+        SDL_PumpEvents();       // required by the Linux XDG portal backend
+        SDL_Delay(10);
+    }
 #endif
 }
 
@@ -2216,6 +2507,152 @@ inline void vox_window_set_titlebar_visible(int64_t handle, bool visible) {
 #endif
 }
 
+// The SDL3 macOS backend exposes its NSWindow through a window property. Use
+// the Objective-C runtime only through dlsym so ordinary C++ translation units
+// do not need Objective-C++ compilation or additional link flags.
+#if defined(__APPLE__)
+static void* vox_macos_objc_window(SDL_Window* window) {
+    if (!window) return nullptr;
+    SDL_PropertiesID props = SDL_GetWindowProperties(window);
+    if (!props) return nullptr;
+    return SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+}
+
+template <typename R, typename... Args>
+static R vox_macos_objc_send(void* obj, const char* selectorName, Args... args) {
+    using SelFn = void* (*)(const char*);
+    using MsgFn = R (*)(void*, void*, Args...);
+    static SelFn selFn = (SelFn)dlsym(RTLD_DEFAULT, "sel_registerName");
+    static MsgFn msgFn = (MsgFn)dlsym(RTLD_DEFAULT, "objc_msgSend");
+    if constexpr (std::is_void_v<R>) {
+        if (!obj || !selFn || !msgFn) return;
+        msgFn(obj, selFn(selectorName), args...);
+    } else {
+        if (!obj || !selFn || !msgFn) return R{};
+        return msgFn(obj, selFn(selectorName), args...);
+    }
+}
+
+static void* vox_macos_objc_class(const char* className) {
+    using ClassFn = void* (*)(const char*);
+    static ClassFn fn = (ClassFn)dlsym(RTLD_DEFAULT, "objc_getClass");
+    return fn ? fn(className) : nullptr;
+}
+
+static bool vox_macos_window_frame_size(SDL_Window* window, int* w, int* h) {
+    void* nsw = vox_macos_objc_window(window);
+    if (!nsw) return false;
+    struct VoxMacNSRect { double x; double y; double width; double height; };
+    VoxMacNSRect frame{};
+#if defined(__aarch64__)
+    frame = vox_macos_objc_send<VoxMacNSRect>(nsw, "frame");
+#else
+    using SelFn = void* (*)(const char*);
+    static SelFn selFn = (SelFn)dlsym(RTLD_DEFAULT, "sel_registerName");
+    // On x86_64 a 32-byte NSRect is returned through the hidden struct-return
+    // pointer by objc_msgSend_stret; calling plain objc_msgSend would crash.
+    using StretFn = void (*)(VoxMacNSRect*, void*, void*);
+    static StretFn stretFn = (StretFn)dlsym(RTLD_DEFAULT, "objc_msgSend_stret");
+    if (!selFn || !stretFn) return false;
+    stretFn(&frame, nsw, selFn("frame"));
+#endif
+    if (frame.width <= 0.0 || frame.height <= 0.0) return false;
+    *w = (int)std::lround(frame.width);
+    *h = (int)std::lround(frame.height);
+    return true;
+}
+
+inline int64_t vox_window_macos_frame_w(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second) return 0;
+    int w = 0, h = 0;
+    return vox_macos_window_frame_size(it->second->window, &w, &h) ? w : 0;
+}
+
+inline int64_t vox_window_macos_frame_h(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second) return 0;
+    int w = 0, h = 0;
+    return vox_macos_window_frame_size(it->second->window, &w, &h) ? h : 0;
+}
+
+static bool vox_macos_window_ignores_mouse(SDL_Window* window) {
+    void* nsw = vox_macos_objc_window(window);
+    if (!nsw) return false;
+    return vox_macos_objc_send<unsigned char>(nsw, "ignoresMouseEvents") != 0;
+}
+
+inline int64_t vox_window_macos_collection_behavior(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second) return 0;
+    void* nsw = vox_macos_objc_window(it->second->window);
+    return nsw ? (int64_t)vox_macos_objc_send<unsigned long>(nsw, "collectionBehavior") : 0;
+}
+
+inline int vox_window_macos_ignores_mouse(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second) return 0;
+    return vox_macos_window_ignores_mouse(it->second->window) ? 1 : 0;
+}
+
+inline int vox_macos_activation_policy() {
+    void* nsapp = vox_macos_objc_send<void*>(vox_macos_objc_class("NSApplication"), "sharedApplication");
+    return nsapp ? (int)vox_macos_objc_send<long>(nsapp, "activationPolicy") : -1;
+}
+
+static bool vox_macos_cancel_active_file_panel() {
+    void* nsapp = vox_macos_objc_send<void*>(vox_macos_objc_class("NSApplication"), "sharedApplication");
+    void* windows = vox_macos_objc_send<void*>(nsapp, "windows");
+    void* panelClass = vox_macos_objc_class("NSOpenPanel");
+    void* savePanelClass = vox_macos_objc_class("NSSavePanel");
+    if (!windows) return false;
+    unsigned long count = vox_macos_objc_send<unsigned long>(windows, "count");
+    for (unsigned long i = 0; i < count; ++i) {
+        void* win = vox_macos_objc_send<void*>(windows, "objectAtIndex:", i);
+        if (!win) continue;
+        bool isPanelClass = false;
+        if (panelClass) isPanelClass = vox_macos_objc_send<unsigned char>(win, "isKindOfClass:", panelClass) != 0;
+        if (!isPanelClass && savePanelClass) isPanelClass = vox_macos_objc_send<unsigned char>(win, "isKindOfClass:", savePanelClass) != 0;
+        if (isPanelClass) {
+            vox_macos_objc_send<void>(win, "cancel:", (void*)nullptr);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool vox_macos_pick_active_file_panel(const std::string& target, bool folder, int stage) {
+    void* nsapp = vox_macos_objc_send<void*>(vox_macos_objc_class("NSApplication"), "sharedApplication");
+    void* windows = vox_macos_objc_send<void*>(nsapp, "windows");
+    void* panelClass = vox_macos_objc_class("NSOpenPanel");
+    if (!windows || !panelClass) return false;
+    fs::path targetPath(target);
+    fs::path dirPath = folder ? targetPath : targetPath.parent_path();
+    std::string dirUtf8 = dirPath.string();
+    std::string nameUtf8 = targetPath.filename().string();
+    unsigned long count = vox_macos_objc_send<unsigned long>(windows, "count");
+    for (unsigned long i = 0; i < count; ++i) {
+        void* win = vox_macos_objc_send<void*>(windows, "objectAtIndex:", i);
+        if (!win) continue;
+        if (!vox_macos_objc_send<unsigned char>(win, "isKindOfClass:", panelClass)) continue;
+        if (stage == 2) {
+            vox_macos_objc_send<void>(win, "ok:", (void*)nullptr);
+            return true;
+        }
+        void* nsstrDir = vox_macos_objc_send<void*>(vox_macos_objc_class("NSString"), "stringWithUTF8String:", dirUtf8.c_str());
+        void* nsurlDir = vox_macos_objc_send<void*>(vox_macos_objc_class("NSURL"), "fileURLWithPath:", nsstrDir);
+        if (!nsurlDir) return false;
+        vox_macos_objc_send<void>(win, "setDirectoryURL:", nsurlDir);
+        if (!folder) {
+            void* nsstrName = vox_macos_objc_send<void*>(vox_macos_objc_class("NSString"), "stringWithUTF8String:", nameUtf8.c_str());
+            vox_macos_objc_send<void>(win, "setNameFieldStringValue:", nsstrName);
+        }
+        return true;
+    }
+    return false;
+}
+#endif
+
 inline void vox_window_set_always_on_top(int64_t handle, bool on) {
     auto it = g_windows.find(handle);
     if (it != g_windows.end() && it->second && it->second->window) {
@@ -2230,6 +2667,181 @@ inline void vox_window_set_opacity(int64_t handle, double opacity) {
     if (opacity > 1.0) opacity = 1.0;
     SDL_SetWindowOpacity(it->second->window, (float)opacity);
 }
+
+#if defined(__linux__)
+#include <dlfcn.h>
+namespace vox_x11_ext {
+    // Minimal Xlib ABI declarations. We load libX11/libXext with dlsym so the
+    // compiler does not need X11 development headers or extra link libraries.
+    struct ClientMessage {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void* display;
+        unsigned long window;
+        unsigned long message_type;
+        int format;
+        union { char b[20]; short s[10]; long l[5]; } data;
+    };
+    union Event {
+        int type;
+        ClientMessage xclient;
+        long pad[24];
+    };
+    typedef unsigned long (*InternAtomFn)(void*, const char*, int);
+    typedef int (*SendEventFn)(void*, unsigned long, int, long, Event*);
+    typedef int (*FlushFn)(void*);
+    typedef unsigned long (*DefaultRootWindowFn)(void*);
+    typedef int (*ShapeQueryFn)(void*, int*, int*);
+    typedef void (*ShapeRectanglesFn)(void*, unsigned long, int, int, int, void*, int, int, int);
+    typedef void (*ShapeMaskFn)(void*, unsigned long, int, int, int, unsigned long, int);
+    typedef int (*QueryTreeFn)(void*, unsigned long, unsigned long*, unsigned long*, unsigned long**, unsigned int*);
+    typedef int (*FreeFn)(void*);
+    typedef int (*TranslateCoordinatesFn)(void*, unsigned long, unsigned long, int, int, int*, int*, unsigned long*);
+    typedef int (*GetGeometryFn)(void*, unsigned long, unsigned long*, int*, int*, unsigned*, unsigned*, unsigned*, unsigned*);
+
+    struct X11Libs {
+        void* libX11 = nullptr;
+        void* libXext = nullptr;
+        InternAtomFn internAtom = nullptr;
+        SendEventFn sendEvent = nullptr;
+        FlushFn flush = nullptr;
+        DefaultRootWindowFn rootWindow = nullptr;
+        ShapeQueryFn shapeQuery = nullptr;
+        ShapeRectanglesFn shapeRectangles = nullptr;
+        ShapeMaskFn shapeMask = nullptr;
+        QueryTreeFn queryTree = nullptr;
+        FreeFn freeFn = nullptr;
+        TranslateCoordinatesFn translateCoordinates = nullptr;
+        GetGeometryFn getGeometry = nullptr;
+        bool loaded = false;
+        X11Libs() {
+            libX11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+            libXext = dlopen("libXext.so.6", RTLD_LAZY | RTLD_LOCAL);
+            if (libX11) {
+                internAtom = reinterpret_cast<InternAtomFn>(dlsym(libX11, "XInternAtom"));
+                sendEvent = reinterpret_cast<SendEventFn>(dlsym(libX11, "XSendEvent"));
+                flush = reinterpret_cast<FlushFn>(dlsym(libX11, "XFlush"));
+                rootWindow = reinterpret_cast<DefaultRootWindowFn>(dlsym(libX11, "XDefaultRootWindow"));
+                queryTree = reinterpret_cast<QueryTreeFn>(dlsym(libX11, "XQueryTree"));
+                freeFn = reinterpret_cast<FreeFn>(dlsym(libX11, "XFree"));
+                translateCoordinates = reinterpret_cast<TranslateCoordinatesFn>(dlsym(libX11, "XTranslateCoordinates"));
+                getGeometry = reinterpret_cast<GetGeometryFn>(dlsym(libX11, "XGetGeometry"));
+            }
+            if (libXext) {
+                shapeQuery = reinterpret_cast<ShapeQueryFn>(dlsym(libXext, "XShapeQueryExtension"));
+                shapeRectangles = reinterpret_cast<ShapeRectanglesFn>(dlsym(libXext, "XShapeCombineRectangles"));
+                shapeMask = reinterpret_cast<ShapeMaskFn>(dlsym(libXext, "XShapeCombineMask"));
+                int ev = 0, err = 0;
+                if (!shapeQuery || !shapeRectangles || !shapeMask || !libX11 || !shapeQuery) {
+                    shapeQuery = nullptr; shapeRectangles = nullptr; shapeMask = nullptr;
+                }
+            }
+            loaded = libX11 && internAtom && sendEvent && flush && rootWindow;
+        }
+    };
+    inline X11Libs& libs() { static X11Libs l; return l; }
+    inline bool get_target(SDL_Window* win, void*& display, unsigned long& xwindow) {
+        display = nullptr; xwindow = 0;
+        if (!win) return false;
+        SDL_PropertiesID props = SDL_GetWindowProperties(win);
+        display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+        xwindow = (unsigned long)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+        return display && xwindow;
+    }
+    inline bool get_window_root_position(SDL_Window* win, int& x, int& y) {
+        X11Libs& l = libs();
+        if (!l.translateCoordinates || !l.rootWindow) return false;
+        void* dpy = nullptr; unsigned long xwin = 0;
+        if (!get_target(win, dpy, xwin)) return false;
+        int rx = x, ry = y;
+        unsigned long child = 0;
+        if (!l.translateCoordinates(dpy, xwin, l.rootWindow(dpy), 0, 0, &rx, &ry, &child)) return false;
+        x = rx;
+        y = ry;
+        return true;
+    }
+    inline bool get_window_geometry(SDL_Window* win, int& x, int& y, int& w, int& h) {
+        X11Libs& l = libs();
+        if (!l.getGeometry) return false;
+        void* dpy = nullptr; unsigned long xwin = 0;
+        if (!get_target(win, dpy, xwin)) return false;
+        unsigned long root = 0;
+        int gx = 0, gy = 0;
+        unsigned int gw = 0, gh = 0, border = 0, depth = 0;
+        if (!l.getGeometry(dpy, xwin, &root, &gx, &gy, &gw, &gh, &border, &depth)) return false;
+        if (!get_window_root_position(win, x, y)) return false;
+        w = (int)gw;
+        h = (int)gh;
+        return true;
+    }
+    inline void set_net_wm_state(SDL_Window* win, bool on) {
+        X11Libs& l = libs();
+        if (!l.loaded) return;
+        void* dpy = nullptr; unsigned long xwin = 0;
+        if (!get_target(win, dpy, xwin)) return;
+        unsigned long wmState = l.internAtom(dpy, "_NET_WM_STATE", 0);
+        unsigned long skipTask = l.internAtom(dpy, "_NET_WM_STATE_SKIP_TASKBAR", 0);
+        unsigned long skipPager = l.internAtom(dpy, "_NET_WM_STATE_SKIP_PAGER", 0);
+        if (!wmState || !skipTask) return;
+        Event ev{};
+        ev.xclient.type = 33; // ClientMessage
+        ev.xclient.window = xwin;
+        ev.xclient.message_type = wmState;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = on ? 1 : 0; // _NET_WM_STATE_ADD / REMOVE
+        ev.xclient.data.l[1] = skipTask;
+        ev.xclient.data.l[2] = skipPager;
+        ev.xclient.data.l[3] = 1;          // source indication: application
+        l.sendEvent(dpy, l.rootWindow(dpy), 0, 0x180000L, &ev);
+        l.flush(dpy);
+    }
+    inline bool shape_available(SDL_Window* win) {
+        X11Libs& l = libs();
+        if (!l.shapeQuery || !l.shapeRectangles || !l.shapeMask) return false;
+        void* dpy = nullptr; unsigned long xwin = 0;
+        if (!get_target(win, dpy, xwin)) return false;
+        int ev = 0, err = 0;
+        return l.shapeQuery(dpy, &ev, &err) != 0;
+    }
+    inline void set_click_through(SDL_Window* win, bool through) {
+        X11Libs& l = libs();
+        if (!shape_available(win)) return;
+        void* dpy = nullptr; unsigned long xwin = 0;
+        get_target(win, dpy, xwin);
+        // On reparenting window managers the SDL client window sits inside a
+        // WM frame. Apply the input shape to that frame too so the title bar
+        // does not keep swallowing clicks meant for windows underneath.
+        unsigned long ancestors[16] = {};
+        int nancestors = 0;
+        unsigned long child = xwin;
+        for (int depth = 0; depth < 16 && l.queryTree && l.freeFn; ++depth) {
+            unsigned long root = 0, parent = 0;
+            unsigned long* children = nullptr;
+            unsigned int nchildren = 0;
+            if (!l.queryTree(dpy, child, &root, &parent, &children, &nchildren)) break;
+            if (children) l.freeFn(children);
+            if (!parent || parent == root) break;
+            ancestors[nancestors++] = parent;
+            child = parent;
+        }
+        if (through) {
+            // An empty input shape lets pointer events pass to whatever is below.
+            l.shapeRectangles(dpy, xwin, 2 /*ShapeInput*/, 0, 0, nullptr, 0,
+                              0 /*ShapeSet*/, 0 /*Unsorted*/);
+            for (int i = 0; i < nancestors; ++i)
+                l.shapeRectangles(dpy, ancestors[i], 2, 0, 0, nullptr, 0, 0, 0);
+        } else {
+            // Pixmap None removes the custom shape and restores the default
+            // full-window input region.
+            l.shapeMask(dpy, xwin, 2 /*ShapeInput*/, 0, 0, 0 /*None*/, 0 /*ShapeSet*/);
+            for (int i = 0; i < nancestors; ++i)
+                l.shapeMask(dpy, ancestors[i], 2, 0, 0, 0, 0);
+        }
+        l.flush(dpy);
+    }
+}
+#endif
 
 inline void vox_window_set_skip_taskbar(int64_t handle, bool skip) {
     auto it = g_windows.find(handle);
@@ -2246,6 +2858,22 @@ inline void vox_window_set_skip_taskbar(int64_t handle, bool skip) {
     //  tool window /
     ShowWindow(hwnd, SW_HIDE);
     ShowWindow(hwnd, SW_SHOW);
+#elif defined(__linux__)
+    vox_x11_ext::set_net_wm_state(it->second->window, skip);
+#elif defined(__APPLE__)
+    void* nsw = vox_macos_objc_window(it->second->window);
+    if (nsw) {
+        unsigned long behavior = vox_macos_objc_send<unsigned long>(nsw, "collectionBehavior");
+        const unsigned long skipBits = (1UL << 3) | (1UL << 6); // Transient | IgnoresCycle
+        behavior = skip ? (behavior | skipBits) : (behavior & ~skipBits);
+        vox_macos_objc_send<void>(nsw, "setCollectionBehavior:", behavior);
+    }
+    void* nsapp = vox_macos_objc_send<void*>(vox_macos_objc_class("NSApplication"), "sharedApplication");
+    if (nsapp) {
+        // Accessory removes the Dock icon/menu while the window itself remains
+        // visible; Regular restores the normal application policy.
+        vox_macos_objc_send<void>(nsapp, "setActivationPolicy:", skip ? 1L : 0L);
+    }
 #else
     (void)skip;
 #endif
@@ -2263,6 +2891,13 @@ inline void vox_window_set_click_through(int64_t handle, bool through) {
     if (through) ex |= (WS_EX_LAYERED | WS_EX_TRANSPARENT);
     else         ex &= ~(WS_EX_LAYERED | WS_EX_TRANSPARENT);
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+#elif defined(__linux__)
+    vox_x11_ext::set_click_through(it->second->window, through);
+#elif defined(__APPLE__)
+    void* nsw = vox_macos_objc_window(it->second->window);
+    if (nsw) {
+        vox_macos_objc_send<void>(nsw, "setIgnoresMouseEvents:", (unsigned char)(through ? 1 : 0));
+    }
 #else
     (void)through;
 #endif
@@ -2306,6 +2941,59 @@ inline void vox_window_fill(int64_t handle, int r, int g, int b, int a) {
                      ((uint32_t)(uint8_t)r);
 
     std::fill(inst->bufferPixels.begin(), inst->bufferPixels.end(), color);
+}
+
+// Raw pixel access for the CPU frame buffer. Pixel layout is 0xAABBGGRR
+// (red in the low byte), matching the internal RGBA32 buffer.
+inline uint32_t vox_window_get_pixel(int64_t handle, int x, int y) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second) return 0;
+    const VoxWinInstance* inst = it->second;
+    if (x < 0 || y < 0 || x >= inst->width || y >= inst->height) return 0;
+    return inst->bufferPixels[(size_t)y * (size_t)inst->width + (size_t)x];
+}
+
+inline void vox_window_set_pixel(int64_t handle, int x, int y, int r, int g, int b, int a) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second) return;
+    VoxWinInstance* inst = it->second;
+    if (x < 0 || y < 0 || x >= inst->width || y >= inst->height) return;
+    inst->bufferPixels[(size_t)y * (size_t)inst->width + (size_t)x] =
+        ((uint32_t)(uint8_t)a << 24) | ((uint32_t)(uint8_t)b << 16) |
+        ((uint32_t)(uint8_t)g << 8) | (uint32_t)(uint8_t)r;
+}
+
+inline vox::List<uint32_t> vox_window_get_pixels(int64_t handle) {
+    vox::List<uint32_t> out;
+    auto it = g_windows.find(handle);
+    if (it != g_windows.end() && it->second) out._data = it->second->bufferPixels;
+    return out;
+}
+
+inline bool vox_window_set_pixels(int64_t handle, vox::List<uint32_t> pixels) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second) return false;
+    VoxWinInstance* inst = it->second;
+    if (pixels._data.size() != (size_t)inst->width * (size_t)inst->height) return false;
+    inst->bufferPixels = pixels._data;
+    return true;
+}
+
+// Native OS window handle: HWND on Windows, NSWindow* on macOS, 0 on other platforms.
+inline int64_t vox_window_get_native_handle(int64_t handle) {
+    auto it = g_windows.find(handle);
+    if (it == g_windows.end() || !it->second || !it->second->window) return 0;
+#if defined(_WIN32)
+    return (int64_t)(intptr_t)SDL_GetPointerProperty(
+        SDL_GetWindowProperties(it->second->window),
+        SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+#elif defined(__APPLE__)
+    return (int64_t)(intptr_t)SDL_GetPointerProperty(
+        SDL_GetWindowProperties(it->second->window),
+        SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+#else
+    return 0;
+#endif
 }
 
 inline void vox_window_update(int64_t handle) {
@@ -2843,6 +3531,43 @@ inline int vox_image_get_width(int64_t handle) {
 inline int vox_image_get_height(int64_t handle) {
 	auto it = g_images.find(handle);
 	return (it != g_images.end() && it->second) ? it->second->height : 0;
+}
+
+// Raw pixel access for CPU images. Each uint32 is 0xAABBGGRR.
+inline uint32_t vox_image_get_pixel(int64_t handle, int x, int y) {
+    auto it = g_images.find(handle);
+    if (it == g_images.end() || !it->second) return 0;
+    const VoxImageInstance* img = it->second;
+    if (x < 0 || y < 0 || x >= img->width || y >= img->height) return 0;
+    return img->pixels[(size_t)y * (size_t)img->width + (size_t)x];
+}
+
+inline void vox_image_set_pixel(int64_t handle, int x, int y, int r, int g, int b, int a) {
+    auto it = g_images.find(handle);
+    if (it == g_images.end() || !it->second) return;
+    VoxImageInstance* img = it->second;
+    if (x < 0 || y < 0 || x >= img->width || y >= img->height) return;
+    img->pixels[(size_t)y * (size_t)img->width + (size_t)x] =
+        ((uint32_t)(uint8_t)a << 24) | ((uint32_t)(uint8_t)b << 16) |
+        ((uint32_t)(uint8_t)g << 8) | (uint32_t)(uint8_t)r;
+    vox_image_build_mips(img);
+}
+
+inline vox::List<uint32_t> vox_image_get_pixels(int64_t handle) {
+    vox::List<uint32_t> out;
+    auto it = g_images.find(handle);
+    if (it != g_images.end() && it->second) out._data = it->second->pixels;
+    return out;
+}
+
+inline bool vox_image_set_pixels(int64_t handle, vox::List<uint32_t> pixels) {
+    auto it = g_images.find(handle);
+    if (it == g_images.end() || !it->second) return false;
+    VoxImageInstance* img = it->second;
+    if (pixels._data.size() != (size_t)img->width * (size_t)img->height) return false;
+    img->pixels = pixels._data;
+    vox_image_build_mips(img);
+    return true;
 }
 
 inline void vox_image_destroy(int64_t handle) {
@@ -3503,6 +4228,16 @@ inline int vox_svg_get_height(int64_t handle) {
 	return (it != g_svgs.end() && it->second) ? (int)it->second->viewHeight : 0;
 }
 
+inline vox::String vox_svg_get_raw_xml(int64_t handle) {
+    auto it = g_svgs.find(handle);
+    return (it != g_svgs.end() && it->second) ? vox::String(it->second->rawXml) : vox::String();
+}
+
+inline int vox_svg_get_element_count(int64_t handle) {
+    auto it = g_svgs.find(handle);
+    return (it != g_svgs.end() && it->second) ? (int)it->second->elements.size() : 0;
+}
+
 inline void vox_svg_destroy(int64_t handle) {
 	auto it = g_svgs.find(handle);
 	if (it != g_svgs.end()) {
@@ -4115,6 +4850,53 @@ inline void vox_sound_stop(int64_t handle) {
 }
 inline void vox_sound_destroy(int64_t handle) { vox_audio_destroy_impl(g_sounds, handle); }
 
+inline double vox_audio_duration_impl(VoxAudioInstance* a) {
+    if (!a || a->sampleRate <= 0) return 0.0;
+    return (double)(a->pcm.size() / 2) / (double)a->sampleRate;
+}
+inline int64_t vox_audio_frame_count_impl(VoxAudioInstance* a) {
+    return a ? (int64_t)(a->pcm.size() / 2) : 0;
+}
+inline int vox_audio_get_sample_rate(VoxAudioInstance* a) {
+    return a ? a->sampleRate : 0;
+}
+inline int vox_audio_get_channels(VoxAudioInstance* a) {
+    return a ? 2 : 0;
+}
+inline vox::List<float> vox_audio_get_samples_impl(VoxAudioInstance* a) {
+    vox::List<float> out;
+    if (a) out._data = a->pcm;
+    return out;
+}
+inline int vox_audio_get_volume_impl(VoxAudioInstance* a) {
+    if (!a) return 0;
+    return (int)std::lround(a->gain.load() * 100.0f);
+}
+inline bool vox_audio_is_playing_impl(VoxAudioInstance* a) {
+    return a && a->playing.load() && !a->paused.load();
+}
+inline bool vox_audio_is_paused_impl(VoxAudioInstance* a) {
+    return a && a->playing.load() && a->paused.load();
+}
+
+inline double vox_music_get_duration(int64_t h) { auto it=g_musics.find(h); return it==g_musics.end()?0.0:vox_audio_duration_impl(it->second); }
+inline int64_t vox_music_get_frame_count(int64_t h) { auto it=g_musics.find(h); return it==g_musics.end()?0:vox_audio_frame_count_impl(it->second); }
+inline int vox_music_get_sample_rate(int64_t h) { auto it=g_musics.find(h); return it==g_musics.end()?0:vox_audio_get_sample_rate(it->second); }
+inline int vox_music_get_channels(int64_t h) { auto it=g_musics.find(h); return it==g_musics.end()?0:vox_audio_get_channels(it->second); }
+inline int vox_music_get_volume(int64_t h) { auto it=g_musics.find(h); return it==g_musics.end()?0:vox_audio_get_volume_impl(it->second); }
+inline bool vox_music_is_playing(int64_t h) { auto it=g_musics.find(h); return it!=g_musics.end() && vox_audio_is_playing_impl(it->second); }
+inline bool vox_music_is_paused(int64_t h) { auto it=g_musics.find(h); return it!=g_musics.end() && vox_audio_is_paused_impl(it->second); }
+inline vox::List<float> vox_music_get_samples(int64_t h) { auto it=g_musics.find(h); return it==g_musics.end()?vox::List<float>():vox_audio_get_samples_impl(it->second); }
+
+inline double vox_sound_get_duration(int64_t h) { auto it=g_sounds.find(h); return it==g_sounds.end()?0.0:vox_audio_duration_impl(it->second); }
+inline int64_t vox_sound_get_frame_count(int64_t h) { auto it=g_sounds.find(h); return it==g_sounds.end()?0:vox_audio_frame_count_impl(it->second); }
+inline int vox_sound_get_sample_rate(int64_t h) { auto it=g_sounds.find(h); return it==g_sounds.end()?0:vox_audio_get_sample_rate(it->second); }
+inline int vox_sound_get_channels(int64_t h) { auto it=g_sounds.find(h); return it==g_sounds.end()?0:vox_audio_get_channels(it->second); }
+inline int vox_sound_get_volume(int64_t h) { auto it=g_sounds.find(h); return it==g_sounds.end()?0:vox_audio_get_volume_impl(it->second); }
+inline bool vox_sound_is_playing(int64_t h) { auto it=g_sounds.find(h); return it!=g_sounds.end() && vox_audio_is_playing_impl(it->second); }
+inline vox::List<float> vox_sound_get_samples(int64_t h) { auto it=g_sounds.find(h); return it==g_sounds.end()?vox::List<float>():vox_audio_get_samples_impl(it->second); }
+inline void vox_sound_set_volume(int64_t h, int volume) { auto it=g_sounds.find(h); if(it!=g_sounds.end()) vox_audio_set_volume_impl(it->second, volume); }
+
 // =========================================================================
 // =================  (FreeType ) =================
 // =========================================================================
@@ -4179,6 +4961,10 @@ static inline std::string vox_find_system_font(const std::string& requestedName,
 	if (requestedName.find("Arial") != std::string::npos) {
 		return "/System/Library/Fonts/Helvetica.ttc";
 	}
+	// `Font()` starts with the empty/System name; macOS still needs a concrete
+	// font file. PingFang is present on supported macOS versions and covers
+	// both CJK and Latin text.
+	return "/System/Library/Fonts/PingFang.ttc";
 #elif defined(__ANDROID__)
 	return "/system/fonts/NotoSansCJK-Regular.ttc"; // Android 
 #elif defined(__linux__)
@@ -5176,5 +5962,49 @@ inline double vox_video_get_speed(int64_t handle) {
     auto it = g_videos.find(handle);
     if (it == g_videos.end() || !it->second) return 1.0;
     return (double)it->second->speed.load();
+}
+
+inline double vox_video_get_duration(int64_t handle) {
+    auto it = g_videos.find(handle);
+    return (it != g_videos.end() && it->second) ? it->second->duration : 0.0;
+}
+
+inline double vox_video_get_fps(int64_t handle) {
+    auto it = g_videos.find(handle);
+    return (it != g_videos.end() && it->second) ? it->second->fps : 0.0;
+}
+
+inline bool vox_video_get_loop(int64_t handle) {
+    auto it = g_videos.find(handle);
+    return (it != g_videos.end() && it->second) ? it->second->isLoop.load() : false;
+}
+
+inline void vox_video_set_loop(int64_t handle, bool loop) {
+    auto it = g_videos.find(handle);
+    if (it != g_videos.end() && it->second) it->second->isLoop.store(loop);
+}
+
+// Copy the current front frame into a new Image handle. Returns 0 before the
+// first frame is ready.
+inline int64_t vox_video_get_frame_image(int64_t handle) {
+    auto it = g_videos.find(handle);
+    if (it == g_videos.end() || !it->second) return 0;
+    VoxVideoInstance* vid = it->second;
+    if (vid->width <= 0 || vid->height <= 0) return 0;
+    std::vector<uint32_t> frame;
+    {
+        std::lock_guard<std::mutex> lock(vid->bufferMutex);
+        frame = vid->frontBuffer;
+    }
+    const size_t expected = (size_t)vid->width * (size_t)vid->height;
+    if (frame.size() != expected) return 0;
+    VoxImageInstance* img = new VoxImageInstance();
+    img->width = vid->width;
+    img->height = vid->height;
+    img->pixels = std::move(frame);
+    vox_image_build_mips(img);
+    int64_t id = g_imgIdCounter++;
+    g_images[id] = img;
+    return id;
 }
 #endif // VOX_WINDOW_FOR_H

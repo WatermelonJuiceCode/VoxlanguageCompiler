@@ -45,6 +45,7 @@ extern {
     int64 vox_mutex_create();
     void  vox_mutex_lock(int64 h);
     void  vox_mutex_unlock(int64 h);
+    bool  vox_mutex_try_lock(int64 h);
 }
 
 /-
@@ -106,6 +107,11 @@ class Mutex {
     释放锁。
     -/
     public void unlock() { vox_mutex_unlock(self._h); }
+    /-
+    Tries to acquire the lock without blocking. Returns true when it acquired.
+    尝试获取锁但不阻塞；成功拿到返回 true，否则立即返回 false。
+    -/
+    public bool tryLock() { return vox_mutex_try_lock(self._h); }
 }
 
 // ============ 顶层接口 ============

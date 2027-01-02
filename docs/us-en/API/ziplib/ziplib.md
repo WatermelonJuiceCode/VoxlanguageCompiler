@@ -29,7 +29,7 @@ with (writer) {
 ziplib.Zip reader = new ziplib.Zip(zipFile);
 with (reader) {
     foreach (ziplib.ZipEntry e; e in reader.list()) {
-        Debug.log(e.path, string(e.size()));
+        Debug.log(e.path, string(e.size));
     }
     Debug.log("text:", reader.readText("readme.txt"));
 }
@@ -105,7 +105,7 @@ if (z.contains("config.ini")) {
 }
 ```
 
-For a missing entry, `readText` / `readBytes` throw `FileNotFoundException`, `get` returns `null`, and `contains` returns `false`. Give `extract` a destination **with a parent directory** (for example `out/config.ini`): the current implementation uses the destination's parent as the zip-slip root, and a bare file name may be rejected.
+For a missing entry, `readText` / `readBytes` throw `FileNotFoundException`, `get` returns `null`, and `contains` returns `false`. `extract` accepts a bare file name such as `out.txt` as well as a path with directories; missing parent directories are created automatically.
 
 ## 5. Writing
 
@@ -152,11 +152,11 @@ Read mode also supports resources bundled into the executable: if the `File` pas
 
 1. **A writer must be closed**: `"w"` mode writes the file on close; without `with` or `_del_()` you get an incomplete archive or no file at all.
 2. **Existing files are overwritten**: closing `new Zip(File, "w")` replaces the destination file with the new archive.
-3. **`extract` needs a real parent path**: passing just `"out.txt"` may fail the zip-slip check; prefer `"out/out.txt"` or `extractAll`.
+3. **`extract` creates missing parent directories**: `dest` can be a bare file name such as `"out.txt"` or a path with directories.
 4. **Readers cannot write**: reading and writing are separate modes, and you cannot edit an archive in place. Rebuild it instead.
 5. **`readText` assumes UTF-8**: use `readBytes()` for binary entries; do not read images or ciphertext as text.
 6. **`get()` can return `null`**: check before using the result, or use `contains()` first.
 7. **Zip-slip protection**: `extract` / `extractAll` refuse entries that would escape the destination directory (for example paths containing `../`).
 8. **Entry time**: `mtime` comes from miniz; its time zone and precision depend on the archive. Do not use it for precise time arithmetic.
-9. **No compression-level option**: all writes use the default compression; you cannot select store mode or a custom level.
+9. **Compression level**: call `setCompressionLevel(level)` to choose the level for later entries; `-1` is default, `0` is store, and `1..9` are deflate levels. Writer mode only.
 10. **Use one archive per thread**: do not read and write the same `Zip` from multiple threads at once; open a separate archive per thread when you need concurrency.

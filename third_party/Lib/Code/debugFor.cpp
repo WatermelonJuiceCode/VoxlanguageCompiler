@@ -169,14 +169,21 @@ public:
     LogWriter(const LogWriter&) = delete;
     LogWriter& operator=(const LogWriter&) = delete;
 
-    void open(const std::string& path, bool append){
+    bool open(const std::string& path, bool append){
         close();
         std::lock_guard<std::mutex> lk(_mtx);
         _path = path;
+        _file.clear();
         _file.open(path, append ? std::ios::app : std::ios::trunc);
-        if (!_file.is_open()) return;
+        if (!_file.is_open()) return false;
         _running = true;
         _worker = std::thread([this] { run(); });
+        return true;
+    }
+
+    bool isOpen(){
+        std::lock_guard<std::mutex> lk(_mtx);
+        return _file.is_open();
     }
 
     void write(const std::string& line){
@@ -239,13 +246,23 @@ private:
 };
 
 LogWriter g_logWriter;
+std::atomic<int64_t> g_logPassCount{0};
+std::atomic<int64_t> g_logFailCount{0};
 
 } // namespace
 
 // ---------- 暴露给 Vox ----------
-inline void vox_log_open(vox::String path, bool append){
-    g_logWriter.open(path.raw(), append);
+inline bool vox_log_open(vox::String path, bool append){
+    return g_logWriter.open(path.raw(), append);
 }
+inline bool vox_log_is_open(){
+    return g_logWriter.isOpen();
+}
+inline void vox_log_count_pass(){ g_logPassCount.fetch_add(1); }
+inline void vox_log_count_fail(){ g_logFailCount.fetch_add(1); }
+inline int64_t vox_log_pass_count(){ return g_logPassCount.load(); }
+inline int64_t vox_log_fail_count(){ return g_logFailCount.load(); }
+inline void vox_log_reset_counts(){ g_logPassCount.store(0); g_logFailCount.store(0); }
 inline void vox_log_write(vox::String line){
     g_logWriter.write(line.raw());
 }
@@ -347,16 +364,28 @@ inline int64_t vox_mutex_create(){
     return (int64_t)g_mutexes.size() - 1;
 }
 
-inline void vox_mutex_lock(int64_t h){
+inline std::shared_ptr<std::mutex> vox_mutex_lookup(int64_t h){
     std::lock_guard<std::mutex> lk(g_mutexesMtx);
-    if (h < 0 || h >= (int64_t)g_mutexes.size()) return;
-    g_mutexes[h]->lock();
+    if (h < 0 || h >= (int64_t)g_mutexes.size()) return nullptr;
+    return g_mutexes[h];
+}
+
+inline void vox_mutex_lock(int64_t h){
+    // Do not hold the global table mutex while blocking on a user mutex:
+    // another thread must be able to unlock (and look up) the same mutex.
+    auto m = vox_mutex_lookup(h);
+    if (m) m->lock();
 }
 
 inline void vox_mutex_unlock(int64_t h){
-    std::lock_guard<std::mutex> lk(g_mutexesMtx);
-    if (h < 0 || h >= (int64_t)g_mutexes.size()) return;
-    g_mutexes[h]->unlock();
+    auto m = vox_mutex_lookup(h);
+    if (m) m->unlock();
+}
+
+inline bool vox_mutex_try_lock(int64_t h){
+    auto m = vox_mutex_lookup(h);
+    if (!m) return false;
+    return m->try_lock();
 }
 
 

@@ -72,6 +72,8 @@ Use `bodyBytes()` for images, archives and other non-text responses; text respon
 | `post(string url, string body, string contentType = "application/x-www-form-urlencoded")` | Text POST |
 | `postJson(string url, string jsonBody)` | POST with `Content-Type: application/json` |
 | `postWith(string url, string body, Dict<string, string> headers)` | POST with custom headers |
+| `postMultipart(string url, MultipartForm form)` | multipart/form-data POST with text fields and binary files |
+| `postMultipartWith(string url, MultipartForm form, Dict<string, string> headers)` | multipart POST with extra headers |
 | `request(string method, string url, string body, Dict<string, string> headers)` | Any method |
 | `put(string url, string body, string contentType = "application/json")` | PUT |
 | `patch(string url, string body, string contentType = "application/json")` | PATCH |
@@ -98,6 +100,37 @@ h.add("Authorization", urllib.bearerAuth("my-token"));
 h.add("Accept", "application/json");
 urllib.Response r = urllib.getWith("https://api.example.com/me", h);
 ```
+
+### 3.1 multipart/form-data Uploads
+
+```vox
+urllib.MultipartForm form = new urllib.MultipartForm();
+form.addField("name", "alice");
+form.addFile("avatar", "avatar.png", pngBytes, "image/png");
+
+Dict<string, string> headers = {};
+headers.add("Authorization", urllib.bearerAuth("my-token"));
+urllib.Response r = urllib.postMultipartWith("https://example.com/upload", form, headers);
+if (r.isOk()) { Debug.log(r.body); }
+r.del();
+```
+
+| Member / Function | Description |
+|---|---|
+| `new urllib.MultipartForm()` | Create a form with a process-unique generated boundary |
+| `new urllib.MultipartForm(string boundary)` | Use a custom boundary (non-empty, no newlines) |
+| `form.addField(string name, string value)` | Add a text field |
+| `form.addFile(string name, string fileName, List<int> data, string contentType="application/octet-stream")` | Add a binary file field |
+| `form.body()` | Complete multipart body including the closing boundary |
+| `form.contentType()` | `Content-Type` header value including the boundary |
+| `form.boundary()` / `form.partCount()` | Read the boundary / number of parts |
+| `postMultipart(url, form)` | Send the multipart POST |
+| `postMultipartWith(url, form, headers)` | Send the multipart POST with extra headers |
+
+- `addFile` takes raw bytes, typically `file.readBytes()`; the filename is passed separately.
+- Double quotes and backslashes in field/file names are escaped automatically; newlines in those names or the content type raise `ValueException`.
+- The entire form body is held in memory; account for memory use with large files.
+- Only a synchronous upload is provided; there is no streaming upload or progress callback.
 
 ## 4. URL and Encoding Helpers
 
@@ -164,5 +197,5 @@ These settings are module-level global state and apply to all later requests, so
 6. **Two different `del`s**: `urllib.del(url)` sends a DELETE request, while `response.del()` frees a handle.
 7. **Timeouts are in seconds**: `setTimeout(1, 2)` means 1 second to connect and 2 seconds to read, not milliseconds.
 8. **Header lookup is case-insensitive**, but the keys in the `headers` dictionary are determined by the backend. Use `contentType()` / `location()` or normalize keys yourself when you need stable names.
-9. **HTTP/HTTPS only**: there is no cookie session, WebSocket, streaming download or file upload. For large files, read `bodyBytes()` and write it yourself.
+9. **HTTP/HTTPS only**: there is no cookie session, WebSocket or streaming download. File uploads use `MultipartForm` + `postMultipart` / `postMultipartWith` (the whole body is kept in memory); for large downloads read `bodyBytes()` and write it yourself.
 10. **Repeated query keys**: use the `FinalList<FinalList<string>>` overload for `tag=a&tag=b`; a `Dict` cannot represent duplicate keys.

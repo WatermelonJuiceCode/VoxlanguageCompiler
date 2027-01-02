@@ -11,7 +11,7 @@ Lib/Code/lua/
 Lib/Code/vendor/lua/
 ├─ include/      # Lua 5.4 headers
 ├─ src/          # Lua 5.4 sources (for rebuilding the static library)
-└─ lib/liblua.a  # current Windows/MinGW build
+└─ lib/liblua.a  # Windows/MinGW build; Linux/macOS use vendor/cross/<target>/lib/liblua.a
 ```
 
 > This is a third-party-style integration: the compiler has no special Lua logic; `Code.lua` is just a normal Vox module plus a C++ binding.
@@ -203,7 +203,7 @@ The state remains usable afterwards.
 1. **Arguments are strings for now**: `callInt` converts a Lua integer result; arguments are strings, so Lua should call `tonumber` when needed.
 2. **Table access is field-level**: there is no full lupa-style table proxy, iteration or metatable object.
 3. **Coroutines/threads**: a Lua state is not thread-safe; do not share one `LuaState` across threads.
-4. **Static library platform**: `vendor/lua/lib/liblua.a` is a Windows/MinGW build; rebuild the Lua sources for other platforms.
+4. **Static library platform**: `vendor/lua/lib/liblua.a` is a Windows/MinGW build; Linux and macOS targets use `vendor/cross/linux/lib/liblua.a` and `vendor/cross/macos/lib/liblua.a` respectively (built from the same Lua 5.4 sources and tested).
 5. **`eval` is an expression**: `evalString("1 + 2")` works; `evalString("x = 1")` does not — use `exec`.
 
 ## Example: Lua Plugin Script

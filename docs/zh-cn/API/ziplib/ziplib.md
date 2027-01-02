@@ -29,7 +29,7 @@ with (writer) {
 ziplib.Zip reader = new ziplib.Zip(zipFile);
 with (reader) {
     foreach (ziplib.ZipEntry e; e in reader.list()) {
-        Debug.log(e.path, string(e.size()));
+        Debug.log(e.path, string(e.size));
     }
     Debug.log("text:", reader.readText("readme.txt"));
 }
@@ -105,7 +105,7 @@ if (z.contains("config.ini")) {
 }
 ```
 
-读取不存在的条目时，`readText` / `readBytes` 会抛 `FileNotFoundException`，`get` 返回 `null`，`contains` 返回 `false`。单条 `extract` 的目标请给**带父目录的路径**（例如 `out/config.ini`）：当前实现会用 `dest` 的父目录做 zip-slip 校验，只写一个裸文件名可能被拒绝。
+读取不存在的条目时，`readText` / `readBytes` 会抛 `FileNotFoundException`，`get` 返回 `null`，`contains` 返回 `false`。单条 `extract` 可以直接给裸文件名（例如 `out.txt`），也可以给带目录的路径；目标父目录不存在时会自动创建。
 
 ## 5. 写入
 
@@ -114,6 +114,7 @@ if (z.contains("config.ini")) {
 | `writeText(string archivePath, string content)` | 写入文本条目 |
 | `writeBytes(string archivePath, List<byte> data)` | 写入字节条目 |
 | `addFile(File src, string archivePath)` | 把磁盘文件加入归档 |
+| `setCompressionLevel(int level)` | 设置后续写入的压缩等级：`-1` 默认、`0` 存储、`1..9` deflate 等级；仅写入模式可用，非法值抛 `ArgumentException` |
 
 ```vox
 ziplib.Zip w = new ziplib.Zip(new File("out.zip"), "w");
@@ -129,6 +130,7 @@ with (w) {
 - 写入模式下 `list()`、`readText()`、`readBytes()`、`extract()` 都不可用；`contains()` 返回 `false`，`get()` 返回 `null`。
 - 归档内容在内存中累积，`_del_()`（或 `with` 结束）时才一次性写入磁盘；程序异常退出会丢失未关闭的写入。
 - 模块没有删除或替换条目的接口；需要删改时只能新建归档，把保留的条目重新写进去。
+- `setCompressionLevel` 只影响调用之后写入的条目；例如 `setCompressionLevel(0)` 可做不压缩的 store 归档。
 
 ## 6. 内存归档与资源保护
 
@@ -152,11 +154,11 @@ with (assets) {
 
 1. **写入必须关闭**：`"w"` 模式关闭时才真正写文件；忘记 `with` / `_del_()` 会得到一个不完整或根本不存在的 ZIP。
 2. **会覆盖同名文件**：`new Zip(File, "w")` 关闭时用新归档覆盖目标路径，原文件内容不会保留。
-3. **`extract` 的 dest 要有父目录**：只传 `"out.txt"` 可能触发 zip-slip 校验失败；写成 `"out/out.txt"` 这类带目录的路径更稳妥。
+3. **`extract` 目标目录会自动创建**：`dest` 可以是裸文件名（例如 `"out.txt"`）或带目录的路径，不存在的父目录会自动创建。
 4. **只读归档不能写**：写入和读取是两种模式，不能边读边改；要修改就新建一个归档重新写入。
 5. **`readText` 按 UTF-8 解码**：二进制条目请用 `readBytes()`，不要把图片、密文当文本读取。
 6. **`get()` 可能返回 `null`**：用之前先判断，或改用 `contains()`。
 7. **zip-slip 防护**：`extract` / `extractAll` 会拒绝解压到目标目录之外的条目（如包含 `../` 的路径）。
 8. **条目时间**：`mtime` 由 miniz 提供，具体时区和精度取决于归档；不要用它做精确时间计算。
-9. **没有压缩级别选项**：当前接口统一使用默认压缩，不能选择存储（store）或指定压缩等级。
+9. **压缩级别**：通过 `setCompressionLevel(level)` 选择后续条目的压缩等级；`-1` 是默认、`0` 是存储（store）、`1..9` 是 deflate 等级。只能在 `"w"` 模式下调用。
 10. **同一归档请顺序使用**：不要多个线程同时读写同一个 `Zip`；需要并发时每个线程各开各的归档。

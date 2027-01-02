@@ -37,6 +37,10 @@ Debug.log("rangeDouble = ", fresh.rangeDouble(0.0, 1.0));
 | `nextDouble()` | `[0, 1)` 的 `double`，23 位精度 |
 | `nextDoubleClosed()` | `[0, 1]` 的 `double`，两端都可能取到 |
 | `rangeDouble(double lo, double hi)` | `[lo, hi)` 的 `double`；`hi <= lo` 时返回 `lo` |
+| `chance(double probability)` | 以给定概率返回 `true`；`<= 0` 恒 false，`>= 1` 恒 true |
+| `weightedIndex(List<double> weights)` | 按权重比例返回下标；空列表/全零权重返回 `-1`，负数或 NaN 权重抛 `ValueException` |
+| `shuffledInts(List<int> values)` | 返回打乱后的 int 列表副本（Fisher-Yates，不修改输入） |
+| `shuffledStrings(List<string> values)` | 返回打乱后的 string 列表副本（Fisher-Yates，不修改输入） |
 
 ```vox
 random.Random rng = new random.Random(12345);

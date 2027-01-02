@@ -1,6 +1,6 @@
 # 正则表达式（re.v）
 
-`Code.re` 是一个用纯 Vox 写的小型正则引擎：支持字符类、量词、锚点、捕获组、命名组、反向引用、前后瞻、分支，以及带 `$0` / `$1` / `${name}` 模板的替换。它覆盖日常文本处理的大部分需求，但没有后顾、原子组和 Unicode 属性，回溯性能也不能和成熟引擎相比。
+`Code.re` 是一个用纯 Vox 写的小型正则引擎：支持字符类、量词、锚点、捕获组、命名组、反向引用、非捕获组、前瞻、分支，以及带 `$0` / `$1` / `${name}` 模板的替换。它覆盖日常文本处理的大部分需求，但没有后顾、原子组和 Unicode 属性，回溯性能也不能和成熟引擎相比。
 
 ```vox
 using Code;
@@ -17,7 +17,7 @@ re.Regex digits = new re.Regex("\\d+");
 
 Debug.log("full = ", digits.fullMatch("12345"));   // true
 Debug.log("search = ", digits.search("a1b22"));    // true
-Debug.log("find = ", digits.find("a1b22"));        // 1（字节下标）
+Debug.log("find = ", digits.find("a1b22"));        // 1（字符下标，与 string.size() 一致）
 Debug.log("count = ", digits.findAll("a1b22c333").size());  // 3
 Debug.log("replace = ", digits.replaceAll("a1b22", "#"));   // a#b#
 
@@ -43,7 +43,7 @@ if (ms.size() > 0) {
 | `groupCount` | 捕获组数量（不含第 0 组） |
 | `fullMatch(string)` | 整个字符串完全匹配时返回 `true` |
 | `search(string)` | 任意位置能匹配就返回 `true` |
-| `find(string)` | 第一处匹配的起始**字节**下标，没有则 `-1` |
+| `find(string)` | 第一处匹配的起始**字符**下标（与 `string.size()` 一致），没有则 `-1` |
 | `findMatches(string)` | 所有匹配，返回 `FinalList<Match>` |
 | `findAll(string)` | 所有匹配到的文本，返回 `FinalList<string>` |
 | `replaceAll(string s, string replacement)` | 替换所有匹配 |
@@ -55,8 +55,8 @@ if (ms.size() > 0) {
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `start` | `int` | 匹配起点（字节下标） |
-| `end` | `int` | 匹配终点（字节下标，不含） |
+| `start` | `int` | 匹配起点（字符下标，与 `string.size()` 一致） |
+| `end` | `int` | 匹配终点（字符下标，不含） |
 | `groups` | `FinalList<string>` | `groups[0]` 是整体匹配，`groups[1..]` 是各捕获组 |
 | `named` | `Dict<string,string>` | 命名组名 → 文本 |
 
@@ -76,7 +76,7 @@ foreach (re.Match m; m in all) {
 |---|---|
 | `re.fullMatch(pattern, s)` | 完整匹配 |
 | `re.search(pattern, s)` | 是否存在匹配 |
-| `re.find(pattern, s)` | 第一处匹配的起始下标 |
+| `re.find(pattern, s)` | 第一处匹配的起始字符下标 |
 | `re.findAll(pattern, s)` | 所有匹配文本 |
 | `re.findMatches(pattern, s)` | 所有匹配结果 |
 | `re.replaceAll(pattern, s, replacement)` | 替换所有 |
@@ -112,7 +112,8 @@ foreach (re.Match m; m in all) {
 | `re.RTOK_SEQ` | 9 | 分支里的一个序列 |
 | `re.RTOK_LOOKAHEAD_POS` | 10 | `(?=...)` |
 | `re.RTOK_LOOKAHEAD_NEG` | 11 | `(?!...)` |
-| `re.RTOK_BACKREF` | 12 | `\1` … `\9` |
+| `re.RTOK_BACKREF` | 12 | `\1` … `\9` / `\k<name>` |
+| `re.RTOK_NONCAP` | 13 | `(?:...)` 非捕获分组 |
 
 ```vox
 re.Regex r = new re.Regex("a+b");
@@ -134,6 +135,7 @@ Debug.log("first type = ", r.tokens[0].type);  // 1（RTOK_CHAR）
 | `\d` `\D` `\w` `\W` `\s` `\S` | 数字 / 单词字符 / 空白及其否定 |
 | `\n` `\t` `\r` `\0` | 控制字符 |
 | `\uXXXX` | 4 位十六进制 Unicode 码点 |
+| `\xHH` / `\u{1F600}` | 两位十六进制字节码点 / 任意长度花括号 Unicode 码点（字符类内也支持） |
 
 ### 6.2 量词
 
@@ -151,7 +153,9 @@ Debug.log("first type = ", r.tokens[0].type);  // 1（RTOK_CHAR）
 | `\b` / `\B` | 单词边界 / 非单词边界 |
 | `(...)` | 捕获组 |
 | `(?<name>...)` | 命名捕获组 |
-| `\1` … `\9` | 反向引用 |
+| `(?:...)` | 非捕获分组（不占用组号） |
+| `\1` … `\9` | 数字反向引用 |
+| `\k<name>` | 命名反向引用（引用的命名组必须已定义） |
 | `(?=...)` / `(?!...)` | 正 / 负前瞻（零宽） |
 | `a\|b` | 分支，可嵌套 |
 
@@ -172,20 +176,18 @@ Debug.log(pair.replaceAll("a=1, b=2", "$2:$1"));   // 1:a, 2:b
 
 | 项 | 说明 |
 |---|---|
-| 后顾 `(?<=...)` `(?<!...)` | 未实现；`(?<` 会被错误地当作命名组开头，结果不可预期 |
-| 非捕获组 `(?:...)` | 未实现；`(?:abc)` 会变成匹配字面 `:abc` 的普通捕获组 |
-| 原子组 `(?>...)` | 未实现 |
-| 命名反向引用 `\k<name>` | 用 `\1` `\2` 代替 |
+| 后顾 `(?<=...)` `(?<!...)` | 不支持；构造时会明确抛 `ValueException` |
+| 原子组 `(?>...)` | 不支持；构造时抛 `ValueException` |
+| 条件分支 `(?(...)...)` | 不支持；构造时抛 `ValueException` |
 | `\p{L}`、POSIX 字符类 | 不支持 |
-| `\x41`、`\u{1F600}` | 只支持 `\uXXXX` |
 | `\w` `\d` `\s` | **只认 ASCII**，中文不算单词字符 |
 | `\b` | 中文与 ASCII 之间会算作边界 |
 | 回溯 | `(a+)+b` 这类模式可能指数级变慢 |
 
 ## 8. 注意事项
 
-1. **下标是字节下标**：`find` / `Match.start` / `Match.end` 都按 UTF-8 字节计数，中文文本里一个汉字占 3 个字节，看到的下标会比“第几个字”大。
-2. **`search` 逐字节尝试起点**：匹配本身是 UTF-8 感知的，但起点扫描按字节推进，混合文本下不要拿它做“第几个字符”的定位。
+1. **下标是字符下标**：`find` / `Match.start` / `Match.end` 与 `string.size()` 一样按 UTF-8 字符计数，不是字节位置。例如 `"你好"` 中匹配 `"好"` 的 `find` 结果是 `1`，而 `byteSize()` 是 `6`。
+2. **`search` 只返回是否有匹配**：它不返回下标；需要下标请用 `find` / `findMatches`。匹配本身是 UTF-8 感知的。
 3. **空匹配会前进一个字节**：`findMatches` / `replaceAll` 遇到零宽匹配时会复制一个字节再继续，避免死循环。
 4. **大范围字符类很慢**：`[\u4e00-\u9fa5]` 会展开成两万多个码点，构造和匹配都明显变慢，能写成 `[中-龥]` 也一样慢；需要大量 CJK 匹配时建议缩小范围。
 5. **模式要双重转义**：Vox 字符串里 `\\d` 才是正则的 `\d`，`\\u4e00` 才是 `\u4e00`。

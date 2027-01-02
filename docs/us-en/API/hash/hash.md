@@ -1,6 +1,6 @@
 # Hashing & Checksums (hash.v)
 
-`Code.hash` offers two string digest helpers: CRC32 for quick integrity checks and MD5 for the classic 128-bit fingerprint. Everything is a pure function — pass a `string`, get a number or some text back. There are no objects to create and no state to maintain.
+`Code.hash` offers three string digest helpers: CRC32 for quick integrity checks, MD5 for the classic 128-bit fingerprint, and SHA-256 for modern digest use cases. Everything is a pure function — pass a `string`, get a number or some text back. There are no objects to create and no state to maintain.
 
 ```vox
 using Code;
@@ -35,6 +35,7 @@ The same input always produces the same digest; change one byte and the result n
 | `crc32(string s)` | `uint32` | Compute the CRC32 checksum as a number |
 | `crc32Hex(string s)` | `string` | Compute CRC32 as 8 lowercase hex digits |
 | `md5(string s)` | `string` | Compute the MD5 digest as 32 lowercase hex digits |
+| `sha256(string s)` | `string` | Compute the SHA-256 digest as 64 lowercase hex digits |
 
 ---
 
@@ -78,6 +79,20 @@ Debug.log(hash.md5("abc"));
 - Processes the input in 64-byte blocks, so arbitrary string lengths work.
 - Results match `md5sum` and common online MD5 tools.
 
+### 5.1 `hash.sha256`
+
+```vox
+Debug.log(hash.sha256(""));
+// e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+Debug.log(hash.sha256("abc"));
+// ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+```
+
+- Always 64 lowercase hex digits: standard SHA-256 (FIPS 180-4), big-endian output.
+- Processes the input in 64-byte blocks and supports arbitrary string lengths (including empty input and block boundaries).
+- Results match `sha256sum` and common SHA-256 tools.
+
 ---
 
 ## 6. Test Vectors
@@ -98,8 +113,9 @@ Useful when writing tests or debugging:
 |---|---|
 | Detect corruption during transfer or storage | `crc32Hex`: short, fast, easy to display |
 | Interoperate with a legacy system that expects MD5 | `md5` |
-| Cache key or deduplication fingerprint | Either; use `crc32Hex` when a shorter value helps |
-| Passwords, signatures, tamper detection | **Neither** — use a dedicated cryptography library |
+| Modern integrity fingerprint or cache key | `sha256` (64 hex digits) |
+| Short cache key / deduplication fingerprint | `crc32Hex` or `md5`; use `crc32Hex` when shorter helps |
+| Passwords, signatures, keyed verification | **Neither** — use a dedicated cryptography library (such as `Code.cryptolib` or system crypto APIs) |
 
 A typical file check:
 
@@ -121,6 +137,7 @@ if (actual != expected) {
 - **Byte-oriented**: input is hashed as its UTF-8 byte sequence. Non-ASCII text works fine, but the result depends on bytes, not character count.
 - **CRC32 is not tamper-proof**: it catches accidental corruption well, but collisions are trivial to construct. Do not use it for security checks.
 - **MD5 is broken for security**: practical collision attacks exist. Never use it for password storage, signatures or anything security-related. It is fine for legacy formats, cache keys and quick fingerprints.
-- **No streaming API**: both functions need the whole string at once. Read large files with `File.readAll()` first; memory use is roughly the file size.
+- **SHA-256 is not password hashing/HMAC**: this module only computes a plain digest; it provides no salt, iteration or keyed authentication.
+- **No streaming API**: all digest helpers need the whole string at once. Read large files with `File.readAll()` first; memory use is roughly the file size.
 - **No HMAC, salt or key**: use a dedicated cryptography library when you need those.
-- **Fixed casing**: `crc32Hex` and `md5` output lowercase. Call `toUpper()` yourself if needed.
+- **Fixed casing**: `crc32Hex`, `md5` and `sha256` output lowercase. Call `toUpper()` yourself if needed.

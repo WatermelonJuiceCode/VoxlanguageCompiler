@@ -152,7 +152,7 @@ port = 8080
 - Section headers: `[name]`; surrounding whitespace in the name is trimmed.
 - Key/value separators: `=` or `:`; the first occurrence wins.
 - Whitespace around the value is trimmed.
-- A value wrapped in matching single or double quotes has the outer quotes stripped. **No escape processing happens inside quotes.**
+- A value wrapped in matching single or double quotes has the outer quotes stripped. Double-quoted values support `\n`, `\t`, `\r`, `\"`, `\\` escapes; single-quoted values stay literal.
 - Inline `#` / `;` starts a comment only outside quotes.
 
 ---
@@ -163,7 +163,7 @@ port = 8080
 - **Comments and order are not preserved**: `stringify` emits only current in-memory keys and values. Comments, blank lines, and original ordering are lost, and `Dict` iteration order is not guaranteed to match the file.
 - **Duplicate keys collapse**: the last assignment wins.
 - **Malformed input throws**: a missing `]`, a line with neither `=` nor `:`, or an empty key raises `ValueException`.
-- **No multiline values**: backslash continuation and triple-quoted values are not supported.
+- **Multiline and escaping**: values may contain newlines via `\n` inside double quotes; `stringify` automatically quotes/escapes them. Backslash line continuation and triple quotes remain unsupported.
 - **No include or environment expansion**: handle those after parsing.
-- **BOM handling**: with a UTF-8 BOM, the first key name may include the BOM character.
+- **BOM handling**: a leading UTF-8 BOM is removed before parsing.
 - **Case-sensitive**: section names and key names are both case-sensitive.

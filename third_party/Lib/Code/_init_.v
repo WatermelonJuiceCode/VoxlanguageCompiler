@@ -128,6 +128,9 @@ extern {
     bool   vox_is_bundled_resource(string path);
     string vox_read_bundled_text(string path);
     List<int> vox_read_bundled_bytes(string path);
+
+    // Runtime class reflection: dynamically construct a class from its name and Any arguments.
+    any vox_any_new(string className, List<any> args);
 }
 
 /-
@@ -805,4 +808,14 @@ class Debug {
         }
         writeToConsoleTrace(result, end);
     }
+}
+
+/-
+Dynamically construct a class from its registered class name and runtime arguments.
+Returns an `any` holding the new object, or null if the class is unknown/no constructor matches.
+
+按类名和运行时参数动态实例化类，返回装有所创建对象的 `any`；类不存在或没有匹配构造函数时返回 null。
+-/
+any newAny(string className, *any args) {
+    return vox_any_new(className, args);
 }

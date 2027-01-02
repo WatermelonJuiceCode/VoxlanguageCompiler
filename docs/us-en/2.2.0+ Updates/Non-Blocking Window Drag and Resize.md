@@ -64,7 +64,7 @@ Each frame, before drawing, the runtime queries the cursor and applies the move/
 
 ## Notes
 
-1. Windows-only for now; Linux/macOS still use native drag behaviour.
+1. Windows uses a custom window procedure; Linux X11 detects dragging and resizing via SDL global-mouse/window-position polling (with live XTranslateCoordinates/XGetGeometry geometry) and supports basic snapping. Verified under Xvfb + Openbox: native titlebar drag reported `isDragging()` true then false and snapped a 320x200 window to 640x800 on the left edge; native border resize reported `isResizing()` true then false and changed width 320→440. macOS reuses the SDL path but is not yet hardware-verified.
 2. Basic edge snapping is supported: top maximizes, left/right take half the monitor, and corners take quarters; Windows 11 Snap Layouts and snap previews are not included.
 3. Minimum window size is `160 x 100`.
 4. Native maximize/minimize/close and title-bar double-click messages are still forwarded.

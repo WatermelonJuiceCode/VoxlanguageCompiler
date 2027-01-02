@@ -6,6 +6,7 @@ inspect them without worrying about `/` versus `\`.
 -/
 
 using Code;
+using Code.system;
 using voxPathFor;
 
 extern {
@@ -428,6 +429,99 @@ FinalList<string> split(string p) {
     return r;
 }
 
+// ===================== Glob =====================
+
+private bool _globMatchSegment(string text, string pattern) {
+    int ti = 0;
+    int pi = 0;
+    int star = -1;
+    int mark = 0;
+    while (ti < text.size()) {
+        if (pi < pattern.size() && (pattern[pi] == '?' || pattern[pi] == text[ti])) {
+            ti = ti + 1;
+            pi = pi + 1;
+        } else if (pi < pattern.size() && pattern[pi] == '*') {
+            star = pi;
+            mark = ti;
+            pi = pi + 1;
+        } else if (star >= 0) {
+            pi = star + 1;
+            mark = mark + 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while (pi < pattern.size() && pattern[pi] == '*') { pi = pi + 1; }
+    return pi == pattern.size();
+}
+
+private FinalList<string> _globSplit(string p) {
+    FinalList<string> parts = [];
+    string cur = "";
+    int i = 0;
+    while (i < p.size()) {
+        if (p[i] == '/') {
+            if (cur.size() > 0) { parts.add(cur); cur = ""; }
+        } else {
+            cur = cur + string(p[i]);
+        }
+        i = i + 1;
+    }
+    if (cur.size() > 0) { parts.add(cur); }
+    return parts;
+}
+
+private bool _globMatchParts(FinalList<string> text, int ti, FinalList<string> pat, int pi) {
+    if (pi == pat.size()) { return ti == text.size(); }
+    if (pat[pi] == "**") {
+        if (_globMatchParts(text, ti, pat, pi + 1)) { return true; }
+        if (ti < text.size()) { return _globMatchParts(text, ti + 1, pat, pi); }
+        return false;
+    }
+    if (ti == text.size()) { return false; }
+    if (!_globMatchSegment(text[ti], pat[pi])) { return false; }
+    return _globMatchParts(text, ti + 1, pat, pi + 1);
+}
+
+/-
+Find files and directories under root matching a glob pattern relative to root.
+Supports `*`, `?` within one path segment and `**` across segments. Returned
+paths are normalized absolute paths using `/` separators. Order is not guaranteed.
+在 root 下按相对 glob 模式查找文件和目录；支持段内 `*`、`?` 和跨段 `**`。
+返回使用 `/` 的规范化绝对路径，顺序不保证。
+-/
+List<string> globPaths(string root, string pattern) {
+    List<string> result = [];
+    string absBase = _pathNormalize(_pathToUnix(system.absolutePath(root)));
+    string prefix = absBase;
+    if (prefix.size() > 1 && prefix[prefix.size() - 1] == '/') {
+        prefix = prefix.substr(0, prefix.size() - 1);
+    }
+    string pat = _pathToUnix(pattern);
+    if (pat.size() > 0 && pat[0] == '/') { pat = pat.substr(1, pat.size() - 1); }
+    FinalList<string> patParts = _globSplit(pat);
+    List<string> entries = system.listDirRecursive(absBase);
+    int i = 0;
+    while (i < entries.size()) {
+        string entry = _pathNormalize(_pathToUnix(entries[i]));
+        bool inside = false;
+        string rel = "";
+        if (prefix == "/") {
+            if (entry.size() > 1 && entry[0] == '/') { inside = true; rel = entry.substr(1, entry.size() - 1); }
+        } else if (entry.size() > prefix.size() + 1 && entry.substr(0, prefix.size()) == prefix && entry[prefix.size()] == '/') {
+            inside = true;
+            rel = entry.substr(prefix.size() + 1, entry.size() - prefix.size() - 1);
+        }
+        if (inside) {
+            FinalList<string> textParts = _globSplit(rel);
+            if (_globMatchParts(textParts, 0, patParts, 0)) { result.add(entry); }
+        }
+        i = i + 1;
+    }
+    return result;
+}
+
 // ===================== Path 类 =====================
 
 /-
@@ -622,6 +716,14 @@ class Path {
      - bool：是目录时为 true
     -/
     public bool isDir()  { return new File(self._p).isDir(); }
+
+    /-
+    Find entries under this path matching a glob pattern relative to it.
+    在本路径下按相对 glob 模式查找条目。
+    -/
+    public List<string> glob(string pattern) {
+        return globPaths(self._p, pattern);
+    }
 
     /-
     Returns the raw path when the object is printed or concatenated.

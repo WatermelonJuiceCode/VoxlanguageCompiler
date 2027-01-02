@@ -1,6 +1,6 @@
 # Time (time.v)
 
-`Code.time` provides wall-clock helpers: current timestamps, date-field extraction, `strftime` formatting, sleeping, and a millisecond stopwatch class named `Timer`. Timestamps are plain `int64` values — milliseconds by default, with a seconds variant as well.
+`Code.time` provides wall-clock helpers: current timestamps, date-field extraction, `strftime` formatting, sleeping, date construction/parsing via `fromDateTime` / `parse`, and a millisecond stopwatch class named `Timer`. Timestamps are plain `int64` values — milliseconds by default, with a seconds variant as well.
 
 ```vox
 using Code;
@@ -38,6 +38,8 @@ sw.reset();                           // back to zero and keep counting
 | `time.hour(int64 ts)` | Hour, `0`–`23` |
 | `time.minute(int64 ts)` | Minute, `0`–`59` |
 | `time.second(int64 ts)` | Second, `0`–`59` |
+| `time.fromDateTime(int y, int mo, int d, int h, int mi, int sec)` | Build a local-time millisecond timestamp; invalid fields raise `ValueException` |
+| `time.parse(string text)` | Parse an ISO-like date/datetime and return a millisecond timestamp; invalid input raises `ValueException` |
 
 All accessors take a **millisecond** timestamp and convert it using the **local time zone**. The module only exposes local time; for UTC, subtract the time-zone offset yourself.
 
@@ -128,9 +130,24 @@ Debug.log(time.format(ts, "%Y-%m-%d"));   // 2026-11-28
 Debug.log(time.format(ts, "%H:%M:%S"));   // 10:30:00
 ```
 
-### 5.5 There is no string → timestamp parser
+### 5.5 Date construction and ISO parsing
 
-The module can read the clock, extract fields and format them, but it **cannot parse a date string** and cannot build a timestamp from year / month / day. For user-supplied dates, split the string yourself and compute, or convert the ISO text stored by `Code.toml` / `Code.yaml`.
+```vox
+int64 local = time.fromDateTime(2026, 12, 27, 21, 30, 0);
+int64 a = time.parse("2026-12-27 21:30:00");   // no zone: interpreted as local time
+int64 b = time.parse("2026-12-27T21:30:00.123");
+int64 c = time.parse("1970-01-01T00:00:00Z"); // zone present: absolute UTC time
+```
+
+`parse` accepts:
+
+- Date only: `YYYY-MM-DD` (midnight)
+- `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DDTHH:MM:SS`
+- Fractional seconds: `.1` / `.123` / `.123456` (kept to millisecond precision; extra digits truncated)
+- Time zone: `Z`, or `+HH:MM` / `-HH:MM`
+- Field validation including leap years; invalid syntax or fields raise `ValueException`
+
+Inputs without a zone are interpreted in the **local time zone**; inputs with a zone use absolute UTC time. `fromDateTime` also uses local time. Local times near DST transitions may be ambiguous or nonexistent; prefer explicit `Z` or offsets for cross-zone data.
 
 ## 6. Pitfalls
 

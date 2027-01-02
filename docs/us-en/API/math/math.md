@@ -157,9 +157,7 @@ math.Vector2 zero = new math.Vector2();        // (0, 0)
 | `==` | True when both components are equal (`_eq_`) |
 | `toString()` | Text such as `Vector2(3, 4)` |
 
-Vectors are immutable: every operation returns a new object and never mutates the operands. Be aware that `/` divides **both** components by the other vector's `x` (the `_div_` implementation uses `s.x`); do component-wise division manually.
-
-> `x` / `y` are `private` fields and the module exposes no component getters. If you need the raw numbers, keep your own copy or go through `toString()`, `distance()` and similar methods.
+Vectors are immutable: every operation returns a new object and never mutates the operands. `/` is component-wise division. Components are available through `getX()` / `getY()`; the fields themselves remain `private`.
 
 ## 10. `math.Vector3`
 
@@ -172,9 +170,8 @@ math.Vector3 c = p.cross(new math.Vector3(0.0, 1.0, 0.0));
 The API mirrors `Vector2` (`clone`, `+ - * /`, unary minus, `_dot_`, `cross`, `length`, `lengthSquared`, `normalized`, `distance`, `lerp`, `==`, `toString`), with two differences:
 
 - `cross` is the real 3D cross product;
-- there is no `rotated()` (3D rotation would need axis-angle or quaternions, which this module does not provide).
-
-Again, `x` / `y` / `z` are `private` with no public getters.
+- `rotated(axis, radians)` rotates around an arbitrary axis using Rodrigues' formula; the axis is normalized automatically, and a zero axis returns a copy of the vector.
+- Components are available through `getX()` / `getY()` / `getZ()`; the fields themselves remain `private`.
 
 ## 11. `math.Matrix2`
 
@@ -189,14 +186,16 @@ math.Vector2 p = m.transformXY(1.0, 2.0);
 | --- | --- |
 | `_init_(a, b, c, d)` | Lay the four values out as `a b / c d` |
 | `_init_()` | Identity matrix |
-| `+` / `*` | Element-wise addition / matrix multiplication (`_add_`, `_mul_`) |
+| `+` `-` `*` | Element-wise addition / element-wise subtraction (`_sub_`) / matrix multiplication (`_mul_`) |
+| `scale(double s)` | Multiply every entry by the scalar `s` |
+| `getA()` / `getB()` / `getC()` / `getD()` | Read the `a b / c d` entries |
 | `det()` | Determinant |
 | `transpose()` | Transposed copy |
 | `inverse()` | Inverse, or an all-zero matrix when the determinant is 0 |
 | `transformXY(x, y)` | Apply the matrix to a point, returning `Vector2` |
 | `toString()` | Text such as `Matrix2[2, 0; 0, 2]` |
 
-There is no subtraction, scalar multiplication or `Vector2`-argument transform; `transformXY` takes scalars specifically to avoid reaching into `Vector2`'s private fields.
+`_sub_` is also available as `-`; use `scale(s)`, `transform(Vector2)` or `transformXY(x, y)`.
 
 ## 12. `math.Random` (deterministic LCG)
 
@@ -216,7 +215,6 @@ This is the module's own linear congruential generator, handy for reproducible t
 1. **Accuracy is approximate** — `sin` / `cos` / `exp` / `ln` are series expansions, usually around `1e-10`; `exp` at large arguments and `ln` near 0 lose much more.
 2. **Domain errors are softened** — `sqrt(-1)` gives 0, `ln(0)` gives 0, `pow(-1, 0.5)` gives 0. Validate inputs yourself if you need errors.
 3. **Qualify common names** — `min`, `max`, `abs`, `round` are likely to clash with other modules; use `math.min(...)` when in doubt.
-4. **Vector components are not readable** — `Vector2` / `Vector3` keep their fields private and encourage whole-vector math.
-5. **`Vector2` division is not component-wise** — `_div_` divides both components by the other vector's `x`.
+4. **Vector and matrix components**: fields remain `private`; read them with `getX/getY/getZ` and matrix `getA/getB/getC/getD`. Vector division is component-wise.
 6. **Statistics only accept `List<double>`** — convert integer lists first.
 7. **`sorted` is O(n²)** — sort large data elsewhere and compute the statistics yourself.

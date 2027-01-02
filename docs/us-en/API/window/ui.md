@@ -638,55 +638,36 @@ Returning `true` from a leaf callback accepts the selection and closes the menu;
 
 ---
 
-## 15. Common Base Class `ui.UI` and `ui.UIManager`
+## 18. `ui.UIManager` (Widget Manager)
 
-Every UI component (`Button`, `Input`, `Checkbox`, `Select`, `Label`, `ColorPicker`, `MessageBox`, `SystemMessageBox`, `ProgressBar`, `Slider`, `Switch`, `ListBox`, `Panel`, `ContextMenu`) inherits `ui.UI`.
+The current source has **no common `ui.UI` base class**. Each UI widget is its own class; fields and methods are declared directly on each widget. For example, only `Panel` provides `show()` / `hide()` / `setSize(w,h)` / `getWidth()` / `getHeight()` / `isVisible()`. Use the field / method tables in each widget section above (and the source) for the members that actually exist; do not use a nonexistent `ui.UI` type, `containsPoint()`, or generic visibility methods.
 
-`UI` provides:
-
-| Member | Description |
-|---|---|
-| `x` / `y` / `w` / `h` | Position and size |
-| `visible` / `enabled` | Visibility and enabled state |
-| `setPosition(x, y)` / `getX()` / `getY()` | Position helpers |
-| `setSize(w, h)` / `getWidth()` / `getHeight()` | Size helpers |
-| `setVisible(bool)` / `isVisible()` / `show()` / `hide()` | Visibility helpers |
-| `containsPoint(x, y)` | Hit testing |
-| `draw(Window)` / `update(Window)` | Overridden by subclasses |
-
-`UIManager` manages a group of widgets:
+`UIManager` stores references with `ref` and operates on the original widget directly; it does not copy widgets:
 
 ```vox
 ui.UIManager manager = new ui.UIManager();
-manager.add(new ui.Button(10, 10, 120, 40, "OK"));
-manager.add(new ui.Slider(...), new ui.Checkbox(...));
-manager.addAll(new ui.Button(...), new ui.Slider(...));
 
-manager.setPosition(0, canvas.getWidth() - 50, 10);
-manager.setVisible(0, true);
+ui.Button ok = new ui.Button(10, 10, 120, 40, "OK");
+ui.Slider slider = new ui.Slider(...);
+manager.add(ref ok);
+manager.add(ref slider);
+
 manager.draw(canvas);
 manager.update(canvas);
-
+manager.setPosition(0, canvas.getWidth() - 50, 10); // calls ok.setPosition(...)
 int n = manager.count();
-ui.UI item = manager.get(0);
 ```
 
 | Method | Description |
 |---|---|
-| `add(*UI)` / `addAll(*UI)` | Add one or more widgets |
-| `get(index)` | Get a widget by index |
-| `setPosition(index, x, y)` / `setVisible(index, bool)` | Modify an added widget |
-| `setVisibleAll(bool)` | Toggle visibility of all widgets |
-| `draw(Window)` / `update(Window)` | Batch draw / update |
-| `hitTest(x, y)` | Return the topmost widget under a point |
-| `count()` / `isEmpty()` / `clear()` | Count and clear |
+| `add(ref Button)` / `add(ref Select)` / `add(ref Input)` / `add(ref Checkbox)` / `add(ref Label)` / `add(ref ProgressBar)` / `add(ref Slider)` / `add(ref Switch)` / `add(ref ListBox)` / `add(ref Panel)` / `add(ref ColorPicker)` / `add(ref ContextMenu)` | Add a widget; `ref` is required and the original widget is retained |
+| `draw(Window)` / `update(Window)` | Batch-call each widget's `draw` / `update` in insertion order |
+| `setPosition(index, x, y)` | Call the widget's `setPosition` when the index is valid; out-of-range is a no-op. `ContextMenu` has no position callback, so do not rely on moving it |
+| `count()` | Number of added widgets |
 
-> `add` stores a copy of the widget. To move it from the loop, use `manager.setPosition(...)`, or declare it as a shared `UI` object before adding.
+`UIManager` has no `addAll`, `get`, `setVisible`, `setVisibleAll`, `hitTest`, `isEmpty`, `clear`, or `add(*UI)` methods; maintain your own widget list if you need those operations. `UI`'s `setVisible` / `containsPoint` are not implemented either; do not call them in examples.
 
-
----
-
-## 18. `ui.FileDialog` (File/Folder Picker)
+## 19. `ui.FileDialog` (File/Folder Picker)
 
 Native file or folder picker, alongside `ui.SystemMessageBox`.
 

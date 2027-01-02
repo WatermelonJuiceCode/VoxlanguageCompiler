@@ -66,6 +66,10 @@ private string _iniStripInlineComment(string s) {
     while (i < s.byteSize()) {
         char c = s[i];
         if (inQuote) {
+            if (quoteChar == '"' && c == '\\' && i + 1 < s.byteSize()) {
+                i = i + 2;
+                continue;
+            }
             if (c == quoteChar) { inQuote = false; }
         } else {
             if (c == '"' || c == '\'') {
@@ -85,13 +89,64 @@ private string _iniStripQuotes(string s) {
         char first = (char)s.byteAt(0);
         char last = (char)s.byteAt(s.byteSize() - 1);
         if (first == '"' && last == '"') {
-            return s.byteSubstr(1, s.byteSize() - 2);
+            string body = s.byteSubstr(1, s.byteSize() - 2);
+            string r = "";
+            int i = 0;
+            while (i < body.byteSize()) {
+                char c = (char)body.byteAt(i);
+                if (c == '\\' && i + 1 < body.byteSize()) {
+                    char e = (char)body.byteAt(i + 1);
+                    if (e == 'n')       { r = r + "\n"; }
+                    else if (e == 't')  { r = r + "\t"; }
+                    else if (e == 'r')  { r = r + "\r"; }
+                    else if (e == '"')  { r = r + "\""; }
+                    else if (e == '\\') { r = r + "\\"; }
+                    else                { r = r + string(e); }
+                    i = i + 2;
+                } else {
+                    r = r + string(c);
+                    i = i + 1;
+                }
+            }
+            return r;
         }
         if (first == '\'' && last == '\'') {
             return s.byteSubstr(1, s.byteSize() - 2);
         }
     }
     return s;
+}
+
+// Format a value for writing; quote when needed and escape special characters.
+private string _iniFormatValue(string v) {
+    bool needQuote = false;
+    if (v.byteSize() > 0) {
+        char first = (char)v.byteAt(0);
+        char last = (char)v.byteAt(v.byteSize() - 1);
+        if (first == ' ' || first == '\t' || last == ' ' || last == '\t') { needQuote = true; }
+    }
+    int i = 0;
+    while (i < v.byteSize() && !needQuote) {
+        char c = (char)v.byteAt(i);
+        if (c == '#' || c == ';' || c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t') {
+            needQuote = true;
+        }
+        i = i + 1;
+    }
+    if (!needQuote) { return v; }
+    string r = "\"";
+    i = 0;
+    while (i < v.byteSize()) {
+        char c = (char)v.byteAt(i);
+        if (c == '\\')      { r = r + "\\\\"; }
+        else if (c == '"')  { r = r + "\\\""; }
+        else if (c == '\n') { r = r + "\\n"; }
+        else if (c == '\r') { r = r + "\\r"; }
+        else if (c == '\t') { r = r + "\\t"; }
+        else                { r = r + string(c); }
+        i = i + 1;
+    }
+    return r + "\"";
 }
 
 // ===================== IniFile 类 =====================
@@ -322,7 +377,7 @@ class IniFile {
         if (self.sections.contains("")) {
             Dict<string, string> glob = self.sections[""];
             foreach (string k; k in glob) {
-                r = r + k + " = " + glob[k] + "\n";
+                r = r + k + " = " + _iniFormatValue(glob[k]) + "\n";
             }
             if (glob.size() > 0) { r = r + "\n"; }
         }
@@ -333,7 +388,7 @@ class IniFile {
             r = r + "[" + sec + "]\n";
             Dict<string, string> kv = self.sections[sec];
             foreach (string k; k in kv) {
-                r = r + k + " = " + kv[k] + "\n";
+                r = r + k + " = " + _iniFormatValue(kv[k]) + "\n";
             }
             r = r + "\n";
         }
@@ -371,6 +426,7 @@ Raises:
  - ValueException：section 头不完整或某行缺少分隔符时抛出
 -/
 IniFile parse(string text) {
+    if (text.byteSize() >= 3 && text.byteAt(0) == 239 && text.byteAt(1) == 187 && text.byteAt(2) == 191) { text = text.byteSubstr(3); }
     IniFile f = new IniFile();
     string currentSection = "";
 

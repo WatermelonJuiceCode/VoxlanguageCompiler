@@ -102,11 +102,20 @@ string username -> edit.MinSize[3] & edit.MaxSize[16] = "vox";
 
 ```vox
 string mode -> edit.Equal["r", "w"] = "r";
-int level -> edit.Equal[1, 2, 3] = 1;
-double ratio -> edit.Equal[0.5, 1.0, 1.5] = 1.0;
+
+// int / int64 都可以直接用于整数重载
+void setLevel(int64 level -> edit.Equal[1, 2, 3]) {
+    Debug.log(string(level));
+}
+setLevel(1);
+
+// double 重载支持小数候选值
+double ratio -> edit.Equal[0.5, 1.5, 2.5] = 0.5;
+ratio = 1.5;
 ```
 
-- 字符串、`int64`、`double` 各有一个重载；编译器会根据变量的静态类型选择。
+- 有 `string`、`int64`、`int`、`double` 重载；通常由变量的静态类型选择。
+- `double` 的候选值支持小数（如 `0.5`、`1.5`）；`int` 与 `int64` 变量重新赋整数字面量也不会产生重载二义性。
 - 允许列表为空时，任何值都不通过。
 - 字符串比较是精确匹配，区分大小写，也不会自动 `trim()`。
 

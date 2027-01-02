@@ -160,6 +160,228 @@ inline std::size_t& vox_codegen_program_split() {
     return split;
 }
 
+// ------------------------------------------------------------------
+// Hot-reload statement units (vox run --hot)
+//
+// Each generated Vox statement can be emitted as a small, separately
+// compiled helper function. Unchanged helpers keep their cached object
+// files; a source edit only recompiles the changed statement (and the
+// enclosing control-flow skeleton when its call list changes).
+// ------------------------------------------------------------------
+struct VoxHotStmtUnit {
+    std::string name;
+    std::string code;
+};
+struct VoxHotStmtMetaEntry {
+    std::string unit;
+    int index = 0;
+    std::string file;
+    std::string line;
+    std::string source;
+    std::string c1, l1, c2, l2;
+    std::string func;
+};
+inline std::vector<VoxHotStmtUnit>& vox_codegen_hot_stmt_units() {
+    static thread_local std::vector<VoxHotStmtUnit> v;
+    return v;
+}
+inline std::vector<VoxHotStmtMetaEntry>& vox_codegen_hot_stmt_meta_entries() {
+    static thread_local std::vector<VoxHotStmtMetaEntry> v;
+    return v;
+}
+inline bool& vox_codegen_hot_stmt_wanted() { static thread_local bool v = false; return v; }
+inline bool& vox_codegen_hot_stmt_active() { static thread_local bool v = false; return v; }
+inline int& vox_codegen_hot_stmt_disable_depth() { static thread_local int v = 0; return v; }
+inline std::string& vox_codegen_hot_stmt_scope() { static thread_local std::string v; return v; }
+inline std::string& vox_codegen_hot_stmt_block_path() { static thread_local std::string v; return v; }
+inline int& vox_codegen_hot_stmt_block_seq() { static thread_local int v = 0; return v; }
+
+inline unsigned long long vox_hot_stmt_fnv1a(const std::string& text) {
+    unsigned long long h = 1469598103934665603ull;
+    for (unsigned char c : text) { h ^= (unsigned long long)c; h *= 1099511628211ull; }
+    return h;
+}
+inline std::string vox_hot_stmt_hex(unsigned long long h) {
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    for (int i = 15; i >= 0; --i) out.push_back(digits[(h >> (i * 4)) & 15]);
+    return out;
+}
+
+struct VoxHotStmtDisableScope {
+    VoxHotStmtDisableScope() { ++vox_codegen_hot_stmt_disable_depth(); }
+    ~VoxHotStmtDisableScope() { if (vox_codegen_hot_stmt_disable_depth() > 0) --vox_codegen_hot_stmt_disable_depth(); }
+    VoxHotStmtDisableScope(const VoxHotStmtDisableScope&) = delete;
+    VoxHotStmtDisableScope& operator=(const VoxHotStmtDisableScope&) = delete;
+};
+
+struct VoxHotCodegenFunctionScope {
+    bool enabled = false;
+    bool previousActive = false;
+    int previousDisable = 0;
+    std::string previousScope;
+    std::string previousPath;
+    int previousSeq = 0;
+
+    VoxHotCodegenFunctionScope(bool enable, const std::string& scope,
+                               const std::string& rootPath = "root")
+        : enabled(enable && vox_codegen_hot_stmt_wanted()) {
+        if (!enabled) return;
+        previousActive = vox_codegen_hot_stmt_active();
+        previousDisable = vox_codegen_hot_stmt_disable_depth();
+        previousScope = vox_codegen_hot_stmt_scope();
+        previousPath = vox_codegen_hot_stmt_block_path();
+        previousSeq = vox_codegen_hot_stmt_block_seq();
+        vox_codegen_hot_stmt_active() = true;
+        vox_codegen_hot_stmt_disable_depth() = 0;
+        vox_codegen_hot_stmt_scope() = scope;
+        vox_codegen_hot_stmt_block_path() = rootPath;
+        vox_codegen_hot_stmt_block_seq() = 0;
+    }
+    ~VoxHotCodegenFunctionScope() {
+        if (!enabled) return;
+        vox_codegen_hot_stmt_active() = previousActive;
+        vox_codegen_hot_stmt_disable_depth() = previousDisable;
+        vox_codegen_hot_stmt_scope() = previousScope;
+        vox_codegen_hot_stmt_block_path() = previousPath;
+        vox_codegen_hot_stmt_block_seq() = previousSeq;
+    }
+    VoxHotCodegenFunctionScope(const VoxHotCodegenFunctionScope&) = delete;
+    VoxHotCodegenFunctionScope& operator=(const VoxHotCodegenFunctionScope&) = delete;
+};
+
+inline std::string vox_hot_stmt_trim(const std::string& s) {
+    std::size_t a = 0, b = s.size();
+    while (a < b && std::isspace((unsigned char)s[a])) ++a;
+    while (b > a && std::isspace((unsigned char)s[b - 1])) --b;
+    return s.substr(a, b - a);
+}
+
+// Parse the argument list of `vox::FrameGuard _vfg(...)`.
+inline bool vox_hot_parse_frame_guard_args(const std::string& code, std::size_t openParen,
+                                           std::vector<std::string>& args,
+                                           std::size_t& closeParen) {
+    args.clear();
+    std::size_t start = openParen + 1;
+    int depth = 0;
+    bool inStr = false, inChr = false, esc = false;
+    for (std::size_t i = openParen + 1; i < code.size(); ++i) {
+        char c = code[i];
+        if (inStr || inChr) {
+            if (esc) { esc = false; continue; }
+            if (c == '\\') { esc = true; continue; }
+            if ((inStr && c == '"') || (inChr && c == '\'')) { inStr = false; inChr = false; }
+            continue;
+        }
+        if (c == '"') { inStr = true; continue; }
+        if (c == '\'') { inChr = true; continue; }
+        if (c == '(') { ++depth; continue; }
+        if (c == ')') {
+            if (depth == 0) {
+                args.push_back(vox_hot_stmt_trim(code.substr(start, i - start)));
+                closeParen = i;
+                return true;
+            }
+            --depth;
+            continue;
+        }
+        if (c == ',' && depth == 0) {
+            args.push_back(vox_hot_stmt_trim(code.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    return false;
+}
+
+// Replace literal FrameGuard metadata in a helper body with a runtime lookup.
+// This keeps helper object code textually stable when an unrelated edit shifts
+// Vox source line numbers; the small generated metadata TU carries new lines.
+inline void vox_hot_transform_frame_guards(std::string& code, const std::string& owner) {
+    const std::string needle = "vox::FrameGuard _vfg(";
+    std::string out;
+    out.reserve(code.size() + 128);
+    std::size_t pos = 0;
+    int guardIndex = 0;
+    while (true) {
+        std::size_t f = code.find(needle, pos);
+        if (f == std::string::npos) break;
+        out.append(code, pos, f - pos);
+        std::vector<std::string> args;
+        std::size_t close = 0;
+        if (!vox_hot_parse_frame_guard_args(code, f + needle.size() - 1, args, close) ||
+            args.size() != 8) {
+            out.append(code, f, needle.size());
+            pos = f + needle.size();
+            continue;
+        }
+        VoxHotStmtMetaEntry m;
+        m.unit = owner;
+        m.index = guardIndex;
+        m.file = args[0]; m.line = args[1]; m.source = args[2];
+        m.c1 = args[3]; m.l1 = args[4]; m.c2 = args[5]; m.l2 = args[6]; m.func = args[7];
+        vox_codegen_hot_stmt_meta_entries().push_back(std::move(m));
+        out += "vox_hot::StmtFrameGuard _vfg(\"" + owner + "\", " +
+               std::to_string(guardIndex) + ");";
+        pos = close + 1;
+        if (pos < code.size() && code[pos] == ';') ++pos;
+        ++guardIndex;
+    }
+    out.append(code, pos, std::string::npos);
+    code.swap(out);
+}
+
+inline std::string vox_hot_strip_generated_lambdas(const std::string& code) {
+    std::string out;
+    out.reserve(code.size());
+    for (std::size_t i = 0; i < code.size();) {
+        std::size_t sig = 0;
+        if (code.compare(i, 6, "([&]()") == 0) sig = 6;
+        else if (code.compare(i, 6, "([=]()") == 0) sig = 6;
+        if (!sig) { out.push_back(code[i]); ++i; continue; }
+        int depth = 0;
+        bool inStr = false, inChr = false, esc = false;
+        std::size_t j = i;
+        for (; j < code.size(); ++j) {
+            char c = code[j];
+            if (inStr || inChr) {
+                if (esc) { esc = false; continue; }
+                if (c == '\\') { esc = true; continue; }
+                if ((inStr && c == '"') || (inChr && c == '\'')) { inStr = false; inChr = false; }
+                continue;
+            }
+            if (c == '"') { inStr = true; continue; }
+            if (c == '\'') { inChr = true; continue; }
+            if (c == '(') ++depth;
+            else if (c == ')') {
+                if (--depth == 0) { ++j; break; }
+            }
+        }
+        i = j;
+    }
+    return out;
+}
+inline bool vox_codegen_hot_statement_safe(const std::string& code) {
+    std::string s = vox_hot_strip_generated_lambdas(code);
+    return s.find("return") == std::string::npos &&
+           s.find("break;") == std::string::npos &&
+           s.find("continue;") == std::string::npos &&
+           s.find("co_await") == std::string::npos &&
+           s.find("co_return") == std::string::npos &&
+           s.find("goto ") == std::string::npos;
+}
+
+inline std::string vox_hot_register_stmt_unit(std::string code, const std::string& path) {
+    if (!vox_codegen_hot_stmt_active() || vox_codegen_hot_stmt_disable_depth() > 0 || code.empty()) return "";
+    std::string name = "vox_hot_stmt_" +
+        vox_hot_stmt_hex(vox_hot_stmt_fnv1a(vox_codegen_hot_stmt_scope() + "|" + path));
+    for (const auto& u : vox_codegen_hot_stmt_units()) {
+        if (u.name == name) return name + "();";
+    }
+    vox_hot_transform_frame_guards(code, name);
+    vox_codegen_hot_stmt_units().push_back({name, std::move(code)});
+    return name + "();";
+}
+
 struct VoxCodegenSourceScope {
     std::string previousFile;
     std::string previousText;
@@ -403,6 +625,22 @@ inline std::string mapTypeToC(const std::string& typeName){
         return "std::weak_ptr<" + ci + ">";
     }
 
+    // Vox Point<T> maps to the inline C++ vox::VoxPoint<T> wrapper (non-owning pointer).
+    {
+        auto mapPointInner = [&](const std::string& prefix) -> std::string {
+            if (typeName.rfind(prefix, 0) == 0 && typeName.back() == '>') {
+                std::string inner = typeName.substr(prefix.size(), typeName.size() - prefix.size() - 1);
+                while (!inner.empty() && inner.front() == ' ') inner.erase(inner.begin());
+                while (!inner.empty() && inner.back()  == ' ') inner.pop_back();
+                return "vox::VoxPoint<" + mapTypeToC(inner) + ">";
+            }
+            return "";
+        };
+        // Only the class imported from Code/point is mapped.  A plain `Point<T>`
+        // in a project that did not import point.Point is a normal user class.
+        std::string mapped = mapPointInner("vox_mod_Code_point::Point<");
+        if (!mapped.empty()) return mapped;
+    }
     //  asyncio.Task  
     //    vox_abstract_classes / vox_has_subclasses 
     if (typeName.rfind("vox_mod_Code_asyncio::Task<", 0) == 0 && typeName.back() == '>') {
@@ -441,6 +679,10 @@ inline std::string mapTypeToC(const std::string& typeName){
     if (typeName == "int")    return "int";
     if (typeName == "void")   return "void";
     if (typeName == "any")    return "vox::Any";
+    // VoxObject is the built-in marker type. As a variable type it is
+    // represented by the same type-erased storage as any; `is VoxObject`
+    // still checks the dynamic built-in trait at runtime.
+    if (typeName == "VoxObject") return "vox::Any";
     if (typeName == "float")  return "float";
     if (typeName == "double") return "double";
 
@@ -773,6 +1015,10 @@ class RefArgNode : public AstNode {
 public:
     AstNodePtr target;
     bool targetIsOptional = false;
+    bool isCallArgument = false;   // true for ref arguments in calls; false for `Point<T> p = ref x`
+    bool listIndexTarget = false;  // true for ref list[i]; bounds are supplied by the List
+    AstNodePtr listObject;         // list expression for a bounds-checked ref list[i]
+    AstNodePtr listIndex;          // index expression for a bounds-checked ref list[i]
 
     explicit RefArgNode(AstNodePtr t) : target(std::move(t)) {}
 
@@ -780,6 +1026,14 @@ public:
         return "Ref(" + (target ? target->toString() : "") + ")";
     }
     std::string toC() const override {
+        if (!isCallArgument) {
+            if (listIndexTarget && listObject && listIndex) {
+                // Preserve the owning List's range so pointer math / indexing can be checked.
+                return "vox::make_point_index(" + listObject->toC() + ", " + listIndex->toC() + ")";
+            }
+            // Address-of expression: non-owning Point<T> pointing at the lvalue.
+            return "vox::make_point(" + target->toC() + ")";
+        }
         std::string c = target->toC();
         //  optional<T>  T&
         if (targetIsOptional){
@@ -824,6 +1078,7 @@ public:
     bool isHeapCaptured = false;     //   ref lambda 
     bool isWeak = false;
     bool isAssignmentTarget = false;
+    bool isAddressTarget = false;      // target of a non-argument `ref expr` (Point address-of)
     std::shared_ptr<VarAccessSpec> accessor;
     bool accessorRaw = false;
     bool accessorIsField = false;
@@ -1010,6 +1265,7 @@ public:
     bool objectNeedsDeref = false;   //  object  optional
     bool isWeakField = false;        //   weak_ptr typeCheck 
     bool isAssignmentTarget = false;  // other.id = value / other.id += value
+    bool isAddressTarget = false;     // target of a non-argument `ref expr`
     bool accessorUseGetter = false;
     bool accessorRaw = false;
     bool accessorIsStatic = false;
@@ -1056,6 +1312,13 @@ public:
     }
 
     std::string toC() const override {
+        if (member == "value" && !namespaceAccess && object) {
+            std::string ot = objectType;
+            while (!ot.empty() && (ot.back() == '?' || ot.back() == '&')) ot.pop_back();
+            if (ot == "any" || ot == "VoxObject" || ot == "vox::Any") {
+                return "vox::vox_any_value(" + object->toC() + ")";
+            }
+        }
         if (accessorUseGetter && accessor && accessor->readBody) {
             return toCMember("vox_acc_get_" + vox_safe_cpp_name(member) + "()");
         }
@@ -1158,6 +1421,10 @@ public:
 
     bool isTupleIndex = false;
     bool isAssignmentTarget = false;
+    bool magicIndexSetter = false;   // assignment uses `_index_(index, value)`
+    std::string magicIndexReturnType; // matched getter/setter method return type
+    std::string magicIndexParamType;  // selected first _index_ parameter (Vox type)
+    std::string magicIndexValueType;  // selected second _index_ parameter (Vox type)
     int tupleIndex = 0;
 
     IndexNode(AstNodePtr o,
@@ -1186,6 +1453,19 @@ public:
         if (isTupleIndex) {
             return "std::get<" + std::to_string(tupleIndex) + ">("
                 + object->toC() + ")";
+        }
+
+        // Custom class setter: generate an assignment proxy that calls
+        // `_index_(index, value)`. Built-in lists/dicts still return a slot ref.
+        if (isAssignmentTarget && magicIndexSetter) {
+            return "vox::vox_index_magic_assign<"
+                + mapTypeToC(magicIndexParamType) + ", "
+                + mapTypeToC(magicIndexValueType) + ">("
+                + object->toC() + ", " + index->toC() + ")";
+        }
+        if (!isAssignmentTarget && !magicIndexParamType.empty()) {
+            return "vox::vox_index_cast<" + mapTypeToC(magicIndexParamType) + ">("
+                + object->toC() + ", " + index->toC() + ")";
         }
 
         //  vox_index vox_index_assign
@@ -1350,6 +1630,10 @@ public:
     AstNodePtr target;      // /
     bool isDecrement;       // false = ++true = --
     int line = 0;
+    int col = 0;
+    // Non-empty when this is a class ++/-- lowered to
+    // `old = target; target = target +/- Class(1); return old`.
+    std::string classIncrementType;
 
     PostIncrementNode(AstNodePtr t, bool dec, int srcLine = 0)
         : target(std::move(t)), isDecrement(dec), line(srcLine) {}
@@ -1365,6 +1649,15 @@ public:
             std::string newVal = "_vox_acc_old " + std::string(isDecrement ? "-" : "+") + " 1";
             std::string set = vox_accessor_assign_expr(target, newVal);
             return "([&]() { auto _vox_acc_old = " + get + "; " + set + "; return _vox_acc_old; }())";
+        }
+        if (!classIncrementType.empty()) {
+            std::string lhs = target ? target->toC() : std::string();
+            const std::string ctype = mapTypeToC(classIncrementType);
+            const std::string op = isDecrement ? "-" : "+";
+            const std::string oldName = "_vox_class_inc_old_" + std::to_string(line);
+            return "([&]() { auto " + oldName + " = " + lhs + "; " +
+                   lhs + " = " + lhs + " " + op + " " + ctype + "(1); " +
+                   "return " + oldName + "; }())";
         }
         // C++  ++ / -- 
         return "(" + (target ? target->toC() : "") + (isDecrement ? "--" : "++") + ")";
@@ -1392,6 +1685,10 @@ public:
     bool isAppendCall = false;       //    
     std::string appendOwnerClass;    //  
     std::string appendMethodName;    //  
+    // Per argument slot: non-empty when an `any` lvalue is passed to a
+    // concrete `ref T` parameter. Codegen converts it to a T temporary and
+    // writes the temp back into the Any after the call.
+    std::vector<std::string> anyRefConvertTypes;
     bool isClosureCall = false;      //  
     bool isTupleSizeCall = false; //   tuple.size()
 
@@ -1434,6 +1731,7 @@ public:
 
         std::string pre;
         std::vector<std::string> realArgs;
+        std::string anyRefDecls;
 
         if (expandSingleListAsVariadic && args.size() == 1){
             if (auto ll = std::dynamic_pointer_cast<ListLiteralNode>(args[0])){
@@ -1447,6 +1745,21 @@ public:
             for (const auto& a : args){
                 realArgs.push_back(a->toC());
             }
+        }
+
+        // any -> concrete ref conversion: make a temporary of the parameter
+        // type, pass it by reference, and write it back into the Any after the
+        // call through an RAII guard (works for void and value-returning calls).
+        for (std::size_t i = 0; i < anyRefConvertTypes.size() && i < args.size(); ++i) {
+            if (anyRefConvertTypes[i].empty()) continue;
+            if (i >= realArgs.size()) continue;
+            const std::string ctype = mapTypeToC(anyRefConvertTypes[i]);
+            const std::string tag = std::to_string(line) + "_" + std::to_string(i);
+            const std::string tmp = "__vox_anyref_" + tag;
+            const std::string guard = "__vox_anyref_guard_" + tag;
+            anyRefDecls += "    " + ctype + " " + tmp + " = vox::vox_from_any<" + ctype + ">(" + realArgs[i] + ");\n";
+            anyRefDecls += "    vox::VoxAnyRefGuard<" + ctype + "> " + guard + "{" + tmp + ", " + realArgs[i] + "};\n";
+            realArgs[i] = tmp;
         }
 
         std::string call;
@@ -1517,6 +1830,12 @@ public:
             call += ")";
         }
 
+        if (!anyRefDecls.empty()) {
+            std::string body = anyRefDecls;
+            if (!pre.empty()) body += "    " + pre;
+            body += "    return (" + call + ");\n";
+            return "([&]() -> decltype(auto) {\n" + body + "}())";
+        }
         if (pre.empty()) return call;
         return "{ " + pre + call + "; }";
     }
@@ -1597,23 +1916,28 @@ public:
 class HasAttrNode : public AstNode {
 public:
     AstNodePtr object;
-    std::string attr;
-    bool value = false;
-    bool resolved = false;
+    AstNodePtr attrExpr;   // runtime string expression (previously a literal-only compile-time check)
     int line = 0;
     int col = 0;
 
-    HasAttrNode(AstNodePtr obj, std::string a, int srcLine = 0, int srcCol = 0)
-        : object(std::move(obj)), attr(std::move(a)) {
+    HasAttrNode(AstNodePtr obj, AstNodePtr attrN, int srcLine = 0, int srcCol = 0)
+        : object(std::move(obj)), attrExpr(std::move(attrN)) {
         line = srcLine;
         col = srcCol;
     }
 
     std::string toString() const override {
-        return "HasAttr(" + (object ? object->toString() : "") + ", " + attr + ")";
+        return "HasAttr(" + (object ? object->toString() : "")
+             + ", " + (attrExpr ? attrExpr->toString() : "") + ")";
     }
-    std::string toC() const override { return value ? "true" : "false"; }
-    bool needsStringInclude() const override { return false; }
+    std::string toC() const override {
+        std::string objC = object ? object->toC() : "vox::Any()";
+        std::string attrC = attrExpr ? attrExpr->toC() : "\"\"";
+        return "vox::vox_has_attr_value(" + objC + ", vox::vox_str(" + attrC + "))";
+    }
+    bool needsStringInclude() const override {
+        return true;
+    }
 };
 
 class IsNode : public AstNode {
@@ -2222,7 +2546,14 @@ public:
         std::string r;
         std::string base = mapTypeToC(typeName);
         for (const auto& n : names){
-            std::string cn = isGlobal ? ("vox_g_" + vox_safe_cpp_name(n)) : vox_safe_cpp_name(n);
+            // Global storage/uses are emitted as raw "vox_g_" + the Vox name
+            // throughout codegen (including main()'s hot-statement globals).
+            // Applying vox_safe_cpp_name() here made e.g. a top-level variable
+            // named `main` appear as vox_g_vox_user_main in the hot prefix
+            // while helpers referenced vox_g_main. Keep extern declarations on
+            // the same canonical spelling; the vox_g_ prefix already keeps the
+            // result a valid C++ identifier.
+            std::string cn = isGlobal ? ("vox_g_" + n) : vox_safe_cpp_name(n);
             r += "extern " + std::string(isConst ? "const " : "") + base + " " + cn + ";\n";
         }
         return r;
@@ -2313,6 +2644,12 @@ public:
                     }
                     // namespace  Vox 
                     //  guard DLL  traceback
+                    if (!isHeapCaptured && !isReactive && vox_is_shared_owned(typeName) &&
+                        valC != "{}" &&
+                        valC.find("vox_global_init") == std::string::npos &&
+                        valC.rfind("vox::vox_adapt_new_value<", 0) != 0) {
+                        valC = "vox::vox_adapt_new_value<" + baseType + ">(" + valC + ")";
+                    }
                     if (!vox_codegen_in_function_body() && valC != "{}" &&
                         valC.find("vox_global_init") == std::string::npos) {
                         std::string guardFile = sourceFile.empty()
@@ -2506,6 +2843,7 @@ public:
     std::string compoundOp;
     std::optional<ConstraintSet> constraint;    // 
     bool isAnyTarget = false;   //  LHS  any 
+    std::string assignTypeName;    // LHS static type (set by Parser typecheck)
     bool isHeapCaptured = false;   //   ref lambda 
     bool isWeakLhs = false; //  LHS  weak 
     bool expandCompound = false;   //   +=  = +
@@ -2611,6 +2949,13 @@ public:
                 //  
                 rhsC = value->toC();
             }
+        }
+
+        // A shared-owned class with `_new_(T)` cannot rely on C++ implicit
+        // conversion to shared_ptr; construct the owner explicitly.
+        if (!assignTypeName.empty() && !isCompound && !constraint.has_value() &&
+            !isWeakLhs && vox_is_shared_owned(assignTypeName) && !rhsC.empty()) {
+            rhsC = "vox::vox_adapt_new_value<" + mapTypeToC(assignTypeName) + ">(" + rhsC + ")";
         }
 
         const std::string getter = accessorGetterExpr(lhs);
@@ -2818,6 +3163,57 @@ public:
     }
     std::string toC() const override {
         std::string result;
+        bool hotBase = vox_codegen_hot_stmt_active() && vox_codegen_hot_stmt_disable_depth() == 0;
+        bool hasLocal = false;
+        if (hotBase) {
+            for (const auto& st : statements) {
+                if (!st) continue;
+                if (auto v = std::dynamic_pointer_cast<VariableDeclNode>(st)) {
+                    if (!v->isGlobal) { hasLocal = true; break; }
+                }
+                if (st->toString().rfind("NestedFunction(", 0) == 0) { hasLocal = true; break; }
+            }
+        }
+        if (hasLocal) {
+            // Locals belong to the Vox function activation, not to an outlined
+            // helper. Keep this block (and nested blocks) on the normal path.
+            VoxHotStmtDisableScope disableLocals;
+            for (const auto& stmt : statements){
+                if (!stmt) continue;
+                std::string code = stmt->toC();
+                if (code.empty()) continue;
+                result += code;
+                result += "\n";
+            }
+            return result;
+        }
+        if (hotBase) {
+            std::string savedPath = vox_codegen_hot_stmt_block_path();
+            // Keep the block sequence monotonic for the whole function/main.
+            // Restoring it here would give every sibling if/while body the same
+            // path, so their first statements would alias the same helper (and
+            // one statement could silently replace another).
+            int blockId = vox_codegen_hot_stmt_block_seq()++;
+            vox_codegen_hot_stmt_block_path() = savedPath + "/b" + std::to_string(blockId);
+            for (std::size_t si = 0; si < statements.size(); ++si) {
+                const auto& stmt = statements[si];
+                if (!stmt) continue;
+                std::string code = stmt->toC();
+                if (code.empty()) continue;
+                bool safe = vox_codegen_hot_stmt_active() &&
+                            vox_codegen_hot_stmt_disable_depth() == 0 &&
+                            vox_codegen_hot_statement_safe(code);
+                if (safe) {
+                    std::string call = vox_hot_register_stmt_unit(
+                        code, vox_codegen_hot_stmt_block_path() + "/s" + std::to_string(si));
+                    if (!call.empty()) code = call;
+                }
+                result += code;
+                result += "\n";
+            }
+            vox_codegen_hot_stmt_block_path() = savedPath;
+            return result;
+        }
         for (const auto& stmt : statements){
             if (!stmt) continue;
             std::string code = stmt->toC();
@@ -2842,6 +3238,7 @@ public:
     BlockExprNode(std::shared_ptr<BlockNode> s, AstNodePtr l)
         : stmts(std::move(s)), last(std::move(l)) {}
     std::string toC() const override {
+        VoxHotStmtDisableScope hotDisable;
         std::string r = "([&]() -> decltype(auto) {\n";
         if (stmts) r += stmts->toC();
         //   `(int x; x = 5)`AssignmentNode::toC() 
@@ -2897,6 +3294,7 @@ public:
     }
 
     std::string toC() const override {
+        VoxHotStmtDisableScope hotDisable;
         //   [=]  shared_ptr
         std::string captureStr = byRef ? "&" : "=";
         if (byRef && hasHeapCapture) {
@@ -2945,6 +3343,7 @@ public:
     }
 
     std::string toC() const override {
+        VoxHotStmtDisableScope hotDisable;
         // std::function<Ret(Params)> name = [=](Params) -> Ret { body };
         std::string retC = mapTypeToC(returnType);
         std::string fnType = "std::function<" + retC + "(";
@@ -3329,6 +3728,7 @@ private:
 
 public:
     std::string toC() const override {
+        VoxHotStmtDisableScope hotDisable;
         auto stripTrailingSemicolon = [](std::string s) {
             while (!s.empty() &&
                    (s.back() == ';' ||
@@ -3513,6 +3913,7 @@ private:
 
 public:
     std::string toC() const override {
+        VoxHotStmtDisableScope hotDisable;
         const std::size_t n = vars.size();
         std::string r = "{\n";
 
@@ -3525,12 +3926,20 @@ public:
         for (std::size_t i = 0; i < n; ++i) {
             const std::string idx = std::to_string(i);
 
-            // For user-class foreach, iterate a snapshot of the collection.
-            // A method may delete self, whose _del_ removes it from the list
-            // (e.g. bulletManager.remove(self)); mutating the live vector would
-            // invalidate the raw-pointer iterator and crash.
-            bool snapshotForDelete = (n == 1 && vars[i].isUserClass);
-            if (n == 1 && !snapshotForDelete && !vars[i].type.empty() &&
+            // For shared-owned (std::shared_ptr / weak_ptr) foreach elements,
+            // iterate a snapshot of the collection. A method may delete self,
+            // whose _del_ removes it from the list (e.g. bulletManager.remove
+            // (self)); mutating the live vector would invalidate the iterator
+            // and crash.
+            //
+            // Ordinary user classes are value-owned (not shared_ptr). They
+            // must NOT take this snapshot: binding the foreach variable with
+            // auto&& has always let `foreach (Pipe p; p in pipes) p.move();`
+            // mutate the element in the original collection. Snapshotting all
+            // user classes silently changed that into a copy and broke old
+            // programs.
+            bool snapshotForDelete = false;
+            if (n == 1 && !vars[i].type.empty() &&
                 vars[i].type != "any" && vars[i].type != "auto") {
                 std::string ct = mapTypeToC(vars[i].type);
                 if (ct.rfind("std::shared_ptr<", 0) == 0 || ct.rfind("std::weak_ptr<", 0) == 0)
@@ -3543,11 +3952,15 @@ public:
             r += emitIterable(vars[i].iterable);
             r += ";\n";
 
-            r += "    auto __vox_it_" + idx;
-            r += " = __vox_coll_" + idx + "._begin_();\n";
+            r += "    auto __vox_it_storage_" + idx;
+            r += " = vox::vox_with_object(__vox_coll_" + idx + ")._begin_();\n";
+            r += "    auto&& __vox_it_" + idx + " = vox::vox_with_object(__vox_it_storage_" + idx + ");\n";
         }
 
         // 2.  iterable
+        // Lazy iteration: only _begin_ runs up front. _current_ is fetched
+        // inside the body iteration; _next_ runs in the for-increment after
+        // the body (so continue advances, while break does not).
         r += "    for (; ";
 
         for (std::size_t i = 0; i < n; ++i) {
@@ -3558,7 +3971,18 @@ public:
             r += "!__vox_it_" + std::to_string(i) + "._done_()";
         }
 
-        r += "; ) {\n";
+        r += "; ";
+        if (n == 1) {
+            r += "__vox_it_0._next_()";
+        } else {
+            r += "([&]() { ";
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::string si = std::to_string(i);
+                r += "if (!__vox_it_" + si + "._done_()) { __vox_it_" + si + "._next_(); } ";
+            }
+            r += "}())";
+        }
+        r += ") {\n";
 
         // 3. 
         if (n == 1) {
@@ -3574,9 +3998,13 @@ public:
                     r += "        auto&& " + vars[0].name + " = " + cur + ";\n";
                 } else {
                     std::string cast;
-                    if (vt == "int" || vt == "int32" || vt == "int64" || vt == "int8" || vt == "int16" ||
-                        vt == "uint8" || vt == "uint16" || vt == "uint32" || vt == "uint64" ||
-                        vt == "float" || vt == "double" || vt == "bool" || vt == "char") {
+                    if (vt == "double") {
+                        cast = "vox::vox_cast_double(" + cur + ")";
+                    } else if (vt == "float") {
+                        cast = "vox::vox_cast_float(" + cur + ")";
+                    } else if (vt == "int" || vt == "int32" || vt == "int64" || vt == "int8" || vt == "int16" ||
+                               vt == "uint8" || vt == "uint16" || vt == "uint32" || vt == "uint64" ||
+                               vt == "bool" || vt == "char") {
                         cast = "(" + ct + ")vox::vox_cast_int(" + cur + ")";
                     } else {
                         cast = cur;
@@ -3588,7 +4016,6 @@ public:
                 r += vars[0].name;
                 r += " = __vox_it_0._current_();\n";
             }
-            r += "        __vox_it_0._next_();\n";
         } else {
             for (std::size_t i = 0; i < n; ++i) {
                 const std::string idx = std::to_string(i);
@@ -3638,6 +4065,14 @@ public:
                     r += "            " + vars[i].name;
                     r += " = vox::vox_str(";
                     r += currentVal + ");\n";
+                } else if (baseType == "double") {
+                    r += "            " + vars[i].name;
+                    r += " = vox::vox_cast_double(";
+                    r += currentVal + ");\n";
+                } else if (baseType == "float") {
+                    r += "            " + vars[i].name;
+                    r += " = vox::vox_cast_float(";
+                    r += currentVal + ");\n";
                 } else if (baseType == "bool") {
                     r += "            " + vars[i].name;
                     r += " = vox::vox_cast_bool(";
@@ -3647,8 +4082,6 @@ public:
                     r += " = " + currentVal + ";\n";
                 }
 
-                r += "            __vox_it_" + idx;
-                r += "._next_();\n";
                 r += "        }\n";
             }
         }
@@ -3733,8 +4166,9 @@ public:
             r += emitWithTrace(iterVars[i].iterable, "{}");
             r += ";\n";
 
-            r += "    auto __vox_it_" + idx;
-            r += " = __vox_coll_" + idx + "._begin_();\n";
+            r += "    auto __vox_it_storage_" + idx;
+            r += " = vox::vox_with_object(__vox_coll_" + idx + ")._begin_();\n";
+            r += "    auto&& __vox_it_" + idx + " = vox::vox_with_object(__vox_it_storage_" + idx + ");\n";
         }
 
         // No variables means there is no iterator termination condition.
@@ -3749,12 +4183,22 @@ public:
                 r += "!__vox_it_" + std::to_string(i) + "._done_()";
             }
         }
-        r += "; ) {\n";
+        r += "; ";
+        if (n == 1) {
+            r += "__vox_it_0._next_()";
+        } else {
+            r += "([&]() { ";
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::string si = std::to_string(i);
+                r += "if (!__vox_it_" + si + "._done_()) { __vox_it_" + si + "._next_(); } ";
+            }
+            r += "}())";
+        }
+        r += ") {\n";
 
         if (n == 1) {
             r += "        auto&& " + iterVars[0].name;
             r += " = __vox_it_0._current_();\n";
-            r += "        __vox_it_0._next_();\n";
         } else {
             for (std::size_t i = 0; i < n; ++i) {
                 const std::string idx = std::to_string(i);
@@ -3795,7 +4239,6 @@ public:
                     r += " = " + currentVal + ";\n";
                 }
 
-                r += "            __vox_it_" + idx + "._next_();\n";
                 r += "        }\n";
             }
         }
@@ -4198,6 +4641,14 @@ public:
 
         std::string result = templateHeader;
 
+        // Free zero-argument app functions are safe to split into per-statement
+        // helper TUs in hot mode. Functions with parameters/methods may refer to
+        // activation-local state, so they stay on the normal codegen path.
+        bool hotEligible = !hasVariadic && templateParams.empty() &&
+                           params.empty() && !isModuleInline;
+        VoxHotCodegenFunctionScope hotFnScope(hotEligible,
+            "fn:" + name + "|" + returnType);
+
         // ----------  ----------
         if (hasVariadic){
             result += mapTypeToC(returnType) + " " + funcName + "(";
@@ -4478,6 +4929,12 @@ public:
     std::string sourceFile;
     int importLine = 0;
     std::vector<std::string> importNames;
+    // Imports renamed by `using Old = Alias;`: the old short name is freed
+    // for a later conflicting import and skipped by conflict checking.
+    std::vector<std::string> renamedImportNames;
+    // (original imported name, new local alias) pairs emitted as
+    // `using Alias = module::Original;` in generated C++.
+    std::vector<std::pair<std::string, std::string>> renamedImportAliases;
     std::vector<std::string> internalUsings;
     //   `from X using a;`  using X::a;
     std::vector<std::pair<std::string, std::string>> internalUsingNames;
@@ -4805,11 +5262,27 @@ public:
                 for (const auto& n : s->publicExportedNames()) publicNames.insert(n);
             }
             for (const auto& n : publicNames){
+                std::string alias;
+                for (const auto& ra : renamedImportAliases) {
+                    if (ra.first == n) { alias = ra.second; break; }
+                }
+                if (!alias.empty()) {
+                    r += "using " + alias + " = " + name + "::" + n + ";\n";
+                    continue;
+                }
                 r += "using " + name + "::" + n + ";\n";
             }
         } else if (!importNames.empty()){
             //  from X using a, b;  
             for (const auto& n : importNames){
+                std::string alias;
+                for (const auto& ra : renamedImportAliases) {
+                    if (ra.first == n) { alias = ra.second; break; }
+                }
+                if (!alias.empty()) {
+                    r += "using " + alias + " = " + name + "::" + n + ";\n";
+                    continue;
+                }
                 r += "using " + name + "::" + n + ";\n";
             }
         }
@@ -4864,6 +5337,7 @@ public:
     }
 
     std::string toC() const override {
+        VoxHotStmtDisableScope hotDisable;
         std::string tryPart = "try {\n";
         if (tryBody) tryPart += tryBody->toC();
         tryPart += "}";
@@ -4946,6 +5420,7 @@ struct SwitchCase {
     AstNodePtr value;                       // case nullptr = default
     AstNodePtr whenCond;                    //  when 
     std::shared_ptr<BlockNode> body;
+    std::string typeCase;                   // non-empty: `case Type:` runtime type match
 };
 
 class SwitchNode : public AstNode {
@@ -4974,12 +5449,15 @@ public:
         const SwitchCase* defaultCase = nullptr;
 
         for (const auto& c : cases) {
-            if (c.value) {
+            if (c.value || !c.typeCase.empty()) {
                 r += first ? "    if (" : "    else if (";
                 first = false;
-                
-                // 
-                r += "vox::vox_truthy(_vox_switch_val == " + c.value->toC() + ")";
+                if (!c.typeCase.empty()) {
+                    r += "vox::vox_is_type_ex(_vox_switch_val, \"" + escapeCString(voxTagOfTypeName(c.typeCase)) + "\")";
+                } else {
+                    // 
+                    r += "vox::vox_truthy(_vox_switch_val == " + c.value->toC() + ")";
+                }
                 
                 //  when 
                 if (c.whenCond) {
@@ -5012,7 +5490,9 @@ public:
     bool needsStringInclude() const override {
         if (expr && expr->needsStringInclude()) return true;
         for (const auto& c : cases){
+            if (!c.typeCase.empty()) return true;
             if (c.value && c.value->needsStringInclude()) return true;
+            if (c.whenCond && c.whenCond->needsStringInclude()) return true;
             if (c.body && c.body->needsStringInclude()) return true;
         }
         return false;
@@ -5145,6 +5625,7 @@ public:
     std::string name;
     std::vector<std::string> bases;
     std::vector<bool> baseIsInterface;      //   bases 
+    std::vector<bool> baseIsVirtual;        // diamond-relevant user class bases use C++ virtual inheritance
     std::vector<ClassField> fields;
     std::vector<ClassSignal> signals;
     std::vector<ClassMethod> methods;
@@ -5242,6 +5723,31 @@ public:
                 }
             }
             r += "        return false;\n    }\n";
+            r += "    virtual bool vox_reflect_has(const std::string& __vox_name) const {\n";
+            for (const auto& b : bases) {
+                r += "        if (" + b + "::vox_reflect_has(__vox_name)) return true;\n";
+            }
+            {
+                std::set<std::string> reflNames;
+                for (const auto& f : fields) if (f.access == "public") reflNames.insert(f.name);
+                for (const auto& m : methods) if (m.access == "public") reflNames.insert(m.name);
+                if (reflNames.empty()) {
+                    r += "        return false;\n";
+                } else {
+                    r += "        return ";
+                    bool firstRefl = true;
+                    for (const auto& n : reflNames) {
+                        if (!firstRefl) r += " || ";
+                        firstRefl = false;
+                        r += "__vox_name == \"" + escapeCString(n) + "\"";
+                    }
+                    r += ";\n";
+                }
+            }
+            r += "    }\n";
+            r += "    virtual bool vox_reflect_read(const std::string&, vox::Any&) const { return false; }\n";
+            r += "    virtual bool vox_reflect_write(const std::string&, const vox::Any&) const { return false; }\n";
+            r += "    virtual bool vox_reflect_call(const std::string&, const std::vector<vox::Any>&, vox::Any&) const { return false; }\n";
 
             //   
             bool isExceptionClass = false;
@@ -5337,7 +5843,9 @@ public:
             for (std::size_t i = 0; i < bases.size(); ++i){
                 if (i > 0) r += ", ";
                 bool isIface = (i < baseIsInterface.size()) ? baseIsInterface[i] : false;
-                if (isIface){
+                bool isVirtual = isIface ||
+                    (i < baseIsVirtual.size() && baseIsVirtual[i]);
+                if (isVirtual){
                     r += "virtual public " + bases[i];
                 } else {
                     r += "public " + bases[i];
@@ -5534,7 +6042,19 @@ public:
                         break;
                     }
                 }
-                if (hasSameInit) continue;
+                if (hasSameInit) {
+                    // The identical _init_(string) already generates
+                    // Class(const vox::String&). Still keep the const char*
+                    // overload of _new_(string) so string literals work with
+                    // implicit conversion (e.g. `DynamicInt n = "123";`).
+                    if (m.params[0].type == "string") {
+                        std::string pName = m.params[0].name;
+                        r += "    " + name + "(const char* " + pName + ") {\n";
+                        r += "        _new_(vox::String(" + pName + "));\n";
+                        r += "    }\n\n";
+                    }
+                    continue;
+                }
 
                 std::string pType = mapTypeToC(m.params[0].type);
                 std::string pName = m.params[0].name;
@@ -5751,17 +6271,187 @@ public:
 
         //  is 
         if (bases.empty()){
-            r += "    bool vox_is_type(const vox::String& t) const {\n";
+            r += "    virtual bool vox_is_type(const vox::String& t) const {\n";
             r += "        return t == \"" + name + "\";\n";
             r += "    }\n\n";
         } else {
-            r += "    bool vox_is_type(const vox::String& t) const {\n";
+            r += "    virtual bool vox_is_type(const vox::String& t) const {\n";
             r += "        if (t == \"" + name + "\") return true;\n";
             for (const auto& b : bases){
                 r += "        if (" + b + "::vox_is_type(t)) return true;\n";
             }
             r += "        return false;\n";
             r += "    }\n\n";
+        }
+
+        // Runtime class reflection: public fields / methods, including base classes.
+        r += "    virtual bool vox_reflect_has(const std::string& __vox_name) const {\n";
+        for (const auto& b : bases){
+            r += "        if (" + b + "::vox_reflect_has(__vox_name)) return true;\n";
+        }
+        {
+            std::set<std::string> reflNames;
+            for (const auto& f : fields) if (f.access == "public") reflNames.insert(f.name);
+            for (const auto& m : methods) if (m.access == "public") reflNames.insert(m.name);
+            if (reflNames.empty()) {
+                r += "        return false;\n";
+            } else {
+                r += "        return ";
+                bool firstRefl = true;
+                for (const auto& n : reflNames) {
+                    if (!firstRefl) r += " || ";
+                    firstRefl = false;
+                    r += "__vox_name == \"" + escapeCString(n) + "\"";
+                }
+                r += ";\n";
+            }
+        }
+        r += "    }\n\n";
+
+        // Dynamic field read: honors custom read accessors and skips write-only properties.
+        auto reflFieldReadExpr = [&](const ClassField& f) -> std::string {
+            if (f.accessor && f.accessor->readBody) {
+                return "vox_acc_get_" + vox_safe_cpp_name(f.name) + "()";
+            }
+            std::string expr = f.isStatic ? f.name : ("this->" + f.name);
+            if (f.isReactive) {
+                expr = "static_cast<" + mapTypeToC(f.typeName) + ">(" + expr + ")";
+            }
+            return expr;
+        };
+        r += "    virtual bool vox_reflect_read(const std::string& __vox_name, vox::Any& __vox_out) const {\n";
+        for (const auto& f : fields) {
+            if (f.access != "public") continue;
+            if (f.accessor && !f.accessor->read) continue;
+            r += "        if (__vox_name == \"" + escapeCString(f.name) + "\") { __vox_out = vox::Any(" + reflFieldReadExpr(f) + "); return true; }\n";
+        }
+        for (const auto& b : bases) {
+            if (b == "Exception" || b == "vox::Exception") continue;
+            r += "        if (" + b + "::vox_reflect_read(__vox_name, __vox_out)) return true;\n";
+        }
+        r += "        return false;\n    }\n\n";
+
+        // Dynamic field write: obeys const fields and write accessors.
+        r += "    virtual bool vox_reflect_write(const std::string& __vox_name, const vox::Any& __vox_value) const {\n";
+        for (const auto& f : fields) {
+            if (f.access != "public" || f.isConst) continue;
+            if (f.accessor && !f.accessor->write) continue;
+            const std::string ctype = mapTypeToC(f.typeName);
+            const std::string fromAny = "vox::vox_from_any<" + ctype + ">(__vox_value)";
+            r += "        if (__vox_name == \"" + escapeCString(f.name) + "\" && vox::vox_any_can_cast<" + ctype + ">(__vox_value)) { ";
+            if (f.accessor && f.accessor->writeBody) {
+                r += "vox_acc_set_" + vox_safe_cpp_name(f.name) + "(" + fromAny + "); ";
+            } else {
+                const std::string target = f.isStatic ? f.name : ("this->" + f.name);
+                r += target + " = " + fromAny + "; ";
+            }
+            r += "return true; }\n";
+        }
+        for (const auto& b : bases) {
+            if (b == "Exception" || b == "vox::Exception") continue;
+            r += "        if (" + b + "::vox_reflect_write(__vox_name, __vox_value)) return true;\n";
+        }
+        r += "        return false;\n    }\n\n";
+
+        // Dynamic public method dispatch by name. Variadic and ref-parameter methods are not
+        // exposed to dynamic calls (they cannot be bound from runtime Any arguments safely).
+        r += "    virtual bool vox_reflect_call(const std::string& __vox_name, const std::vector<vox::Any>& __vox_args, vox::Any& __vox_out) const {\n";
+        for (const auto& m : methods) {
+            if (m.access != "public" || m.isCtor || m.isDtor || m.isAbstract) continue;
+            bool dynamicCallable = true;
+            for (const auto& p : m.params) {
+                if (p.isRef || p.isVariadic || p.type.rfind("Reactive<", 0) == 0) { dynamicCallable = false; break; }
+            }
+            if (!dynamicCallable) continue;
+            const int total = (int)m.params.size();
+            for (int n = 0; n <= total; ++n) {
+                bool omitOk = true;
+                for (int i = n; i < total; ++i) {
+                    if (!m.params[i].defaultValue) { omitOk = false; break; }
+                }
+                if (!omitOk) continue;
+                std::string argExprs;
+                std::string argChecks;
+                for (int i = 0; i < total; ++i) {
+                    if (i) argExprs += ", ";
+                    if (i < n) {
+                        const std::string ct = mapTypeToC(m.params[i].type);
+                        argExprs += "vox::vox_from_any<" + ct + ">(__vox_args[" + std::to_string(i) + "])";
+                        argChecks += " && vox::vox_any_can_cast<" + ct + ">(__vox_args[" + std::to_string(i) + "])";
+                    } else {
+                        const auto& dv = m.params[i].defaultValue;
+                        if (std::dynamic_pointer_cast<NullNode>(dv)) argExprs += nullAsType(m.params[i].type);
+                        else argExprs += dv->toC();
+                    }
+                }
+                const std::string callExpr = "this->" + m.name + "(" + argExprs + ")";
+                r += "        if (__vox_name == \"" + escapeCString(m.name) + "\" && __vox_args.size() == " + std::to_string(n) + argChecks + ") { ";
+                if (m.returnType.empty() || m.returnType == "void") {
+                    r += callExpr + "; __vox_out = vox::Any{}; return true; }\n";
+                } else if (m.returnType == "any") {
+                    r += "__vox_out = " + callExpr + "; return true; }\n";
+                } else {
+                    r += "__vox_out = vox::Any(" + callExpr + "); return true; }\n";
+                }
+            }
+        }
+        for (const auto& b : bases) {
+            if (b == "Exception" || b == "vox::Exception") continue;
+            r += "        if (" + b + "::vox_reflect_call(__vox_name, __vox_args, __vox_out)) return true;\n";
+        }
+        r += "        return false;\n    }\n\n";
+
+        // Dynamic construction by class name. Only concrete non-generic classes are registered.
+        if (!isAbstract && templateParams.empty() && !isPrivate) {
+            const bool sharedOwned = vox_is_shared_owned(name);
+            r += "    static vox::Any __vox_reflect_new(const vox::List<vox::Any>& __vox_args, bool& __vox_ok) {\n";
+            r += "        __vox_ok = false;\n";
+            bool hasPublicCtor = false;
+            for (const auto& m : methods) if (m.isCtor && m.access == "public") { hasPublicCtor = true; break; }
+            auto emitNewBranch = [&](const std::vector<Param>& params, int n) {
+                std::string argsExpr;
+                std::string argChecks;
+                for (int i = 0; i < (int)params.size(); ++i) {
+                    if (i) argsExpr += ", ";
+                    if (i < n) {
+                        const std::string ct = mapTypeToC(params[i].type);
+                        argsExpr += "vox::vox_from_any<" + ct + ">(__vox_args[" + std::to_string(i) + "])";
+                        argChecks += " && vox::vox_any_can_cast<" + ct + ">(__vox_args[" + std::to_string(i) + "])";
+                    } else {
+                        const auto& dv = params[i].defaultValue;
+                        if (std::dynamic_pointer_cast<NullNode>(dv)) argsExpr += nullAsType(params[i].type);
+                        else argsExpr += dv->toC();
+                    }
+                }
+                std::string constructed = sharedOwned
+                    ? ("std::make_shared<" + name + ">(" + argsExpr + ")")
+                    : (name + "(" + argsExpr + ")");
+                r += "        if (__vox_args.size() == " + std::to_string(n) + argChecks + ") { __vox_ok = true; return vox::Any(" + constructed + "); }\n";
+            };
+            if (!hasPublicCtor) {
+                emitNewBranch({}, 0);
+            } else {
+                for (const auto& m : methods) {
+                    if (!m.isCtor || m.access != "public") continue;
+                    bool okCtor = true;
+                    for (const auto& p : m.params) {
+                        if (p.isRef || p.isVariadic || p.type.rfind("Reactive<", 0) == 0) { okCtor = false; break; }
+                    }
+                    if (!okCtor) continue;
+                    const int total = (int)m.params.size();
+                    for (int n = 0; n <= total; ++n) {
+                        bool omitOk = true;
+                        for (int i = n; i < total; ++i) {
+                            if (!m.params[i].defaultValue) { omitOk = false; break; }
+                        }
+                        if (omitOk) emitNewBranch(m.params, n);
+                    }
+                }
+            }
+            r += "        return vox::Any{};\n    }\n";
+            r += "#ifndef VOX_HOT_NO_REFLECT_REGISTER\n";
+            r += "    inline static bool __vox_reflect_registered = vox::vox_register_any_factory(\"" + escapeCString(name) + "\", &" + name + "::__vox_reflect_new);\n";
+            r += "#endif\n\n";
         }
 
         //   friend 
@@ -6311,17 +7001,17 @@ public:
         //  > <= >=  _lt_ 
         if (magic.count("_lt_")){
             if (magic.count("_gt_") == 0){
-                r += "inline bool operator>(const " + name + "& _a, const " + name + "& _b) {\n";
+                r += "inline bool operator>(const " + selfType + "& _a, const " + selfType + "& _b) {\n";
                 r += "    return _b < _a;\n";
                 r += "}\n\n";
             }
             if (magic.count("_le_") == 0){
-                r += "inline bool operator<=(const " + name + "& _a, const " + name + "& _b) {\n";
+                r += "inline bool operator<=(const " + selfType + "& _a, const " + selfType + "& _b) {\n";
                 r += "    return !(_b < _a);\n";
                 r += "}\n\n";
             }
             if (magic.count("_ge_") == 0){
-                r += "inline bool operator>=(const " + name + "& _a, const " + name + "& _b) {\n";
+                r += "inline bool operator>=(const " + selfType + "& _a, const " + selfType + "& _b) {\n";
                 r += "    return !(_a < _b);\n";
                 r += "}\n\n";
             }
@@ -6534,7 +7224,11 @@ public:
                 std::string cppName = "vox_g_" + var.names[i];
                 result += prefix + "const " + baseType + " " + cppName;
                 if (i < var.values.size() && var.values[i]){
-                    result += " = " + var.values[i]->toC();
+                    std::string initC = var.values[i]->toC();
+                    if (!var.isReactive && vox_is_shared_owned(var.typeName)) {
+                        initC = "vox::vox_adapt_new_value<" + baseType + ">(" + initC + ")";
+                    }
+                    result += " = " + initC;
                 }
                 result += ";\n";
             }
@@ -6564,7 +7258,11 @@ public:
                 }
                 if (constFieldClasses.count(clsName) > 0){
                     if (i < var.values.size() && var.values[i]){
-                        result += prefix + baseType + " " + cppName + "{" + var.values[i]->toC() + "};\n";
+                        std::string initC = var.values[i]->toC();
+                        if (!var.isReactive && vox_is_shared_owned(var.typeName)) {
+                            initC = "vox::vox_adapt_new_value<" + baseType + ">(" + initC + ")";
+                        }
+                        result += prefix + baseType + " " + cppName + "{" + initC + "};\n";
                     } else {
                         result += prefix + baseType + " " + cppName + "{};\n";
                     }
@@ -7323,6 +8021,11 @@ public:
         }
         result += "\n";
 
+        if (vox_codegen_hot_stmt_wanted()) {
+            result += "#include \"vox_hot_stmt_meta.hpp\"\n";
+            result += "#include \"vox_hot_helpers.hpp\"\n\n";
+        }
+
         // ----  ----
         for (const auto& stmt : statements){
             if (auto fn = std::dynamic_pointer_cast<FunctionDeclNode>(stmt)){
@@ -7340,8 +8043,26 @@ public:
         result += "    vox_set_main_source(\""
                 + escapeCString(sourceFile) + "\");\n";
         result += "    vox_cli_init(argc, argv);\n";   // 
+        result += "    vox::vox_point_check_install();\n"; // optional --point-check native crash reporting
         //  main  FrameGuard
         VoxCodegenFunctionScope mainBodyScope("");
+        VoxHotCodegenFunctionScope hotMainScope(
+            vox_codegen_hot_stmt_wanted(), "main", "main");
+        int hotMainSeq = 0;
+        auto emitMainStatement = [&](const AstNodePtr& node, const std::string& text) {
+            std::string path = vox_codegen_hot_stmt_block_path() + "/s" + std::to_string(hotMainSeq++);
+            bool safe = vox_codegen_hot_stmt_active() &&
+                        vox_codegen_hot_stmt_disable_depth() == 0 && node != nullptr &&
+                        vox_codegen_hot_statement_safe(text);
+            if (safe) {
+                std::string call = vox_hot_register_stmt_unit(text, path);
+                if (!call.empty()) {
+                    result += "        " + call + "\n";
+                    return;
+                }
+            }
+            result += text;
+        };
         result += "    try {\n";
         for (const auto& stmt : statements){
             if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(stmt)){
@@ -7385,9 +8106,10 @@ public:
                         std::string stmtCode = cppName;
                         if (valueC) stmtCode += " = " + *valueC;
                         stmtCode += ";";
-                        result += "        "
+                        std::string emitted = "        "
                                 + vox_codegen_wrap_statement(stmtCode, var->line)
                                 + "\n";
+                        emitMainStatement(stmt, emitted);
                     };
 
                     //  any main 
@@ -7424,6 +8146,9 @@ public:
                         const std::string* pValue = nullptr;
                         if (i < var->values.size() && var->values[i]){
                             valueC = var->values[i]->toC();
+                            if (!var->isReactive && vox_is_shared_owned(var->typeName)) {
+                                valueC = "vox::vox_adapt_new_value<" + baseType + ">(" + valueC + ")";
+                            }
                             pValue = &valueC;
                         }
                         emitGlobalInit(cppName, pValue);
@@ -7501,7 +8226,7 @@ public:
                 while (colStart < (int)srcLine.size() && srcLine[colStart] == ' ') colStart++;
                 int colLen = (int)srcLine.size() - colStart;
 
-                result += "        { vox::FrameGuard _vfg(\""
+                std::string emitted = "        { vox::FrameGuard _vfg(\""
                     + escapeCString(sourceFile) + "\", "
                     + std::to_string(ln) + ", \""
                     + escapeCString(srcLine) + "\", "
@@ -7509,8 +8234,9 @@ public:
                     + std::to_string(colLen) + ", -1, 0, "
                     + vox_codegen_function_literal() + "); "
                     + code + " }\n";
+                emitMainStatement(stmt, emitted);
             } else {
-                result += "        " + code + "\n";
+                emitMainStatement(stmt, "        " + code + "\n");
             }
         }
         result += "    } catch (const vox::Exception& e) {\n";
