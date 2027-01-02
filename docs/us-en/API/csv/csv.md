@@ -69,7 +69,7 @@ csv.Table table = csv.parseTableFile(new File("./data.csv"));
 
 - Raises `FileNotFoundException` when the file is missing.
 - Reads the entire file into memory; split very large files yourself.
-- Does not strip a UTF-8 BOM. If the first column name starts with `\uFEFF`, clean it manually.
+- Automatically strips a UTF-8 BOM, so the first column name will not contain `\uFEFF`.
 
 ---
 
@@ -190,10 +190,11 @@ csv.writeFile(new File("./scores.csv"), t.rows);
 
 ## 6. Notes & Limitations
 
+- **Malformed quoting raises**: unterminated quotes, a quote inside an unquoted field, and extra characters after a closing quote raise `ValueException` instead of silently producing corrupt fields.
 - **No type inference**: every parsed field is a string. Convert to numbers yourself (for example with `toInt()`).
 - **No normalization beyond quoting**: the parser does not collapse whitespace. Quotes are syntax, not content.
 - **Blank lines are not skipped**: consecutive newlines create rows containing only `""`. Filter them out before relying on row numbers.
-- **BOM is not stripped**: with a UTF-8 BOM, the first header cell contains the BOM character.
+- **BOM is stripped automatically**: a leading UTF-8 BOM is removed before parsing.
 - **Tables align by position**: `Table` trusts the header order and does not validate the width of each row.
 - **Memory use**: `parse` / `parseFile` keep both the source text and the parsed structure. Consider a streaming approach for huge files.
 - **Writing overwrites**: `writeFile` does not append and does not create directories.

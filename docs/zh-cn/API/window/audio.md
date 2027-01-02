@@ -134,3 +134,12 @@ A：`music.play(loop=true)`；`Sound.play()` 的 `loop` 参数也接受，但音
 
 **Q：音量范围是多少？**  
 A：`setVolume(int)` 使用 0–100 的整数音量；需要立刻静音请用 `stop()` / `pause()`。
+
+
+## 7. 底层访问（2.5.0）
+
+- `Music.getHandle()` / `Sound.getHandle()`：底层音频句柄。
+- `getDuration()`、`getFrameCount()`、`getSampleRate()`、`getChannels()`：已解码音频的长度、帧数、采样率、声道数。
+- `getVolume()`；`Sound.setVolume(int)`：音量读写。
+- `Music.isPlaying()` / `isPaused()`；`Sound.isPlaying()`：当前播放状态。
+- `Music.getRawSamples()` / `Sound.getRawSamples()`：全部解码为双声道交错 `float` PCM 的 `List<float>` 快照。

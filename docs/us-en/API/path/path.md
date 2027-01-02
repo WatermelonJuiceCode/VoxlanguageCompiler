@@ -95,6 +95,23 @@ string backup = path.join(dir, name + ".bak");
 Debug.log(backup);
 ```
 
+### 3.1 Filesystem Glob
+
+```vox
+List<string> txt = path.globPaths("assets", "**/*.txt");
+path.Path dir = new path.Path("assets");
+List<string> md = dir.glob("docs/*.md");
+```
+
+| Function / Method | Returns | Description |
+|---|---|---|
+| `globPaths(string root, string pattern)` | `List<string>` | Find entries under root matching a relative glob; normalized absolute `/` paths |
+| `Path.glob(string pattern)` | `List<string>` | Equivalent to `globPaths(this.raw(), pattern)` |
+
+- Supports segment `*`, `?` (one byte) and cross-segment `**` (zero or more directory segments).
+- Patterns are relative to root; `**/*.txt` recurses txt files and `sub/**/*.txt` recurses under sub.
+- Returned paths are absolute and normalized; order is not guaranteed. It walks real filesystem entries via `Code.system.listDirRecursive`; bundled resources are not included.
+
 ## 4. The `path.Path` Class
 
 ```vox
@@ -122,6 +139,7 @@ Debug.log(string(p));         // docs/guide/intro.md
 | `exists()` | `bool` | Whether the path exists on disk |
 | `isFile()` | `bool` | Whether it is a regular file |
 | `isDir()` | `bool` | Whether it is a directory |
+| `glob(string pattern)` | `List<string>` | Find entries under this path by relative glob; normalized absolute `/` paths |
 | `_string_()` | `string` | Returns `raw()` when printed or concatenated |
 
 `join` / `normalize` / `toPlatform` / `toUnix` **do not mutate** the original object; keep the returned value. `exists()`, `isFile()` and `isDir()` delegate to `Code.File`, so resources bundled into the executable count as existing.

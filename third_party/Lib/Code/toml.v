@@ -1,13 +1,13 @@
 /-
 ## toml (module)
 
-A small TOML reader: tables, arrays of tables, inline tables, strings, numbers,
-booleans and datetimes. Parse some text or a file, then walk the TomlValue tree
-with get / at / asInt. 😊
+A small TOML reader/writer: tables, arrays of tables, inline tables, strings, numbers,
+booleans and datetimes. Parse some text or a file, walk the TomlValue tree with
+get / at / asInt, and write it back with stringify / writeFile. 😊
 
 ## toml（配置）
-小巧的 TOML 解析器：表、表数组、内联表、字符串、数字、布尔和日期时间都能读。
-把文本或文件解析成 TomlValue 树，再用 get / at / asInt 取值。
+小巧的 TOML 读写器：表、表数组、内联表、字符串、数字、布尔和日期时间都能读写。
+把文本或文件解析成 TomlValue 树，用 get / at / asInt 取值，再通过 stringify / writeFile 写回。
 -/
 
 using Code;
@@ -162,6 +162,116 @@ class TomlValue {
         return "?";
     }
 
+    private static bool _isBareKey(string k) {
+        if (k.size() == 0) { return false; }
+        int i = 0;
+        while (i < k.byteSize()) {
+            char c = (char)k.byteAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                i = i + 1;
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static string _quoteString(string x) {
+        string r = "\"";
+        int i = 0;
+        while (i < x.byteSize()) {
+            char c = (char)x.byteAt(i);
+            if (c == '\\')      { r = r + "\\\\"; }
+            else if (c == '"')  { r = r + "\\\""; }
+            else if (c == '\n') { r = r + "\\n"; }
+            else if (c == '\r') { r = r + "\\r"; }
+            else if (c == '\t') { r = r + "\\t"; }
+            else if (c == '\b') { r = r + "\\b"; }
+            else if (c == '\f') { r = r + "\\f"; }
+            else if ((int)c >= 0 && (int)c < 32) {
+                int code = (int)c;
+                int hi = code / 16;
+                int lo = code % 16;
+                r = r + "\\u00";
+                if (hi < 10) { r = r + string(char('0' + hi)); }
+                else         { r = r + string(char('a' + hi - 10)); }
+                if (lo < 10) { r = r + string(char('0' + lo)); }
+                else         { r = r + string(char('a' + lo - 10)); }
+            }
+            else { r = r + string(c); }
+            i = i + 1;
+        }
+        return r + "\"";
+    }
+
+    private static string _quoteKey(string k) {
+        if (TomlValue._isBareKey(k)) { return k; }
+        return TomlValue._quoteString(k);
+    }
+
+    private string _inlineValue() {
+        if (self.kind == 0) {
+            raise ValueException("TOML cannot represent null values");
+        }
+        if (self.kind == 1) { return self.b ? "true" : "false"; }
+        if (self.kind == 2) { return string(self.i); }
+        if (self.kind == 3) {
+            string r = string(self.d);
+            if (r.find(".") == -1 && r.find("e") == -1 && r.find("E") == -1 &&
+                r.find("inf") == -1 && r.find("nan") == -1) {
+                r = r + ".0";
+            }
+            return r;
+        }
+        if (self.kind == 4) { return TomlValue._quoteString(self.s); }
+        if (self.kind == 7) { return self.s; }
+        if (self.kind == 5) {
+            string r = "[";
+            int i = 0;
+            while (i < self.arr.size()) {
+                if (i > 0) { r = r + ", "; }
+                r = r + self.arr[i]._inlineValue();
+                i = i + 1;
+            }
+            return r + "]";
+        }
+        if (self.kind == 6) {
+            if (self.tbl.size() == 0) { return "{}"; }
+            string r = "{ ";
+            List<string> ks = self.tbl.keys();
+            int i = 0;
+            while (i < ks.size()) {
+                if (i > 0) { r = r + ", "; }
+                r = r + TomlValue._quoteKey(ks[i]) + " = " + self.tbl[ks[i]]._inlineValue();
+                i = i + 1;
+            }
+            return r + " }";
+        }
+        return "";
+    }
+
+    /-
+    Serialize a TOML table to valid TOML text. Top-level keys are written one
+    per line; nested tables and arrays use inline tables/arrays so arbitrary
+    key names and arrays of tables round-trip through toml.parse().
+    把 TOML 表序列化为合法文本：顶层键逐行写出，嵌套表和数组使用内联写法，
+    任意键名和表数组都可以由 toml.parse() 读回。
+    -/
+    public string stringify() {
+        if (self.kind != 6) {
+            raise ValueException("TOML root must be a table");
+        }
+        string r = "";
+        List<string> ks = self.tbl.keys();
+        int i = 0;
+        while (i < ks.size()) {
+            r = r + TomlValue._quoteKey(ks[i]) + " = " + self.tbl[ks[i]]._inlineValue() + "\n";
+            i = i + 1;
+        }
+        return r;
+    }
+
     /-
     A fresh null value.
     新建一个 null 值。
@@ -240,6 +350,7 @@ class TomlParser {
      - t (string)：TOML 文本
     -/
     public void _init_(string t) {
+        if (t.byteSize() >= 3 && t.byteAt(0) == 239 && t.byteAt(1) == 187 && t.byteAt(2) == 191) { t = t.byteSubstr(3); }
         self.text = t;
         self.pos = 0;
         self.len = t.byteSize();
@@ -507,7 +618,7 @@ class TomlParser {
                 return TomlValue.makeDateTime(dt);
             }
         }
-        if (c == '-' || c == '+' || (c >= '0' && c <= '9')) {
+        if (c == '-' || c == '+' || c == 'i' || c == 'n' || (c >= '0' && c <= '9')) {
             return self.parseNumber();
         }
 
@@ -750,7 +861,46 @@ class TomlParser {
 
     private TomlValue parseNumber() {
         int start = self.pos;
-        if (self.peek() == '-' || self.peek() == '+') { self.pos = self.pos + 1; }
+        bool negative = false;
+        if (self.peek() == '-' || self.peek() == '+') {
+            if (self.peek() == '-') { negative = true; }
+            self.pos = self.pos + 1;
+        }
+        if (self.pos + 3 <= self.len && self.text.byteSubstr(self.pos, 3) == "inf") {
+            self.pos = self.pos + 3;
+            if (negative) { return TomlValue.makeDouble("-inf".toDouble()); }
+            return TomlValue.makeDouble("inf".toDouble());
+        }
+        if (self.pos + 3 <= self.len && self.text.byteSubstr(self.pos, 3) == "nan") {
+            self.pos = self.pos + 3;
+            return TomlValue.makeDouble("nan".toDouble());
+        }
+        if (self.pos + 2 <= self.len) {
+            string prefix = self.text.byteSubstr(self.pos, 2);
+            int base = 0;
+            if (prefix == "0x") { base = 16; }
+            else if (prefix == "0o") { base = 8; }
+            else if (prefix == "0b") { base = 2; }
+            if (base > 0) {
+                self.pos = self.pos + 2;
+                int64 acc = 0;
+                int digits = 0;
+                while (!self.eof()) {
+                    char h = self.peek();
+                    int dv = -1;
+                    if (h >= '0' && h <= '9') { dv = int(h) - int('0'); }
+                    else if (h >= 'a' && h <= 'f') { dv = int(h) - int('a') + 10; }
+                    else if (h >= 'A' && h <= 'F') { dv = int(h) - int('A') + 10; }
+                    if (dv < 0 || dv >= base) { break; }
+                    acc = acc * (int64)base + (int64)dv;
+                    self.pos = self.pos + 1;
+                    digits = digits + 1;
+                }
+                if (digits == 0) { raise ValueException("TOML: invalid based integer"); }
+                if (negative) { acc = 0 - acc; }
+                return TomlValue.makeInt(acc);
+            }
+        }
         while (!self.eof()) {
             char c = self.peek();
             if ((c >= '0' && c <= '9') || c == '_') { self.pos = self.pos + 1; }
@@ -845,6 +995,22 @@ Parses TOML text into a value tree.
 -/
 TomlValue parse(string text) {
     return new TomlParser(text).parse();
+}
+
+/-
+Serialize a TOML value tree (root must be a table) to TOML text.
+把 TOML 值树（根必须是表）序列化成 TOML 文本。
+-/
+string stringify(TomlValue v) {
+    return v.stringify();
+}
+
+/-
+Write a TOML value tree to a file (overwrites the file, does not create a missing directory).
+把 TOML 值树写入文件（覆盖文件，不会创建缺失的目录）。
+-/
+void writeFile(File file, TomlValue v) {
+    file.write(v.stringify());
 }
 
 /-

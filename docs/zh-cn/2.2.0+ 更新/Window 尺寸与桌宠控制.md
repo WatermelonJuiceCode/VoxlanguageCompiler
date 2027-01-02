@@ -155,6 +155,7 @@ canvas.setCloseOnEscape(false);
 
 ## 平台说明
 
-- `setSkipTaskbar` 和 `setClickThrough` 在 Windows 上使用 Win32 扩展样式；其他平台目前为空实现。
+- `setSkipTaskbar` 和 `setClickThrough` 在 Windows 上使用 Win32 扩展样式；Linux X11 分别使用 EWMH `_NET_WM_STATE_SKIP_TASKBAR`/`_NET_WM_STATE_SKIP_PAGER` 和 XShape 空输入区域（需要 `libXext.so.6`）；macOS 使用 NSWindow 的 `ignoresMouseEvents` 实现点击穿透，并用 NSWindow 的 `Transient | IgnoresCycle` collectionBehavior 加 NSApplication 的 Accessory 激活策略隐藏 Dock 图标/窗口循环（关闭后恢复）。Linux 下点击穿透作用于 SDL 客户区，窗口管理器标题栏/外框仍可交互。
 - `setTitleBarVisible` 在 Windows 上只切换 `WS_CAPTION`；其他平台退化为 `SDL_SetWindowBordered`。
-- 透明/置顶/点击穿透的效果取决于系统窗口合成器。
+- 透明/置顶/点击穿透的效果取决于系统窗口合成器。`setAlwaysOnTop` 在 Linux X11 已通过 `_NET_WM_STATE_ABOVE` 验证。
+- 剪贴板 `window.setClipboard` / `window.getClipboard` 使用 SDL3；已在 Ubuntu X11 上用外部 `xclip` 验证可读取到写入的中文/ASCII 文本。

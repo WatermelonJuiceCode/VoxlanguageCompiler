@@ -72,6 +72,8 @@ r.del();
 | `post(string url, string body, string contentType = "application/x-www-form-urlencoded")` | 文本 POST |
 | `postJson(string url, string jsonBody)` | `Content-Type: application/json` 的 POST |
 | `postWith(string url, string body, Dict<string, string> headers)` | 带自定义请求头的 POST |
+| `postMultipart(string url, MultipartForm form)` | multipart/form-data POST（文本字段 + 二进制文件） |
+| `postMultipartWith(string url, MultipartForm form, Dict<string, string> headers)` | 带额外请求头的 multipart POST |
 | `request(string method, string url, string body, Dict<string, string> headers)` | 任意方法 |
 | `put(string url, string body, string contentType = "application/json")` | PUT |
 | `patch(string url, string body, string contentType = "application/json")` | PATCH |
@@ -98,6 +100,37 @@ h.add("Authorization", urllib.bearerAuth("my-token"));
 h.add("Accept", "application/json");
 urllib.Response r = urllib.getWith("https://api.example.com/me", h);
 ```
+
+### 3.1 multipart/form-data 文件上传
+
+```vox
+urllib.MultipartForm form = new urllib.MultipartForm();
+form.addField("name", "alice");
+form.addFile("avatar", "avatar.png", pngBytes, "image/png");
+
+Dict<string, string> headers = {};
+headers.add("Authorization", urllib.bearerAuth("my-token"));
+urllib.Response r = urllib.postMultipartWith("https://example.com/upload", form, headers);
+if (r.isOk()) { Debug.log(r.body); }
+r.del();
+```
+
+| 成员 / 函数 | 说明 |
+|---|---|
+| `new urllib.MultipartForm()` | 创建表单，自动生成进程内唯一的 boundary |
+| `new urllib.MultipartForm(string boundary)` | 使用自定义 boundary（不能为空或含换行） |
+| `form.addField(string name, string value)` | 添加文本字段 |
+| `form.addFile(string name, string fileName, List<int> data, string contentType="application/octet-stream")` | 添加二进制文件字段 |
+| `form.body()` | 完整 multipart body（含结束 boundary） |
+| `form.contentType()` | 含 boundary 的 `Content-Type` 头值 |
+| `form.boundary()` / `form.partCount()` | 读取 boundary / 字段数量 |
+| `postMultipart(url, form)` | 发送 multipart POST |
+| `postMultipartWith(url, form, headers)` | 发送 multipart POST 并附加额外请求头 |
+
+- `addFile` 接收原始字节列表，通常写 `file.readBytes()`；文件名单独传入。
+- 字段名/文件名中的双引号和反斜杠会自动转义；含换行的字段名、文件名或 content type 会抛 `ValueException`。
+- 上传会把表单 body 完整放在内存中，大文件请自行评估内存占用。
+- 只支持普通同步 POST；没有流式上传或进度回调。
 
 ## 4. URL 与编码工具
 
@@ -164,5 +197,5 @@ urllib.setProxy("127.0.0.1", 7890);
 6. **`del` 有两个**：`urllib.del(url)` 是 DELETE 请求，`response.del()` 是释放句柄，别写混。
 7. **超时单位是秒**：`setTimeout(1, 2)` 表示连接 1 秒、读取 2 秒，不是毫秒。
 8. **`header()` 的查找不区分大小写**，但遍历 `headers` 字典时键名由底层实现决定；需要稳定键名时用 `contentType()` / `location()` 或统一转小写。
-9. **只支持 HTTP/HTTPS**：没有 cookie 会话、WebSocket、流式下载或文件上传接口；大文件建议直接读 `bodyBytes()` 后自行写盘。
+9. **只支持 HTTP/HTTPS**：没有 cookie 会话、WebSocket 或流式下载；文件上传使用 `MultipartForm` + `postMultipart` / `postMultipartWith`（整个 body 会读入内存），大文件下载仍建议读 `bodyBytes()` 后自行写盘。
 10. **查询串重复参数**：需要保留重复键（如 `tag=a&tag=b`）时，用 `FinalList<FinalList<string>>` 重载；`Dict` 版本无法表达重复键。

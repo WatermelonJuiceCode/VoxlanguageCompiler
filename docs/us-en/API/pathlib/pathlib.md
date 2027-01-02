@@ -88,6 +88,24 @@ Behavior matches `Code.path` exactly:
 - `split("C:/a/b")` gives `["/", "C:", "a", "b"]`; the drive is an ordinary segment.
 - When the second argument of `join` is absolute, it replaces the first rather than appending.
 
+### 2.3 Filesystem Glob
+
+```vox
+List<string> txt = pathlib.globPaths("assets", "**/*.txt");
+pathlib.Path dir = new pathlib.Path("assets");
+List<string> md = dir.glob("docs/*.md");
+```
+
+| Function / Method | Returns | Description |
+|---|---|---|
+| `globPaths(string root, string pattern)` | `List<string>` | Find entries under root matching a relative glob; normalized absolute `/` paths |
+| `Path.glob(string pattern)` | `List<string>` | Equivalent to `globPaths(this.raw(), pattern)`, matching relative to this path |
+
+- Supports segment `*` (any chars), `?` (one byte) and cross-segment `**` (zero or more directory segments).
+- The pattern is relative to `root`; `**/*.txt` matches root and descendants, while `sub/**/*.txt` matches any depth under sub.
+- Returned paths are absolute and normalized; order is not guaranteed.
+- Walks real files and directories via `Code.system.listDirRecursive`, not bundled resources; directories can match too.
+
 ## 3. The `pathlib.Path` Class
 
 ```vox
@@ -114,6 +132,7 @@ Debug.log(p.stem());       // intro
 | `exists()` | `bool` | Whether the path exists on disk |
 | `isFile()` | `bool` | Whether it is a regular file |
 | `isDir()` | `bool` | Whether it is a directory |
+| `glob(string pattern)` | `List<string>` | Find entries under this path by relative glob; normalized absolute `/` paths |
 | `_string_()` | `string` | Returns `raw()` when printed or concatenated |
 
 `join` / `normalize` / `toPlatform` / `toUnix` return new objects and leave the original untouched. `exists()`, `isFile()` and `isDir()` delegate to `Code.File`, so bundled resources count as existing.

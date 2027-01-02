@@ -50,6 +50,7 @@ Returns:
  - FinalList<FinalList<string>>：所有行，字段按顺序排列
 -/
 FinalList<FinalList<string>> parse(string text) {
+    if (text.byteSize() >= 3 && text.byteAt(0) == 239 && text.byteAt(1) == 187 && text.byteAt(2) == 191) { text = text.byteSubstr(3); }
     FinalList<FinalList<string>> rows = {};
     FinalList<string> currentRow = {};
     string field = "";
@@ -70,7 +71,13 @@ FinalList<FinalList<string>> parse(string text) {
                     field = field + string(QUOTE);
                     i = i + 2;
                 } else {
-                    // 引号结束
+                    // 引号结束：后面只能是分隔符、换行或文件结尾
+                    if (i + 1 < n) {
+                        char nxt = (char)text.byteAt(i + 1);
+                        if (nxt != ',' && nxt != '\n' && nxt != '\r') {
+                            raise ValueException("CSV: unexpected character after closing quote");
+                        }
+                    }
                     inQuotes = false;
                     i = i + 1;
                 }
@@ -81,6 +88,9 @@ FinalList<FinalList<string>> parse(string text) {
         } else {
             // 引号外
             if (c == QUOTE) {
+                if (field.size() != 0) {
+                    raise ValueException("CSV: quote in an unquoted field");
+                }
                 inQuotes = true;
                 i = i + 1;
             } else if (c == ',') {
@@ -104,6 +114,10 @@ FinalList<FinalList<string>> parse(string text) {
                 i = i + 1;
             }
         }
+    }
+
+    if (inQuotes) {
+        raise ValueException("CSV: unterminated quoted field");
     }
 
     // 处理最后一行（文件末尾没有换行）

@@ -79,6 +79,7 @@ Debug.log(total.get());
 | `new thread.Mutex()` | Create an unlocked mutex |
 | `lock()` | Block until the lock is acquired |
 | `unlock()` | Release the lock |
+| `tryLock()` | Try to acquire without blocking; returns `true` on success, `false` when already held |
 
 ```vox
 thread.Mutex mtx = new thread.Mutex();
@@ -88,9 +89,7 @@ mtx.lock();
 mtx.unlock();
 ```
 
-There is no `tryLock`, no timeout and no RAII scope guard, so make sure every `lock()` is followed by `unlock()`. Do not lock the same mutex twice — it is not recursive.
-
-> **Known limitation (important):** the C++ bridge holds a global mutex table lock while waiting for the actual lock, so two threads contending for the same mutex can deadlock and hang the whole program (reproduced). Until this is fixed, use `AtomicInt` for cross-thread counters, and only call `lock()` from one thread at a time if you must use `Mutex`.
+`tryLock()` is available for non-blocking attempts, and multiple threads can contend for a mutex normally. There is still no timeout or RAII scope guard, so make sure every successful `lock()` is followed by `unlock()`. Do not lock the same mutex twice — it is not recursive.
 
 ## 5. Typical Usage
 
@@ -125,7 +124,7 @@ Debug.log("finished = ", done.get());   // 2
 | A single integer counter / accumulator | `AtomicInt` (`inc` / `dec` return the new value) |
 | A simple “done” flag | `AtomicInt` holding `0` / `1` |
 | Several threads writing one container | Have each thread fill its own container and merge after `joinAll` |
-| A real critical section | `Mutex`, but keep the known deadlock limitation above in mind |
+| A real critical section | `Mutex` (normal multi-thread contention and `tryLock()` supported) |
 
 ### 5.4 The `joinAll` lifecycle
 

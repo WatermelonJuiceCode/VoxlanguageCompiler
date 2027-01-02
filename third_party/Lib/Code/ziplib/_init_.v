@@ -6,6 +6,7 @@
 
 using Code;
 using Code.edit;
+// extract uses absolute canonical paths; keep the module cache key fresh when the C++ bridge changes.
 using ziplibFor;
 
 extern {
@@ -23,6 +24,7 @@ extern {
     void   vox_zip_write_text(int64 handle, string entry, string content);
     void   vox_zip_write_bytes(int64 handle, string entry, List<byte> data);
     void   vox_zip_add_file(int64 handle, string srcPath, string archivePath);
+    void   vox_zip_set_compression_level(int64 handle, int level);
 
     void   vox_zip_extract(int64 handle, string entry, string destPath);
     void   vox_zip_extract_all(int64 handle, string destDir);
@@ -104,7 +106,7 @@ class Zip {
      - path (File)：归档文件
      - mode (string)："r" 或 "w"
     -/
-    public self _init_(File path, string mode -> edit.Equal["r", "W"] & edit.Literal["r", "w"]) {
+    public self _init_(File path, string mode -> edit.Equal["r", "w"] & edit.Literal["r", "w"]) {
         self._handle = vox_zip_open(path.path(), mode);
     }
 
@@ -275,6 +277,16 @@ class Zip {
     -/
     public List<byte> readBytes(string archivePath) {
         return vox_zip_read_bytes(self._handle, archivePath);
+    }
+
+    /-
+    Set the compression level for entries written after this call.
+    Valid levels: -1 (default), 0 (store, no compression), 1..9 (deflate levels).
+    Only valid in writer mode ("w"); calling it on a reader raises IOException.
+    设置之后写入条目的压缩等级：-1 默认、0 存储、1..9 deflate 等级；只能在写入模式调用。
+    -/
+    public void setCompressionLevel(int level) {
+        vox_zip_set_compression_level(self._handle, level);
     }
 
     /-

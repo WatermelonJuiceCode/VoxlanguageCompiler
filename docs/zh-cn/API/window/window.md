@@ -168,8 +168,8 @@ window.Window win4 = new window.Window(width=800, height=600,
 | `setAlwaysOnTop(bool)` | `void` | 置顶 |
 | `setOpacity(double)` | `void` | 设置不透明度 0.0–1.0 |
 | `setResizable(bool)` | `void` | 开关用户拖拽缩放 |
-| `setSkipTaskbar(bool)` | `void` | 隐藏/恢复任务栏按钮（Windows） |
-| `setClickThrough(bool)` | `void` | 鼠标点击穿透（桌宠） |
+| `setSkipTaskbar(bool)` | `void` | 隐藏/恢复任务栏按钮（Windows / Linux X11） |
+| `setClickThrough(bool)` | `void` | 鼠标点击穿透（桌宠；Windows / Linux X11 客户区） |
 | `setCloseOnEscape(bool)` | `void` | 允许 Esc 关闭（默认开启，可关） |
 | `fill(Color)` | `void` | 用纯色填充整个后台缓冲 |
 | `update()` | `void` | 把后台缓冲提交到屏幕（每帧一次） |
@@ -701,3 +701,12 @@ Colors.hex(0x40A0FF);       // 0xRRGGBB
 - `Colors` 的字段是 `static Color`（C++ 的 `constexpr Color` 不合法），可以被修改；需要独立副本时用 `Colors.rgb(...)` 或 `new window.Color(...)`。
 - `TRANSPARENT` 和 `ERROR` 是 Windows 头文件里的宏，所以透明色叫 `CLEAR`，错误色叫 `DANGER`（同时保留 `ERROR_COLOR`）。
 - `Colors` 与 `window.RGB` / `window.RGBA` 完全兼容：`canvas.fill(Colors.PANEL)` 等价于传任意 `Color`。
+
+## 15. 底层访问（2.5.0）
+
+- `Window.getPixel(x, y)` / `setPixel(x, y, color)`、`getRawPixels()` / `setRawPixels(pixels)`：窗口帧缓冲的精确像素读写（`0xAABBGGRR`）；`getNativeHandle()` 返回系统窗口句柄。
+- `Image.getPixel` / `setPixel`、`getRawPixels` / `setRawPixels`：CPU 图片的精确像素读写；设置像素后会重建 mipmap。
+- `Video.getDuration()`、`getFPS()`、`isLoop()` / `setLoop(bool)`、`getFrameImage()`：视频时长/帧率/循环控制，以及当前解码帧的精确 `Image` 快照。
+- `SVG.getRawXml()`、`SVG.getElementCount()`：原始 XML 和已解析元素数量。
+
+详见 `docs/zh-cn/2.5.0+ 更新/GUI 底层访问.md`。

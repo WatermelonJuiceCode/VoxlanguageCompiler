@@ -346,6 +346,17 @@ class Vector2 {
     }
 
     /-
+    X component of the vector.
+    返回向量的 x 分量。
+    -/
+    public double getX() { return self.x; }
+    /-
+    Y component of the vector.
+    返回向量的 y 分量。
+    -/
+    public double getY() { return self.y; }
+
+    /-
     Returns a copy of this vector.
     返回这个向量的副本。
     -/
@@ -375,11 +386,11 @@ class Vector2 {
         return new Vector2(self.x * s.x, self.y * s.y);
     }
     /-
-    Division operator; both components are divided by the other vector's x.
-    除法运算符：当前实现里两个分量都除以另一个向量的 x。
+    Divides component by component, so you can write a / b.
+    逐分量相除，可以直接写 a / b。
     -/
     public Vector2 _div_(Vector2 s) {
-        return new Vector2(self.x / s.x, self.y / s.x);
+        return new Vector2(self.x / s.x, self.y / s.y);
     }
     /-
     Negates both components, so you can write -a.
@@ -1019,6 +1030,22 @@ class Vector3 {
     }
 
     /-
+    X component of the vector.
+    返回向量的 x 分量。
+    -/
+    public double getX() { return self.x; }
+    /-
+    Y component of the vector.
+    返回向量的 y 分量。
+    -/
+    public double getY() { return self.y; }
+    /-
+    Z component of the vector.
+    返回向量的 z 分量。
+    -/
+    public double getZ() { return self.z; }
+
+    /-
     Returns a copy of this vector.
     返回这个向量的副本。
     -/
@@ -1125,6 +1152,30 @@ class Vector3 {
         );
     }
     /-
+    Rotates this vector around an axis by the given radians (Rodrigues' formula).
+    The axis is normalized automatically; a zero axis leaves the vector unchanged.
+    绕给定轴旋转指定弧度（Rodrigues 旋转公式）。轴会自动归一化；零轴时返回原向量的副本。
+    参数：
+     - axis (Vector3)：旋转轴
+     - radians (double)：旋转角度（弧度）
+    -/
+    public Vector3 rotated(Vector3 axis, double radians) {
+        double axisLen = axis.length();
+        if (axisLen == 0.0) { return self.clone(); }
+        double kx = axis.x / axisLen;
+        double ky = axis.y / axisLen;
+        double kz = axis.z / axisLen;
+        double c = cos(radians);
+        double s = sin(radians);
+        double t = 1.0 - c;
+        return new Vector3(
+            self.x * (t * kx * kx + c) + self.y * (t * kx * ky - s * kz) + self.z * (t * kx * kz + s * ky),
+            self.x * (t * ky * kx + s * kz) + self.y * (t * ky * ky + c) + self.z * (t * ky * kz - s * kx),
+            self.x * (t * kz * kx - s * ky) + self.y * (t * kz * ky + s * kx) + self.z * (t * kz * kz + c)
+        );
+    }
+
+    /-
     True when all three components are equal.
     三个分量都相等时返回 true。
     -/
@@ -1164,6 +1215,35 @@ class Matrix2 {
     public self _init_() {
         self.a = 1.0; self.b = 0.0;
         self.c = 0.0; self.d = 1.0;
+    }
+    /-
+    Read the matrix entries in a b / c d layout.
+    按 a b / c d 布局读取矩阵元素。
+    -/
+    public double getA() { return self.a; }
+    public double getB() { return self.b; }
+    public double getC() { return self.c; }
+    public double getD() { return self.d; }
+    /-
+    Subtracts another matrix element by element.
+    逐元素减去另一个矩阵。
+    -/
+    public Matrix2 _sub_(Matrix2 m) {
+        return new Matrix2(self.a - m.a, self.b - m.b, self.c - m.c, self.d - m.d);
+    }
+    /-
+    Multiplies every entry by a scalar.
+    把每个元素乘以一个标量。
+    -/
+    public Matrix2 scale(double s) {
+        return new Matrix2(self.a * s, self.b * s, self.c * s, self.d * s);
+    }
+    /-
+    Transforms a Vector2 point.
+    变换一个 Vector2 点。
+    -/
+    public Vector2 transform(Vector2 p) {
+        return new Vector2(self.a * p.getX() + self.b * p.getY(), self.c * p.getX() + self.d * p.getY());
     }
     /-
     Adds two matrices element by element.

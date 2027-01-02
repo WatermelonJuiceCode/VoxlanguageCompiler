@@ -1,6 +1,6 @@
 # XML（xml.v）
 
-`Code.xml` 提供一个手写的 XML 解析器和序列化器：元素、文本、注释、CDATA、处理指令都能读，也能手工搭节点树再输出成漂亮格式或紧凑格式。它面向普通配置文件和数据交换，不实现 DTD、命名空间和自定义实体。
+`Code.xml` 提供一个手写的 XML 解析器和序列化器：元素、文本、注释、CDATA、处理指令都能读，也能手工搭节点树再输出成漂亮格式或紧凑格式。它面向普通配置文件和数据交换，支持 `DOCTYPE` 内部通用实体声明，但不实现外部 DTD、命名空间解析和参数实体。
 
 ```vox
 using Code;
@@ -64,10 +64,13 @@ Debug.log(xml.stringify(user));
 | 方法 | 说明 |
 |---|---|
 | `attr(string key)` | 属性值；不存在时返回 `""` |
+| `attrOr(string key, string fallback)` | 属性值；不存在时返回 `fallback` |
 | `hasAttr(string key)` | 属性是否存在 |
 | `setAttr(string key, string value)` | 添加或覆盖属性 |
 | `removeAttr(string key)` | 删除属性（不存在时无操作） |
 | `attrNames()` | 所有属性名（`FinalList<string>`） |
+| `prefix()` | 标签名中 `:` 前的前缀；没有前缀返回 `""` |
+| `localName()` | 标签名去掉前缀后的本地名；没有前缀时返回整个标签名 |
 
 ### 2.3 子节点与内容
 
@@ -137,18 +140,19 @@ xml.writeFile(new File("./out.xml"), root);
 | `<!-- comment -->` | 注释 |
 | `<![CDATA[...]]>` | CDATA 段 |
 | `&amp; &lt; &gt; &quot; &apos;` | 五个预定义实体 |
-| `&#65;` / `&#x41;` | 十进制 / 十六进制数字实体 |
+| `&#65;` / `&#x41;` | 十进制 / 十六进制数字实体（非法或越界码点抛 `ValueException`） |
+| `<!DOCTYPE root [<!ENTITY name "value">]>` | 内部通用实体声明，文本和属性中可通过 `&name;` 引用；支持嵌套引用并限制递归深度 |
 
 ## 5. 注意事项
 
 1. **`parse` 返回的是 `#document`**：真正的根元素要用 `doc.get("root")` 或遍历 `doc.children` 找到，不要直接对 `doc.content()` 取文本。
 2. **只查直接子元素**：`get` / `getAll` 不递归；深层节点请逐层 `get`。
 3. **`content()` 不递归**：它只拼接直接子节点中的文本和 CDATA；子元素里的文字不会自动汇总。
-4. **`attr` 用空串表示“没有”**：无法区分“属性不存在”和“属性值为空”，需要区分时用 `hasAttr`。
+4. **`attr` 用空串表示“没有”**：无法区分“属性不存在”和“属性值为空”；可用 `hasAttr` 或 `attrOr(key, fallback)`。
 5. **`at` 越界返回空文本节点**：不是 null，也不是抛异常；访问前先看 `size()`。
 6. **`get` 找不到返回空元素**：`tagName` 为 `""`，继续对它 `get` 会一直得到空元素，容易把“缺失”当成“空值”。
-7. **不支持命名空间**：`ns:tag` 会被当作普通标签名，前缀匹配得自己处理。
-8. **不支持 DTD 和自定义实体**：未知实体（如 `&nbsp;`）会原样保留成文本 `&nbsp;`。
+7. **不解析命名空间 URI**：`ns:tag` 会保留完整限定名，可用 `prefix()` / `localName()` 取前后部分，但不会解析 `xmlns` 或校验前缀绑定。
+8. **DOCTYPE / 实体**：支持文档内部 `<!ENTITY name "value">` 通用实体（文本和属性值均可展开，支持嵌套引用）；外部 DTD、参数实体、`ELEMENT` / `ATTLIST` 声明不处理。未知实体（如未声明的 `&nbsp;`）仍会原样保留成文本 `&nbsp;`。
 9. **属性顺序不保证**：`attrs` 是 `Dict`，序列化后的属性顺序取决于字典遍历顺序，不要依赖它做逐字节比对。
 10. **不自动加 XML 声明**：`stringify` 只输出节点本身；`parse` 会把声明保留成处理指令，手工搭树时需要自己添加 `<?xml ...?>`。
 11. **编码按 UTF-8 处理**：读取的是原始字节文本，不解析 `encoding` 声明，也不会转码。

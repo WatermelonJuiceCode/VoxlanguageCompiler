@@ -96,9 +96,8 @@ During parsing, list comprehensions are compiled into ordinary loops following t
 vox::List<int> _vox_comp_res;
 auto&& __vox_coll = range(10);
 auto __vox_it = __vox_coll._begin_();
-for (; !__vox_it._done_(); ) {
+for (; !__vox_it._done_(); __vox_it._next_()) {
     auto&& x = __vox_it._current_();
-    __vox_it._next_();
     
     // Check the truncation condition first (while)
     if (!vox::vox_truthy(x <= 5)) {

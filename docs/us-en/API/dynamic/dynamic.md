@@ -59,6 +59,13 @@ dynamic.DynamicInt small = new dynamic.DynamicInt(-42);
 dynamic.DynamicInt huge = new dynamic.DynamicInt("999999999999999999999999999999");
 ```
 
+`DynamicInt` also provides `_new_(int)` and `_new_(string)` conversion constructors, so declarations and assignments can use literals directly:
+
+```vox
+dynamic.DynamicInt a = 0;
+dynamic.DynamicInt b = "123";
+```
+
 > The string constructor does **no validation**. `"12a3"`, `"1,000"` and `" 42 "` do not raise; they simply produce a wrong value. Validate the text yourself first.
 
 ### 2.3 Operators
@@ -74,6 +81,9 @@ dynamic.DynamicInt huge = new dynamic.DynamicInt("999999999999999999999999999999
 | `a > b` | `bool` | Greater than (derived from `<`) |
 | `a <= b` | `bool` | Less than or equal (derived from `<`) |
 | `a >= b` | `bool` | Greater than or equal (derived from `<`) |
+| `a == b` | `bool` | Numeric equality |
+| `a != b` | `bool` | Inequality (derived from `_eq_`) |
+| `a++` / `a--` | `DynamicInt` | Postfix increment/decrement; returns the old value and writes back to `a` (requires a constructor accepting `int`) |
 
 ```vox
 dynamic.DynamicInt a = new dynamic.DynamicInt("100000000000000000000");
@@ -86,7 +96,8 @@ Debug.log(a < b);   // false
 
 - Dividing by zero raises `ZeroDivisionException`.
 - Division and remainder work on absolute values, so `/` truncates toward zero and `%` takes the dividend's sign.
-- **`==` / `!=` are not defined**: do not compare values with equality operators. Test equality with `!(a < b) && !(b < a)`.
+- `==` / `!=` compare numeric values (non-significant leading zeros are ignored); `!=` is derived from `_eq_`.
+- `++` / `--` use `_add_` / `_sub_` with `new DynamicInt(1)`; postfix returns the old value. `a++` saves the old value and then updates `a`.
 
 ### 2.4 String Conversion
 
@@ -140,6 +151,7 @@ dynamic.DynamicDouble c = new dynamic.DynamicDouble("42");   // scale = 0
 | `a / b` | `DynamicDouble` | Divide, keeping 20 digits after the point |
 | `a < b` | `bool` | Align scales, then compare |
 | `a > b` / `a <= b` / `a >= b` | `bool` | Derived from `<` |
+| `a == b` / `a != b` | `bool` | Numeric equality / inequality after aligning scales |
 
 ```vox
 dynamic.DynamicDouble x = new dynamic.DynamicDouble("1.0");
@@ -151,7 +163,7 @@ Debug.log(x < y);    // true
 ```
 
 - Division always scales to 20 decimal places, then trims trailing zeros. So `10.0 / 2.5` prints as `4` and `1 / 8` prints as `0.125`.
-- There is no `==` / `!=` either; test equality with `!(a < b) && !(b < a)`.
+- `==` / `!=` align `scale` first, so `1.50 == 1.5` is `true`.
 - Dividing by zero raises `ZeroDivisionException`.
 
 ### 3.4 String Conversion
@@ -170,9 +182,9 @@ Output strips redundant trailing zeros in the fractional part and removes leadin
 ## 4. Notes & Limitations
 
 - **Arithmetic only**: there is no power, square root, trigonometry, or GCD. Build those from the four basic operations.
-- **No validation in the string constructors**: invalid characters, multiple decimal points and scientific notation (`"1e9"`) all produce wrong values. Feed it plain decimal digits with at most one leading `-`.
+- **String constructors validate strictly**: an optional `+` / `-` sign, one decimal point and `e` / `E` scientific notation (for example `"1.2e-2"`) are accepted. Empty strings, invalid characters, multiple decimal points, missing digits and malformed exponents raise `ValueException`. `DynamicInt` accepts integer forms only.
 - **Finite precision**: `DynamicDouble` precision is governed by `scale`, and division always keeps 20 decimal places. It truncates to 20 places rather than rounding, then trims zeros.
 - **Performance**: internals are base-10000 long arithmetic. Multiplication is O(n²), so numbers with tens of thousands of digits get slow.
 - **Do not write `digits` / `val` / `scale` directly**: they must satisfy internal invariants. Produce new values through operators instead.
 - **Division by zero throws**: catch `ZeroDivisionException` when the divisor is not known to be non-zero.
-- **Only `<` comparisons are defined**: `==` / `!=` are unavailable, so do not use them for numeric equality.
+- **Comparisons**: both types support the `<` family and `==` / `!=`; equality is numeric, with `DynamicDouble` aligning scales first.

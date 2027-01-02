@@ -1,7 +1,8 @@
 # Vox Standard Library API
 
 Each library has its own folder and document: `<library>/<library>.md`.  
-`window` is a multi-file library, so its folder contains five documents: core, audio, screen, turtle and UI.
+Every library folder also contains an `Example Code.md` with complete usage examples for all public methods and a closing summary.  
+`window` is a multi-file library with seven documents: core, animation, collision, audio, screen, turtle and UI; its `Example Code.md` covers all seven submodules together.
 
 ## Core and basics
 
@@ -18,6 +19,7 @@ Each library has its own folder and document: `<library>/<library>.md`.
 | [set](set/set.md) | Hash set with average O(1) membership checks |
 | [math](math/math.md) | Math functions, vectors and matrices |
 | [limits](limits/limits.md) | Primitive type storage-limit constants |
+| [point](point/point.md) | Low-level non-owning `Point<T>`: address-of, read/write, arithmetic, indexing and null checks |
 | [random](random/random.md) | Repeatable pseudo-random numbers |
 | [time](time/time.md) | Timestamps, date parts, formatting and sleep |
 | [timer](timer/timer.md) | Start/stop stopwatch |

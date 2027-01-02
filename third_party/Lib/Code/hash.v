@@ -1,10 +1,11 @@
 /-
 ## hash (module)
-Checksums and digests for strings: CRC32 for a quick integrity check and MD5
-for a classic 128-bit fingerprint. Pass text in, get the digest back as text 😊
+Checksums and digests for strings: CRC32 for a quick integrity check, MD5
+for a classic 128-bit fingerprint, and SHA-256 for modern digest use cases.
+Pass text in, get the digest back as text 😊
 
-字符串校验和与摘要：CRC32 用于快速完整性检查，MD5 用于经典的 128 位指纹。
-传入文本，拿回文本形式的摘要。
+字符串校验和与摘要：CRC32 用于快速完整性检查，MD5 用于经典的 128 位指纹，
+SHA-256 用于现代摘要场景。传入文本，拿回文本形式的摘要。
 -/
 using Code;
 
@@ -101,6 +102,148 @@ string crc32Hex(string s) {
     while (shift >= 0) {
         r = r + string(hex[(int)((v >> shift) & 0x0F)]);
         shift = shift - 4;
+    }
+    return r;
+}
+
+// ===================== SHA-256 =====================
+
+private uint32 _rotr32(uint32 x, int n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+private string _u32HexBE(uint32 v) {
+    string hex = "0123456789abcdef";
+    string r = "";
+    int shift = 28;
+    while (shift >= 0) {
+        r = r + string(hex[(int)((v >> shift) & 0x0F)]);
+        shift = shift - 4;
+    }
+    return r;
+}
+
+/-
+Compute the SHA-256 digest of a string.
+Args:
+  - s (string): the bytes to hash
+Returns:
+  - string: 64 lowercase hex characters
+
+计算字符串的 SHA-256 摘要。
+参数：
+  - s (string)：要计算的字节
+返回：
+  - string：64 位小写十六进制字符
+-/
+string sha256(string s) {
+    FinalList<uint32> K = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ];
+
+    int n = s.byteSize();
+    List<uint8> msg = {};
+    int i = 0;
+    while (i < n) {
+        msg.add((uint8)_hashByteAt(s, i));
+        i = i + 1;
+    }
+    uint64 lenBits = (uint64)n * 8;
+    msg.add((uint8)0x80);
+    while ((msg.size() % 64) != 56) {
+        msg.add((uint8)0);
+    }
+    int j = 0;
+    while (j < 8) {
+        msg.add((uint8)((lenBits >> ((7 - j) * 8)) & 0xFF));
+        j = j + 1;
+    }
+
+    List<uint32> H = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ];
+
+    int chunkStart = 0;
+    while (chunkStart < msg.size()) {
+        FinalList<uint32> W = {};
+        int m = 0;
+        while (m < 16) {
+            uint32 w = ((uint32)msg[chunkStart + m * 4] << 24)
+                     | ((uint32)msg[chunkStart + m * 4 + 1] << 16)
+                     | ((uint32)msg[chunkStart + m * 4 + 2] << 8)
+                     | (uint32)msg[chunkStart + m * 4 + 3];
+            W.add(w);
+            m = m + 1;
+        }
+        while (m < 64) {
+            uint32 x = W[m - 15];
+            uint32 xx = W[m - 2];
+            uint32 s0 = _rotr32(x, 7) ^ _rotr32(x, 18) ^ (x >> 3);
+            uint32 s1 = _rotr32(xx, 17) ^ _rotr32(xx, 19) ^ (xx >> 10);
+            W.add(W[m - 16] + s0 + W[m - 7] + s1);
+            m = m + 1;
+        }
+
+        uint32 a = H[0];
+        uint32 b = H[1];
+        uint32 c = H[2];
+        uint32 d = H[3];
+        uint32 e = H[4];
+        uint32 f = H[5];
+        uint32 g = H[6];
+        uint32 h = H[7];
+
+        int t = 0;
+        while (t < 64) {
+            uint32 S1 = _rotr32(e, 6) ^ _rotr32(e, 11) ^ _rotr32(e, 25);
+            uint32 ch = (e & f) ^ ((~e) & g);
+            uint32 temp1 = h + S1 + ch + K[t] + W[t];
+            uint32 S0 = _rotr32(a, 2) ^ _rotr32(a, 13) ^ _rotr32(a, 22);
+            uint32 maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32 temp2 = S0 + maj;
+            h = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+            t = t + 1;
+        }
+
+        H[0] = H[0] + a;
+        H[1] = H[1] + b;
+        H[2] = H[2] + c;
+        H[3] = H[3] + d;
+        H[4] = H[4] + e;
+        H[5] = H[5] + f;
+        H[6] = H[6] + g;
+        H[7] = H[7] + h;
+        chunkStart = chunkStart + 64;
+    }
+
+    string r = "";
+    int k = 0;
+    while (k < 8) {
+        r = r + _u32HexBE(H[k]);
+        k = k + 1;
     }
     return r;
 }

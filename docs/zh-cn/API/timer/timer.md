@@ -1,22 +1,18 @@
 # 秒表（timer.v）
 
-`Code.timer` 提供一个带 `start()` / `stop()` 的秒表：开始计时、停止并冻结时长，`get()` 返回 `double` 类型的毫秒数。它底层用的仍是 `Code.time.now()`（整数毫秒），所以时间分辨率是 1ms，只是结果用浮点表示。
+`Code.timer` 提供一个带 `start()` / `stop()` 的秒表：开始计时、停止并冻结时长，`get()` 返回 `double` 类型的毫秒数。它底层使用整数毫秒时钟（`vox_time_now()`），所以时间分辨率是 1ms，只是结果用浮点表示。
 
 ```vox
 using Code;
-using Code.time;     // 必须先导入（见下方说明）
 using Code.timer;
 ```
 
-> **当前版本的重要限制**：`Code.timer` 与 `Code.time` 都声明了 `Timer`。如果只写 `using Code.timer;`，编译 `timer.v` 时会报
-> `NameException: class 'Timer' is already declared as 'class'`。
-> 先 `using Code.time;` 再 `using Code.timer;` 可以正常使用，引用时写 `timer.Timer`（`time.Timer` 也仍然可用）。
+> 当前版本直接 `using Code.timer;` 即可使用，不再需要先导入 `Code.time`。旧版本曾出现过必须按顺序导入 `Code.time` 的限制，示例保留 `timer.Timer` 限定写法以兼容重名情况：`Code.time` 和 `Code.timer` 都声明了 `Timer`，同时导入两个模块时请用 `timer.Timer` / `time.Timer` 限定。
 
 ## 1. 最小示例
 
 ```vox
 using Code;
-using Code.time;
 using Code.timer;
 
 timer.Timer t = new timer.Timer();   // 创建时还没开始
@@ -79,9 +75,9 @@ Debug.log(t.get());      // 新一轮的时长
 | 自动开始 | 否，需要 `start()` | 是，创建即开始 |
 | 停止 / 冻结 | 支持 `stop()` | 不支持 |
 | 重新开始 | `start()` | `start()` / `reset()` |
-| 导入要求 | 需先导入 `Code.time` | 直接导入即可 |
+| 导入要求 | 直接 `using Code.timer;` 即可 | 直接 `using Code.time;` 即可 |
 
-如果只需要“从某一刻到现在过了多久”，`time.Timer` 更简单、也不会有重名问题；需要“开始 / 停止 / 冻结”时才用 `timer.Timer`。
+如果只需要“从某一刻到现在过了多久”，`time.Timer` 更简单；需要“开始 / 停止 / 冻结”时才用 `timer.Timer`。同时导入两个模块时请用 `timer.Timer` / `time.Timer` 限定，避免 `Timer` 重名。
 
 ## 4. 分段与重复测量
 
@@ -131,7 +127,7 @@ Debug.log("avg ms = ", sum / (double)n);
 
 ## 6. 注意事项
 
-1. **必须先导入 `Code.time`**：这是当前 `timer.v` 的实现约束，不是设计意图；单独导入 `Code.timer` 会编译失败。
+1. **`Code.timer` 可以单独导入**：当前版本不再要求先 `using Code.time;`。只有同时导入 `Code.time` 时才需要用 `timer.Timer` / `time.Timer` 限定重名的类名。
 2. **`stop()` 之前必须 `start()`**：未开始时 `startTime` 是 0，`stop()` 会把 `endTime` 设成当前时间戳，`get()` 于是返回一个接近“当前 Unix 毫秒数”的巨大值。
 3. **不要重复 `stop()`**：第二次 `stop()` 会再次把 `endTime` 更新为当前时间，冻结的时长会继续变大。
 4. **分辨率是 1 毫秒**：结果虽然是 `double`，但 `time.now()` 只到毫秒，所以不可能测出 0.1ms 的差异；极短代码段通常测到 0 或 1。

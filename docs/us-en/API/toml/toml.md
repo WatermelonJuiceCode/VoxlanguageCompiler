@@ -1,6 +1,6 @@
 # TOML Configuration (toml.v)
 
-`Code.toml` is a small hand-written TOML reader: tables, arrays of tables, inline tables, dotted keys, strings, integers / floats, booleans and datetimes. Parsing produces a `TomlValue` tree that you walk with `get` / `at` / `asInt`. It is **read-only** — there is no serializer.
+`Code.toml` is a small hand-written TOML reader: tables, arrays of tables, inline tables, dotted keys, strings, integers / floats, booleans and datetimes. Parsing produces a `TomlValue` tree that you walk with `get` / `at` / `asInt`. It can also write values back with `stringify()` / `writeFile()`.
 
 ```vox
 using Code;
@@ -110,6 +110,23 @@ Debug.log("keys = ", cfg.size());
 
 Syntax errors raise `ValueException` with a `TOML:` prefix, for example `TOML: expected '=' after key` or `TOML: duplicate key 'port'`.
 
+### 4.1 Serialization and Writing Files
+
+| Function | Description |
+|---|---|
+| `v.stringify()` | Serialize a root `TomlValue` table to TOML text; one top-level key per line, nested tables/arrays inline |
+| `toml.stringify(v)` | Equivalent to `v.stringify()` |
+| `toml.writeFile(File file, TomlValue v)` | Write TOML text to a file (overwrites; does not create a missing directory) |
+
+```vox
+toml.TomlValue cfg = toml.parse("[server]\nport = 8080\n");
+Debug.log(cfg.stringify());
+File outFile = new File("./copy.toml");
+toml.writeFile(outFile, cfg);
+```
+
+Top-level key order follows the `Dict` and need not match the source. A null `TomlValue` (`kind == 0`) has no TOML representation and raises `ValueException` when serialized; a non-table root also raises. Non-bare keys are quoted. Nested tables and arrays of tables are written as inline `{ ... }` / `[ ... ]` and round-trip through `toml.parse`.
+
 ## 5. Supported Syntax
 
 | Syntax | Example |
@@ -130,9 +147,9 @@ Syntax errors raise `ValueException` with a `TOML:` prefix, for example `TOML: e
 
 ## 6. Limitations and Pitfalls
 
-1. **Read-only** — there is no `stringify` / `writeFile`; build TOML output yourself if needed.
+1. **Written format** — `stringify` / `writeFile` use inline tables/arrays; top-level key order follows `Dict`, and original comments/layout are not preserved.
 2. **Datetimes are just text** — the parser only recognises the shape, stores the original text in `s` with `kind == 7`, and never validates or decomposes it. Hand it to `Code.time` if you need calendar math.
-3. **No special floats or radix literals** — `inf` / `nan` fail to parse, and `0x1F`, `0o17`, `0b1010` are not supported.
+3. **Special floats and radix integers** — `inf` / `nan` (with optional sign) and `0x1F`, `0o17`, `0b1010` integer literals are supported.
 4. **`get` is not a path lookup** — `cfg.get("server.host")` will not find a nested key; write `cfg.get("server").get("host")`.
 5. **Duplicate keys throw** — redefining a key in the same table raises `ValueException`, stricter than some lenient implementations.
 6. **Arrays may be heterogeneous** — `[1, "two", true]` parses fine, so inspect `kind` / `isXxx()` per element.

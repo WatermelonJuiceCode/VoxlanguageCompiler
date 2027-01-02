@@ -9,7 +9,8 @@ What you get:
 - Build nodes by hand, then stringify them
 - Attribute get / set / remove, child lookup by tag name
 - Entities &amp; &lt; &gt; &quot; &apos; plus numeric entities
-- No DTD, namespaces or custom entities
+- Internal DTD general entities (`<!DOCTYPE ... [<!ENTITY name "value">] >`)
+- No external DTD, namespaces or parameter entities
 
 **中文**
 
@@ -49,7 +50,8 @@ foreach (xml.XmlNode it; it in items) {
 - 属性访问 / 修改
 - 实体转义 &amp; &lt; &gt; &quot; &apos; 与数字实体
 - 支持 XML 声明 <?xml ... ?>
-- 不支持 DTD / 命名空间 / 自定义实体
+- 支持 DOCTYPE 内部通用实体（<!ENTITY name "value">）
+- 不支持外部 DTD / 命名空间 / 参数实体
 -/
 
 using Code;
@@ -167,6 +169,40 @@ class XmlNode {
     public string attr(string key) {
         if (self.attrs.contains(key)) { return self.attrs[key]; }
         return "";
+    }
+    /-
+    Attribute value, or a fallback when the attribute is missing.
+    取属性值，不存在时返回指定默认值。
+    -/
+    public string attrOr(string key, string fallback) {
+        if (self.attrs.contains(key)) { return self.attrs[key]; }
+        return fallback;
+    }
+    /-
+    Qualified-name prefix before ':' (empty when there is no prefix).
+    返回限定名前的前缀（没有前缀时为空串）。
+    -/
+    public string prefix() {
+        int i = 0;
+        while (i < self.tagName.byteSize()) {
+            if ((char)self.tagName.byteAt(i) == ':') { return self.tagName.byteSubstr(0, i); }
+            i = i + 1;
+        }
+        return "";
+    }
+    /-
+    Local part of the qualified name after ':' (the whole name when no prefix).
+    返回限定名去掉前缀后的本地名（没有前缀时返回整个名字）。
+    -/
+    public string localName() {
+        int i = 0;
+        while (i < self.tagName.byteSize()) {
+            if ((char)self.tagName.byteAt(i) == ':') {
+                return self.tagName.byteSubstr(i + 1, self.tagName.byteSize() - i - 1);
+            }
+            i = i + 1;
+        }
+        return self.tagName;
     }
     /-
     True when the attribute exists.
@@ -459,6 +495,7 @@ class XmlParser {
     private string text;
     private int pos;
     private int len;
+    private Dict<string, string> entities;
 
     /-
     Prepares a parser for the given text.
@@ -467,9 +504,11 @@ class XmlParser {
      - t (string)：XML 文本
     -/
     public void _init_(string t) {
+        if (t.byteSize() >= 3 && t.byteAt(0) == 239 && t.byteAt(1) == 187 && t.byteAt(2) == 191) { t = t.byteSubstr(3); }
         self.text = t;
         self.pos = 0;
         self.len = t.byteSize();
+        self.entities = {};
     }
 
     private bool eof() { return self.pos >= self.len; }
@@ -520,7 +559,9 @@ class XmlParser {
             self.skipWs();
             if (self.eof()) { break; }
 
-            if (self.startsWith("<?")) {
+            if (self.startsWith("<!DOCTYPE")) {
+                self.parseDoctype();
+            } else if (self.startsWith("<?")) {
                 doc.children.add(self.parsePI());
             } else if (self.startsWith("<!--")) {
                 doc.children.add(self.parseComment());
@@ -535,6 +576,165 @@ class XmlParser {
             }
         }
         return doc;
+    }
+
+    private void parseDoctype() {
+        self.expect("<!DOCTYPE");
+        bool inSubset = false;
+        string subset = "";
+        while (!self.eof()) {
+            char c = self.peek();
+            if (!inSubset) {
+                if (c == '[') {
+                    inSubset = true;
+                    self.skip(1);
+                    continue;
+                }
+                if (c == '>') {
+                    self.skip(1);
+                    self._parseInternalEntities(subset);
+                    return;
+                }
+                if (c == '"' || c == '\'') {
+                    char q = c;
+                    self.skip(1);
+                    while (!self.eof() && self.next() != q) { }
+                    continue;
+                }
+                self.skip(1);
+                continue;
+            }
+            if (c == ']') {
+                self.skip(1);
+                inSubset = false;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                char q = c;
+                subset = subset + string(c);
+                self.skip(1);
+                while (!self.eof()) {
+                    char d = self.next();
+                    subset = subset + string(d);
+                    if (d == q) { break; }
+                }
+                continue;
+            }
+            subset = subset + string(c);
+            self.skip(1);
+        }
+        if (inSubset) {
+            raise ValueException("XML: unterminated DOCTYPE internal subset");
+        }
+        self._parseInternalEntities(subset);
+    }
+
+    private void _parseInternalEntities(string subset) {
+        int i = 0;
+        while (i + 8 <= subset.byteSize()) {
+            if (subset.byteSubstr(i, 8) != "<!ENTITY") { i = i + 1; continue; }
+            i = i + 8;
+            while (i < subset.byteSize() && (char)subset.byteAt(i) != '%' &&
+                   (char)subset.byteAt(i) != '"' && (char)subset.byteAt(i) != '\'') {
+                i = i + 1;
+            }
+            if (i >= subset.byteSize()) { break; }
+            if ((char)subset.byteAt(i) == '%') {
+                // Parameter entities are outside this small subset parser.
+                while (i < subset.byteSize() && (char)subset.byteAt(i) != '>') { i = i + 1; }
+                i = i + 1;
+                continue;
+            }
+            char q = (char)subset.byteAt(i);
+            i = i + 1;
+            int vstart = i;
+            while (i < subset.byteSize() && (char)subset.byteAt(i) != q) { i = i + 1; }
+            if (i >= subset.byteSize()) { break; }
+            string value = subset.byteSubstr(vstart, i - vstart);
+            i = i + 1;
+            // The name is the last token before the opening quote, possibly
+            // separated by whitespace.
+            int nameEnd = vstart - 1;
+            while (nameEnd > 0 && ((char)subset.byteAt(nameEnd - 1) == ' ' ||
+                                   (char)subset.byteAt(nameEnd - 1) == '\t' ||
+                                   (char)subset.byteAt(nameEnd - 1) == '\n' ||
+                                   (char)subset.byteAt(nameEnd - 1) == '\r')) {
+                nameEnd = nameEnd - 1;
+            }
+            int nameStart = nameEnd;
+            while (nameStart > 0) {
+                char c = (char)subset.byteAt(nameStart - 1);
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ':' || c == '.') {
+                    nameStart = nameStart - 1;
+                } else {
+                    break;
+                }
+            }
+            string name = subset.byteSubstr(nameStart, nameEnd - nameStart);
+            if (name.size() > 0) { self.entities.add(name, value); }
+            while (i < subset.byteSize() && (char)subset.byteAt(i) != '>') { i = i + 1; }
+            i = i + 1;
+        }
+    }
+
+    private string _entityByName(string name, int depth) {
+        if (depth > 16) {
+            raise ValueException("XML: recursive entity reference '" + name + "'");
+        }
+        if (name == "amp")  { return "&"; }
+        if (name == "lt")   { return "<"; }
+        if (name == "gt")   { return ">"; }
+        if (name == "quot") { return "\""; }
+        if (name == "apos") { return "'"; }
+        if (name.byteSize() > 1 && (char)name.byteAt(0) == '#') {
+            int cp = 0;
+            int base = 10;
+            int k = 1;
+            if (name.byteSize() > 2 && ((char)name.byteAt(1) == 'x' || (char)name.byteAt(1) == 'X')) {
+                base = 16;
+                k = 2;
+            }
+            int digits = 0;
+            while (k < name.byteSize()) {
+                char h = (char)name.byteAt(k);
+                int dv = -1;
+                if (h >= '0' && h <= '9')      { dv = int(h) - int('0'); }
+                else if (h >= 'a' && h <= 'f') { dv = int(h) - int('a') + 10; }
+                else if (h >= 'A' && h <= 'F') { dv = int(h) - int('A') + 10; }
+                if (dv < 0 || dv >= base) {
+                    raise ValueException("XML: invalid character reference '&" + name + ";'");
+                }
+                cp = cp * base + dv;
+                digits = digits + 1;
+                k = k + 1;
+            }
+            if (digits == 0 || cp <= 0 || cp > 1114111) {
+                raise ValueException("XML: invalid character reference '&" + name + ";'");
+            }
+            return self._cpToUtf8(cp);
+        }
+        if (self.entities.contains(name)) {
+            return self._expandEntityText(self.entities[name], depth + 1);
+        }
+        return "&" + name + ";";
+    }
+
+    private string _expandEntityText(string value, int depth) {
+        string r = "";
+        int i = 0;
+        while (i < value.byteSize()) {
+            char c = (char)value.byteAt(i);
+            if (c != '&') { r = r + string(c); i = i + 1; continue; }
+            int start = i + 1;
+            int j = start;
+            while (j < value.byteSize() && (char)value.byteAt(j) != ';') { j = j + 1; }
+            if (j >= value.byteSize()) { r = r + string(c); i = i + 1; continue; }
+            string name = value.byteSubstr(start, j - start);
+            r = r + self._entityByName(name, depth);
+            i = j + 1;
+        }
+        return r;
     }
 
     private XmlNode parseElement() {
@@ -711,33 +911,7 @@ class XmlParser {
             if (c == ';') {
                 string name = self.text.byteSubstr(start, self.pos - start);
                 self.pos = self.pos + 1;
-                if (name == "amp")  { return "&"; }
-                if (name == "lt")   { return "<"; }
-                if (name == "gt")   { return ">"; }
-                if (name == "quot") { return "\""; }
-                if (name == "apos") { return "'"; }
-                if (name.byteSize() > 1 && (char)name.byteAt(0) == '#') {
-                    int cp = 0;
-                    int base = 10;
-                    int k = 1;
-                    if (name.byteSize() > 2 && ((char)name.byteAt(1) == 'x' || (char)name.byteAt(1) == 'X')) {
-                        base = 16;
-                        k = 2;
-                    }
-                    while (k < name.byteSize()) {
-                        char h = (char)name.byteAt(k);
-                        int dv = -1;
-                        if (h >= '0' && h <= '9')      { dv = int(h) - int('0'); }
-                        else if (h >= 'a' && h <= 'f') { dv = int(h) - int('a') + 10; }
-                        else if (h >= 'A' && h <= 'F') { dv = int(h) - int('A') + 10; }
-                        if (dv < 0) { break; }
-                        cp = cp * base + dv;
-                        k = k + 1;
-                    }
-                    return self._cpToUtf8(cp);
-                }
-                // 未知实体原样输出
-                return "&" + name + ";";
+                return self._entityByName(name, 0);
             }
             self.pos = self.pos + 1;
         }

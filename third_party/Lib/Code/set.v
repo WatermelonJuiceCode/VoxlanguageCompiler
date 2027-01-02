@@ -124,6 +124,105 @@ class Set {
         return result;
     }
 
+    /-
+    Adds every element of another set to this set (in place).
+    把另一个集合的全部元素加入当前集合（就地修改）。
+    -/
+    public void addAllFrom(Set<T> otherSet) {
+        foreach (T value; value in otherSet._values) {
+            self.add(value);
+        }
+    }
+
+    /-
+    Returns a new set containing elements present in either set.
+    返回包含两个集合所有元素的并集（新集合）。
+    -/
+    public Set<T> clone() {
+        Set<T> result;
+        result.addAll(self._values);
+        return result;
+    }
+
+    /-
+    Returns a new set of elements present in exactly one of the two sets.
+    返回只出现在两个集合之一的元素组成的新集合（对称差集）。
+    -/
+    public Set<T> symmetricDifference(Set<T> otherSet) {
+        Set<T> result;
+        foreach (T value; value in self._values) {
+            if (!otherSet.contains(value)) { result.add(value); }
+        }
+        foreach (T value; value in otherSet._values) {
+            if (!self.contains(value)) { result.add(value); }
+        }
+        return result;
+    }
+
+    /-
+    True when every element of this set is also in otherSet.
+    当且仅当当前集合的所有元素都在 otherSet 中时返回 true。
+    -/
+    public bool isSubsetOf(Set<T> otherSet) {
+        foreach (T value; value in self._values) {
+            if (!otherSet.contains(value)) { return false; }
+        }
+        return true;
+    }
+
+    /-
+    True when this set contains every element of otherSet.
+    当且仅当当前集合包含 otherSet 的全部元素时返回 true。
+    -/
+    public bool isSupersetOf(Set<T> otherSet) {
+        return otherSet.isSubsetOf(self);
+    }
+
+    /-
+    True when the two sets have no elements in common.
+    两个集合没有共同元素时返回 true。
+    -/
+    public bool disjoint(Set<T> otherSet) {
+        foreach (T value; value in self._values) {
+            if (otherSet.contains(value)) { return false; }
+        }
+        return true;
+    }
+
+    /-
+    True when both sets contain exactly the same elements.
+    两个集合包含完全相同的元素时返回 true。
+    -/
+    public bool equals(Set<T> otherSet) {
+        if (self.size() != otherSet.size()) { return false; }
+        return self.isSubsetOf(otherSet);
+    }
+
+    /-
+    Removes every element of otherSet from this set (in place).
+    从当前集合中删除 otherSet 的所有元素（就地修改）。
+    -/
+    public void removeAll(Set<T> otherSet) {
+        foreach (T value; value in otherSet._values) {
+            self.remove(value);
+        }
+    }
+
+    /-
+    Keeps only elements that also occur in otherSet (in place).
+    只保留同时出现在 otherSet 中的元素（就地修改）。
+    -/
+    public void retainAll(Set<T> otherSet) {
+        int i = 0;
+        while (i < self._values.size()) {
+            if (!otherSet.contains(self._values[i])) {
+                self.remove(self._values[i]);
+            } else {
+                i = i + 1;
+            }
+        }
+    }
+
     public string toString() {
         return "Set(" + self._values.join(", ") + ")";
     }

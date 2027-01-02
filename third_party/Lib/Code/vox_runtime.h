@@ -15,6 +15,12 @@
     extern "C" unsigned long __stdcall vox_GetModuleFileNameA(
         void* hModule, char* lpFilename, unsigned long nSize)
         __asm__("GetModuleFileNameA");
+    extern "C" void* __stdcall vox_GetModuleHandleA(const char* name)
+        __asm__("GetModuleHandleA");
+    extern "C" void* __stdcall vox_GetProcAddress(void* module, const char* name)
+        __asm__("GetProcAddress");
+    extern "C" void __stdcall vox_ExitProcess(unsigned int code)
+        __asm__("ExitProcess");
 #endif
 
 #include <cstdint>
@@ -25,6 +31,8 @@
 #include <utility>
 #include <type_traits>
 #include <optional>
+#include <cstdlib>
+#include <csignal>
 #include <unordered_map>
 #include <future>
 #include <mutex>
@@ -222,7 +230,8 @@ public:
     }
 
     // ?
-    virtual bool vox_is_type(const std::string& t) const { return t == "Exception"; } 
+    virtual bool vox_is_type(const std::string& t) const { return t == "Exception"; }
+    virtual bool vox_reflect_has(const std::string&) const { return false; }
 
     virtual ~Exception() = default;
 
@@ -449,6 +458,109 @@ inline T* vox_ptr_check(const std::shared_ptr<T>& p, const char* what){
     return p.get();
 }
 
+// ---- optional --point-check native crash reporting ----
+// Enabled only when VOX_POINT_CHECK_REPORT is set by `vox run --point-check`.
+// Best-effort: only OS-delivered invalid accesses are caught; silent memory
+// corruption and still-mapped dangling memory cannot be diagnosed.
+inline void vox_point_check_write_report(const std::string& report) {
+    const char* rawPath = std::getenv("VOX_POINT_CHECK_REPORT");
+    if (!rawPath || !*rawPath) return;
+    std::ofstream out(rawPath, std::ios::binary | std::ios::app);
+    if (out) {
+        out << report;
+        if (report.empty() || report.back() != '\n') out << "\n";
+        out.flush();
+    }
+}
+
+#ifdef _WIN32
+namespace vox_point_check_detail {
+struct VoxNativeExceptionRecord {
+    unsigned long ExceptionCode;
+    unsigned long ExceptionFlags;
+    void* ExceptionRecord;
+    void* ExceptionAddress;
+    unsigned long NumberParameters;
+    std::uintptr_t ExceptionInformation[15];
+};
+struct VoxNativeExceptionPointers {
+    VoxNativeExceptionRecord* ExceptionRecord;
+    void* ContextRecord;
+};
+using VoxPointCheckAddVeh = void* (__stdcall *)(unsigned long, long (__stdcall *)(void*));
+
+inline long __stdcall vox_point_check_vectored(void* info) {
+    auto* ep = static_cast<VoxNativeExceptionPointers*>(info);
+    if (!ep || !ep->ExceptionRecord) return 0;
+    const auto& er = *ep->ExceptionRecord;
+    const unsigned long code = er.ExceptionCode;
+    if (code != 0xC0000005ul && code != 0xC0000006ul) return 0;
+
+    unsigned long long access = 99;
+    unsigned long long fault = 0;
+    if (er.NumberParameters >= 2) {
+        access = static_cast<unsigned long long>(er.ExceptionInformation[0]);
+        fault = static_cast<unsigned long long>(er.ExceptionInformation[1]);
+    }
+    const char* kind = access == 0 ? "read" : (access == 1 ? "write" : (access == 8 ? "execute" : "unknown"));
+    char msg[320];
+    std::snprintf(msg, sizeof(msg),
+        "suspected invalid pointer access (native %s, %s, fault address 0x%llx)",
+        code == 0xC0000005ul ? "access violation" : "in-page error",
+        kind, fault);
+    try {
+        Exception ex("PointCheckException", msg);
+        vox_point_check_write_report(ex.traceback());
+    } catch (...) {
+    }
+    vox_ExitProcess(code);
+    return 0;
+}
+
+inline void vox_point_check_install_windows() {
+    if (!std::getenv("VOX_POINT_CHECK_REPORT")) return;
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    void* h = vox_GetModuleHandleA("kernel32.dll");
+    if (!h) return;
+    void* raw = vox_GetProcAddress(h, "AddVectoredExceptionHandler");
+    if (!raw) return;
+    auto add = reinterpret_cast<VoxPointCheckAddVeh>(raw);
+    add(1, &vox_point_check_vectored);
+}
+}
+#endif
+
+inline void vox_point_check_install() {
+#ifdef _WIN32
+    vox_point_check_detail::vox_point_check_install_windows();
+#else
+    if (!std::getenv("VOX_POINT_CHECK_REPORT")) return;
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    std::signal(SIGSEGV, [](int sig) {
+        try {
+            Exception ex("PointCheckException", "suspected invalid pointer access (native segmentation fault)");
+            vox_point_check_write_report(ex.traceback());
+        } catch (...) {
+        }
+        _exit(128 + sig);
+    });
+#ifdef SIGBUS
+    std::signal(SIGBUS, [](int sig) {
+        try {
+            Exception ex("PointCheckException", "suspected invalid pointer access (native bus error)");
+            vox_point_check_write_report(ex.traceback());
+        } catch (...) {
+        }
+        _exit(128 + sig);
+    });
+#endif
+#endif
+}
+
 // delete obj: run the guarded Vox destructor once, then release this reference.
 template <class T>
 inline void vox_delete_shared(std::shared_ptr<T>& p) {
@@ -532,6 +644,9 @@ template<typename T> class List;
 template<typename T> class FinalList;
 template<typename K, typename V> class Dict;
 template<typename K, typename V> class FinalDict;
+template<typename T> class Reactive;
+template<typename T> class VoxPoint;
+template<typename T> class Task;
 
 // ---------- vox_str?vox::String ----------
 template<typename T> String vox_str(const T& v);
@@ -1250,9 +1365,50 @@ struct VoxHasHashMagic : std::false_type {};
 template<typename T>
 struct VoxHasHashMagic<T, std::void_t<decltype(std::declval<T&>()._hash_())>>
     : std::true_type {};
+// Shared-owned Vox classes use their pointee's _hash_ for Dict keys.
+template<typename T>
+struct VoxHasHashMagic<std::shared_ptr<T>, void> : VoxHasHashMagic<T> {};
 
+
+// ---- Runtime class reflection support ----
+// Generated Vox classes provide `bool vox_reflect_has(const vox::String&) const`.
+template<typename T, typename = void>
+struct VoxHasReflectHas : std::false_type {};
+template<typename T>
+struct VoxHasReflectHas<T, std::void_t<decltype(
+    std::declval<const T&>().vox_reflect_has(std::declval<const std::string&>()))>>
+    : std::true_type {};
+template<typename T, typename = void>
+struct VoxHasReflectOps : std::false_type {};
+template<typename T>
+struct VoxHasReflectOps<T, std::void_t<
+    decltype(&T::vox_reflect_read),
+    decltype(&T::vox_reflect_write),
+    decltype(&T::vox_reflect_call)>>
+    : std::true_type {};
 
 // ---- 2. vox_typeof ----
+// Built-in Vox value/container types are treated as deriving from the
+// synthetic base type `VoxObject`. User classes also report VoxObject from
+// their generated vox_is_type override. It is a type-test marker only:
+// intrinsics such as int/string/List cannot be real C++ base classes, so the
+// relationship is expressed through this trait. `any` is deliberately NOT a
+// VoxObject (a boxed any is checked by what it holds, not by being any itself).
+template<typename T> struct VoxIsVoxObject : std::integral_constant<bool, std::is_arithmetic_v<T>> {};
+template<> struct VoxIsVoxObject<String> : std::true_type {};
+template<> struct VoxIsVoxObject<std::string> : std::true_type {};
+template<> struct VoxIsVoxObject<const char*> : std::true_type {};
+template<> struct VoxIsVoxObject<char*> : std::true_type {};
+template<typename T> struct VoxIsVoxObject<List<T>> : std::true_type {};
+template<typename T> struct VoxIsVoxObject<FinalList<T>> : std::true_type {};
+template<typename K, typename V> struct VoxIsVoxObject<Dict<K, V>> : std::true_type {};
+template<typename K, typename V> struct VoxIsVoxObject<FinalDict<K, V>> : std::true_type {};
+template<typename... Ts> struct VoxIsVoxObject<std::tuple<Ts...>> : std::true_type {};
+template<typename T> struct VoxIsVoxObject<std::optional<T>> : VoxIsVoxObject<T> {};
+template<typename T> struct VoxIsVoxObject<Reactive<T>> : std::true_type {};
+template<typename T> struct VoxIsVoxObject<VoxPoint<T>> : std::true_type {};
+template<typename T> struct VoxIsVoxObject<Task<T>> : std::true_type {};
+
 template<typename T>
 inline String vox_typeof(const T& v){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -1296,6 +1452,12 @@ template<typename T>
 inline bool vox_is_type(const T& v, const String& target){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
 
+    if (target == String("VoxObject")) {
+        if constexpr (VoxIsVoxObject<U>::value) return true;
+        else if constexpr (VoxHasIsType<U>::value) return v.vox_is_type(target);
+        else return false;
+    }
+
     if constexpr (VoxHasIsType<U>::value){
         return v.vox_is_type(target);         // ?
     } else if constexpr (VoxHasTypeName<U>::value){
@@ -1303,6 +1465,12 @@ inline bool vox_is_type(const T& v, const String& target){
     } else {
         return vox_typeof(v) == target;       //  + 
     }
+}
+
+// shared_ptr class objects are tested by their dynamic class type (virtual vox_is_type).
+template<typename T>
+inline bool vox_is_type(const std::shared_ptr<T>& v, const String& target){
+    return v && vox_is_type(*v, target);
 }
 
 // ???: ?+ decay?/ 
@@ -1335,6 +1503,13 @@ struct VoxHasher {
         return static_cast<size_t>(const_cast<K&>(k)._hash_());
     }
 };
+template<typename T>
+struct VoxHasher<std::shared_ptr<T>> {
+    size_t operator()(const std::shared_ptr<T>& k) const {
+        if (!k) return 0;
+        return static_cast<size_t>(const_cast<T&>(*k)._hash_());
+    }
+};
 
 template<typename K, typename V, bool UseHash>
 struct VoxDictStorageImpl {
@@ -1357,6 +1532,8 @@ template <typename T, typename = void>
 struct vox_element_type { using type = void; };
 template <typename T>
 struct vox_element_type<T, std::void_t<typename T::element_type>> { using type = typename T::element_type; };
+
+template<typename T> inline bool vox_truthy(const T& v);
 
 template<typename T>
 class List {
@@ -1443,6 +1620,79 @@ public:
     int  size()  const { return (int)_data.size(); }
     bool empty() const { return _data.empty(); }
 
+    // ---- common sequence helpers ----
+    void extend(const List<T>& other) {
+        if (&other == this) {
+            List<T> copy(other);
+            _data.insert(_data.end(), copy._data.begin(), copy._data.end());
+            return;
+        }
+        _data.insert(_data.end(), other._data.begin(), other._data.end());
+    }
+
+    template <typename Fn>
+    bool any(Fn&& fn) const {
+        for (const auto& item : _data)
+            if (vox_truthy(fn(item))) return true;
+        return false;
+    }
+    bool any() const {
+        for (const auto& item : _data)
+            if (vox_truthy(item)) return true;
+        return false;
+    }
+
+    template <typename Fn>
+    bool all(Fn&& fn) const {
+        for (const auto& item : _data)
+            if (!vox_truthy(fn(item))) return false;
+        return true;
+    }
+    bool all() const {
+        for (const auto& item : _data)
+            if (!vox_truthy(item)) return false;
+        return true;
+    }
+
+    template <typename Fn>
+    void each(Fn&& fn) {
+        for (std::size_t i = 0; i < _data.size(); ++i) {
+            if constexpr (std::is_invocable_v<Fn&, std::size_t, T&>)
+                fn(i, _data[i]);
+            else
+                fn(_data[i]);
+        }
+    }
+
+    template <typename Fn>
+    auto map(Fn&& fn) const
+        -> List<std::decay_t<std::invoke_result_t<Fn&, const T&>>> {
+        using R = std::decay_t<std::invoke_result_t<Fn&, const T&>>;
+        List<R> out;
+        out._data.reserve(_data.size());
+        for (const auto& item : _data) out.add(fn(item));
+        return out;
+    }
+
+    void swap(int i, int j) {
+        int a = check_index(i);
+        int b = check_index(j);
+        if (a != b) std::swap(_data[a], _data[b]);
+    }
+    void swap(List<T>& other) {
+        _data.swap(other._data);
+    }
+
+    T pop(int index = -1) {
+        if (_data.empty()) {
+            throw IndexOutException("IndexOutException", "pop from empty list");
+        }
+        int idx = check_index(index);
+        T value = std::move(_data[idx]);
+        _data.erase(_data.begin() + idx);
+        return value;
+    }
+
     auto begin()       { return _data.begin(); }
     auto end()         { return _data.end(); }
     auto begin() const { return _data.begin(); }
@@ -1521,11 +1771,27 @@ T& vox_deref(std::shared_ptr<T>&& val) {
     return *val; 
 }
 
+// Implicit constructor conversion for shared-owned Vox classes:
+// `Class x = value;` uses make_shared<Class>(value), while an existing
+// shared_ptr (or a pointer to a derived class) is passed through unchanged.
+template<typename SP, typename V>
+inline SP vox_adapt_new_value(V&& value) {
+    using T = typename SP::element_type;
+    using U = std::remove_cv_t<std::remove_reference_t<V>>;
+    if constexpr (std::is_same_v<U, SP> || std::is_convertible_v<V, SP>) {
+        return SP(std::forward<V>(value));
+    } else if constexpr (std::is_constructible_v<T, V>) {
+        return std::make_shared<T>(std::forward<V>(value));
+    } else {
+        return SP(std::forward<V>(value));
+    }
+}
+
 // ============================================================
 // FinalList<T>  ?  List
 // ============================================================
 template<typename T>
-class FinalList : private List<T> {
+class FinalList : public List<T> {
 public:
     using List<T>::List;
     FinalList(const List<T>& other) {
@@ -1538,7 +1804,7 @@ public:
     using List<T>::contains;
     using List<T>::size;
     using List<T>::empty;
-    using List<T>::_Iterator;
+    using _Iterator = typename List<T>::_Iterator;
     using List<T>::_begin_;
     using List<T>::join;
 
@@ -1710,7 +1976,7 @@ public:
 // FinalDict<K,V>  ?  Dict
 // ============================================================
 template<typename K, typename V>
-class FinalDict : private Dict<K, V> {
+class FinalDict : public Dict<K, V> {
 public:
     using Dict<K, V>::Dict;
     using Dict<K, V>::add;
@@ -1721,7 +1987,7 @@ public:
     using Dict<K, V>::empty;
     using Dict<K, V>::keys;
     using Dict<K, V>::values;
-    using Dict<K, V>::_Iterator;
+    using _Iterator = typename Dict<K, V>::_Iterator;
     using Dict<K, V>::_begin_;
 
     // ? [] / at() ?
@@ -1809,7 +2075,12 @@ inline bool vox_truthy(const T& v) {
         // ??
         return !v.expired();
     } else if constexpr (VoxIsSharedPtr<U>::value) {
-        return v != nullptr;
+        if (!v) return false;
+        using E = typename U::element_type;
+        if constexpr (VoxHasBoolMagic<E>::value) {
+            return const_cast<E&>(*v)._bool_();
+        }
+        return true;
     } else if constexpr (VoxHasEmpty<U>::value) {
         return !v.empty();                            // String / List / Dict
     } else if constexpr (VoxHasBoolMagic<U>::value) {
@@ -1876,7 +2147,18 @@ auto vox_index_impl(char, Tuple&& tup, I&& idx)
 
 template<typename T, typename I>
 decltype(auto) vox_index(T&& obj, I&& idx) {         // ? decltype(auto)
-    return vox_index_impl('0', std::forward<T>(obj), std::forward<I>(idx));
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!obj) throw NullReferenceException("NullReferenceException", "null reference: cannot index a null object");
+        return vox_index(*obj, std::forward<I>(idx));
+    } else {
+        return vox_index_impl('0', std::forward<T>(obj), std::forward<I>(idx));
+    }
+}
+template<typename T, typename I>
+decltype(auto) vox_index(const std::shared_ptr<T>& obj, I&& idx) {
+    if (!obj) throw NullReferenceException("NullReferenceException", "null reference: cannot index a null object");
+    return vox_index(*obj, std::forward<I>(idx));
 }
 template<typename K, typename V, typename I>
 inline V& vox_index_assign(Dict<K, V>& dict, I&& idx){
@@ -1885,7 +2167,61 @@ inline V& vox_index_assign(Dict<K, V>& dict, I&& idx){
 
 template<typename T, typename I>
 decltype(auto) vox_index_assign(T&& obj, I&& idx){
-    return std::forward<T>(obj)[std::forward<I>(idx)];
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!obj) throw NullReferenceException("NullReferenceException", "null reference: cannot assign through a null object");
+        return vox_index_assign(*obj, std::forward<I>(idx));
+    } else {
+        return std::forward<T>(obj)[std::forward<I>(idx)];
+    }
+}
+template<typename T, typename I>
+decltype(auto) vox_index_assign(const std::shared_ptr<T>& obj, I&& idx) {
+    if (!obj) throw NullReferenceException("NullReferenceException", "null reference: cannot assign through a null object");
+    return vox_index_assign(*obj, std::forward<I>(idx));
+}
+
+// ---------- class _index_ getter/setter with a Vox-selected overload ----------
+// The Vox type checker already picked the overload. Cast the arguments to
+// that overload's C++ parameter types explicitly so C++ overload resolution
+// cannot pick a different one (e.g. const char* -> bool instead of String).
+template<typename P, typename T, typename I>
+decltype(auto) vox_index_cast(T&& obj, I&& idx) {
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!obj) throw NullReferenceException("NullReferenceException", "null reference: cannot index a null object");
+        return vox_index_cast<P>(*obj, std::forward<I>(idx));
+    } else {
+        return const_cast<std::remove_reference_t<T>&>(obj)._index_(
+            static_cast<P>(std::forward<I>(idx)));
+    }
+}
+template<typename P, typename V, typename T, typename I, typename Val>
+decltype(auto) vox_index_set(T&& obj, I&& idx, Val&& value) {
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!obj) throw NullReferenceException("NullReferenceException", "null reference: cannot assign through a null object");
+        return vox_index_set<P, V>(*obj, std::forward<I>(idx), std::forward<Val>(value));
+    } else {
+        return const_cast<std::remove_reference_t<T>&>(obj)._index_(
+            static_cast<P>(std::forward<I>(idx)),
+            static_cast<V>(std::forward<Val>(value)));
+    }
+}
+template<typename P, typename V, typename T, typename I>
+struct VoxIndexMagicAssign {
+    T&& obj;
+    I&& idx;
+    template<typename Val>
+    decltype(auto) operator=(Val&& value) {
+        return vox_index_set<P, V>(std::forward<T>(obj), std::forward<I>(idx),
+                                   std::forward<Val>(value));
+    }
+};
+template<typename P, typename V, typename T, typename I>
+auto vox_index_magic_assign(T&& obj, I&& idx)
+    -> VoxIndexMagicAssign<P, V, T, I> {
+    return VoxIndexMagicAssign<P, V, T, I>{std::forward<T>(obj), std::forward<I>(idx)};
 }
 
 
@@ -1906,7 +2242,13 @@ auto vox_invoke_impl(long, F&& fn, Args&&... args)
 
 template<typename F, typename... Args>
 auto vox_invoke(F&& fn, Args&&... args) {
-    return vox_invoke_impl(0, std::forward<F>(fn), std::forward<Args>(args)...);
+    using U = std::remove_cv_t<std::remove_reference_t<F>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!fn) throw NullReferenceException("NullReferenceException", "null reference: cannot call a null object");
+        return vox_invoke(*fn, std::forward<Args>(args)...);
+    } else {
+        return vox_invoke_impl(0, std::forward<F>(fn), std::forward<Args>(args)...);
+    }
 }
 
 // ----------  ----------
@@ -1922,7 +2264,19 @@ auto vox_invoke_impl(long, T& fn, Args&&... args)
 }
 template<typename T, typename... Args>
 auto vox_invoke(T& fn, Args&&... args) {
-    return vox_invoke_impl(0, fn, std::forward<Args>(args)...);
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!fn) throw NullReferenceException("NullReferenceException", "null reference: cannot call a null object");
+        return vox_invoke(*fn, std::forward<Args>(args)...);
+    } else {
+        return vox_invoke_impl(0, fn, std::forward<Args>(args)...);
+    }
+}
+template<typename T, typename... Args>
+auto vox_invoke(const std::shared_ptr<T>& fn, Args&&... args)
+    -> decltype(vox_invoke(*fn, std::forward<Args>(args)...)) {
+    if (!fn) throw NullReferenceException("NullReferenceException", "null reference: cannot call a null object");
+    return vox_invoke(*fn, std::forward<Args>(args)...);
 }
 
 // ---------- ?----------
@@ -1936,7 +2290,18 @@ auto vox_neg_impl(long, const T& v) -> decltype(-v) {
 }
 template<typename T>
 auto vox_neg(const T& v) {
-    return vox_neg_impl(0, v);
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) throw NullReferenceException("NullReferenceException", "null reference: cannot negate a null object");
+        return vox_neg(*v);
+    } else {
+        return vox_neg_impl(0, v);
+    }
+}
+template<typename T>
+auto vox_neg(const std::shared_ptr<T>& v) -> decltype(vox_neg(*v)) {
+    if (!v) throw NullReferenceException("NullReferenceException", "null reference: cannot negate a null object");
+    return vox_neg(*v);
 }
 
 // ---------- ?----------
@@ -1950,14 +2315,28 @@ bool vox_not_impl(long, const T& v) {
 }
 template<typename T>
 auto vox_not(const T& v) {
-    return vox_not_impl(0, v);
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) throw NullReferenceException("NullReferenceException", "null reference: cannot apply '!' to a null object");
+        return vox_not(*v);
+    } else {
+        return vox_not_impl(0, v);
+    }
+}
+template<typename T>
+auto vox_not(const std::shared_ptr<T>& v) -> decltype(vox_not(*v)) {
+    if (!v) throw NullReferenceException("NullReferenceException", "null reference: cannot apply '!' to a null object");
+    return vox_not(*v);
 }
 
 // ---- cast  ----
 template<typename T>
 int vox_cast_int(const T& v){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
-    if constexpr (VoxHasIntMagic<U>::value) {
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return 0;
+        return vox_cast_int(*v);
+    } else if constexpr (VoxHasIntMagic<U>::value) {
         return const_cast<U&>(v)._int_();          // ??const ?
     } else if constexpr (std::is_same_v<U, String>) {
         return v.toInt();                          // ??TypeException
@@ -1974,7 +2353,9 @@ int vox_cast_int(const T& v){
 template<typename T>
 bool vox_cast_bool(const T& v){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
-    if constexpr (VoxHasBoolMagic<U>::value) {
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        return vox_truthy(v);
+    } else if constexpr (VoxHasBoolMagic<U>::value) {
         return const_cast<U&>(v)._bool_();
     } else if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U>) {
         return static_cast<bool>(v);
@@ -1986,7 +2367,10 @@ bool vox_cast_bool(const T& v){
 template<typename T>
 char vox_cast_char(const T& v){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
-    if constexpr (VoxHasCharMagic<U>::value) {
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return '\0';
+        return vox_cast_char(*v);
+    } else if constexpr (VoxHasCharMagic<U>::value) {
         return const_cast<U&>(v)._char_();
     } else if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U>) {
         return static_cast<char>(v);
@@ -1998,7 +2382,10 @@ char vox_cast_char(const T& v){
 template<typename T>
 float vox_cast_float(const T& v){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
-    if constexpr (VoxHasFloatMagic<U>::value) {
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return 0.0f;
+        return vox_cast_float(*v);
+    } else if constexpr (VoxHasFloatMagic<U>::value) {
         return const_cast<U&>(v)._float_();
     } else if constexpr (std::is_same_v<U, String>) {
         return static_cast<float>(v.toDouble());
@@ -2014,7 +2401,10 @@ float vox_cast_float(const T& v){
 template<typename T>
 double vox_cast_double(const T& v){
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
-    if constexpr (VoxHasDoubleMagic<U>::value) {
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return 0.0;
+        return vox_cast_double(*v);
+    } else if constexpr (VoxHasDoubleMagic<U>::value) {
         return const_cast<U&>(v)._double_();
     } else if constexpr (std::is_same_v<U, String>) {
         return v.toDouble();
@@ -2118,7 +2508,7 @@ String vox_str(const T& v) {
         snprintf(addrBuf, sizeof(addrBuf), "%p", (const void*)&v);
         
         if (typeName == "unknown" || typeName == "null") {
-            return String("<object at " + std::string(addrBuf) + ">");
+            return String("<Vox object at " + std::string(addrBuf) + ">");
         }
         return String("<" + typeName + " object at " + std::string(addrBuf) + ">");
     }
@@ -2252,25 +2642,41 @@ struct VoxHasFinalDictMagic<T, std::void_t<decltype(std::declval<T&>()._finalDic
 
 template<typename Container, typename T>
 inline Container vox_cast_list(const T& v) {
-    if constexpr (VoxHasListMagic<T>::value) return Container(v._list_());
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return Container{};
+        return vox_cast_list<Container>(*v);
+    } else if constexpr (VoxHasListMagic<U>::value) return Container(v._list_());
     else return Container(v);
 }
 
 template<typename Container, typename T>
 inline Container vox_cast_final_list(const T& v) {
-    if constexpr (VoxHasFinalListMagic<T>::value) return Container(v._finalList_());
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return Container{};
+        return vox_cast_final_list<Container>(*v);
+    } else if constexpr (VoxHasFinalListMagic<U>::value) return Container(v._finalList_());
     else return Container(v);
 }
 
 template<typename Container, typename T>
 inline Container vox_cast_dict(const T& v) {
-    if constexpr (VoxHasDictMagic<T>::value) return Container(v._dict_());
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return Container{};
+        return vox_cast_dict<Container>(*v);
+    } else if constexpr (VoxHasDictMagic<U>::value) return Container(v._dict_());
     else return Container(v);
 }
 
 template<typename Container, typename T>
 inline Container vox_cast_final_dict(const T& v) {
-    if constexpr (VoxHasFinalDictMagic<T>::value) return Container(v._finalDict_());
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return Container{};
+        return vox_cast_final_dict<Container>(*v);
+    } else if constexpr (VoxHasFinalDictMagic<U>::value) return Container(v._finalDict_());
     else return Container(v);
 }
 
@@ -2345,6 +2751,7 @@ class Any {
 public:
     std::shared_ptr<void> _ptr;
     const std::type_info* _type = nullptr;
+    bool _is_vox_object = false;
 
     // ?1?
     AnyNumKind _numKind  = AnyNumKind::None;
@@ -2355,13 +2762,21 @@ public:
     String (*_tag_full) (const void*) = nullptr;
     bool   (*_to_bool)  (const void*) = nullptr;
     bool   (*_equals)   (const void*, const void*) = nullptr;
+    bool   (*_has_attr) (const void*, const String&) = nullptr;
+    bool   (*_is_type)  (const void*, const String&) = nullptr;
+    bool   (*_reflect_read) (const void*, const String&, Any&) = nullptr;
+    bool   (*_reflect_write)(void*, const String&, const Any&) = nullptr;
+    bool   (*_reflect_call) (const void*, const String&, const std::vector<Any>&, Any&) = nullptr;
 
     // ? vector<Any> 
     std::function<Any(const std::vector<Any>&)> _caller;
 
     template<typename... Args>
     Any _call_(Args&&... args) const {
-        if (!_caller) return Any{};
+        if (!_caller) {
+            throw TypeException("TypeException",
+                "value of type '" + typeName().raw() + "' is not callable");
+        }
         std::vector<Any> vec = { Any(std::forward<Args>(args))... };
         return _caller(vec);
     }
@@ -2384,6 +2799,7 @@ public:
           _type(&typeid(std::decay_t<T>))
     {
         using U = std::decay_t<T>;
+        _is_vox_object = VoxIsVoxObject<U>::value;
 
         // ??
         if constexpr (std::is_arithmetic_v<U>) {
@@ -2403,8 +2819,8 @@ public:
             return vox_str(*static_cast<const U*>(p));
         };
         if constexpr (std::is_default_constructible_v<U>) {
-            _type_name = [](const void*) -> String {
-                return vox_typeof(U{});
+            _type_name = [](const void* p) -> String {
+                return vox_typeof(*static_cast<const U*>(p));
             };
         } else {
             // ?lambda / 
@@ -2418,6 +2834,61 @@ public:
         _to_bool = [](const void* p) -> bool {
             return vox_truthy(*static_cast<const U*>(p));
         };
+        if constexpr (VoxHasReflectHas<U>::value) {
+            _has_attr = [](const void* p, const String& name) -> bool {
+                return static_cast<const U*>(p)->vox_reflect_has(name.raw());
+            };
+        } else if constexpr (VoxIsSharedPtr<U>::value) {
+            using E = typename U::element_type;
+            if constexpr (VoxHasReflectHas<E>::value) {
+                _has_attr = [](const void* p, const String& name) -> bool {
+                    const U& ptr = *static_cast<const U*>(p);
+                    return ptr && ptr->vox_reflect_has(name.raw());
+                };
+            }
+        }
+        if constexpr (VoxHasIsType<U>::value) {
+            _is_type = [](const void* p, const String& name) -> bool {
+                return static_cast<const U*>(p)->vox_is_type(name);
+            };
+        } else if constexpr (VoxIsSharedPtr<U>::value) {
+            using E = typename U::element_type;
+            if constexpr (VoxHasIsType<E>::value) {
+                _is_type = [](const void* p, const String& name) -> bool {
+                    const U& ptr = *static_cast<const U*>(p);
+                    return ptr && ptr->vox_is_type(name);
+                };
+            }
+        }
+        if constexpr (VoxHasReflectOps<U>::value) {
+            _reflect_read = [](const void* p, const String& name, Any& out) -> bool {
+                return static_cast<const U*>(p)->vox_reflect_read(name.raw(), out);
+            };
+            _reflect_write = [](void* p, const String& name, const Any& value) -> bool {
+                return static_cast<U*>(p)->vox_reflect_write(name.raw(), value);
+            };
+            _reflect_call = [](const void* p, const String& name,
+                               const std::vector<Any>& args, Any& out) -> bool {
+                return static_cast<const U*>(p)->vox_reflect_call(name.raw(), args, out);
+            };
+        } else if constexpr (VoxIsSharedPtr<U>::value) {
+            using E = typename U::element_type;
+            if constexpr (VoxHasReflectOps<E>::value) {
+                _reflect_read = [](const void* p, const String& name, Any& out) -> bool {
+                    const U& ptr = *static_cast<const U*>(p);
+                    return ptr && ptr->vox_reflect_read(name.raw(), out);
+                };
+                _reflect_write = [](void* p, const String& name, const Any& value) -> bool {
+                    U& ptr = *static_cast<U*>(p);
+                    return ptr && ptr->vox_reflect_write(name.raw(), value);
+                };
+                _reflect_call = [](const void* p, const String& name,
+                                   const std::vector<Any>& args, Any& out) -> bool {
+                    const U& ptr = *static_cast<const U*>(p);
+                    return ptr && ptr->vox_reflect_call(name.raw(), args, out);
+                };
+            }
+        }
         if constexpr (VoxHasEquals<U>::value) {
             _equals = [](const void* a, const void* b) -> bool {
                 return *static_cast<const U*>(a) == *static_cast<const U*>(b);
@@ -2458,6 +2929,29 @@ public:
             _caller = makeLambdaCaller<R>(static_cast<const U*>(_ptr.get()),
                                           (ArgsTuple*)nullptr);
         }
+        // Vox classes boxed in any keep their `_call_` protocol: dispatch the
+        // dynamic argument vector through the generated public reflection
+        // dispatcher (which checks overloads and casts Any arguments).
+        if constexpr (VoxHasReflectOps<U>::value) {
+            if (rawPtr->vox_reflect_has("_call_")) {
+                _caller = [rawPtr](const std::vector<Any>& args) -> Any {
+                    Any out;
+                    return rawPtr->vox_reflect_call("_call_", args, out) ? out : Any{};
+                };
+            }
+        } else if constexpr (VoxIsSharedPtr<U>::value) {
+            using E = typename U::element_type;
+            if constexpr (VoxHasReflectOps<E>::value) {
+                if (rawPtr && *rawPtr && (*rawPtr)->vox_reflect_has("_call_")) {
+                    _caller = [rawPtr](const std::vector<Any>& args) -> Any {
+                        const auto& ptr = *rawPtr;
+                        Any out;
+                        if (ptr && ptr->vox_reflect_call("_call_", args, out)) return out;
+                        return Any{};
+                    };
+                }
+            }
+        }
 
         // ? C ?void(*)()nt(*)(int)
         if constexpr (std::is_pointer_v<U> && std::is_function_v<std::remove_pointer_t<U>>) {
@@ -2473,6 +2967,38 @@ public:
     }
     String typeName() const {
         return _ptr ? _type_name(_ptr.get()) : String("null");
+    }
+    bool hasAttr(const String& name) const {
+        return _ptr && _has_attr ? _has_attr(_ptr.get(), name) : false;
+    }
+    bool isType(const String& name) const {
+        if (!_ptr) return false;
+        if (_is_type) return _is_type(_ptr.get(), name);
+        if (name == String("VoxObject")) return _is_vox_object;
+        return typeName() == name;
+    }
+
+    // ---- dynamic reflection on classes ----
+    Any read(const String& name) const {
+        Any out;
+        if (_ptr && _reflect_read) _reflect_read(_ptr.get(), name, out);
+        return out;
+    }
+    bool write(const String& name, const Any& value) {
+        return _ptr && _reflect_write && _reflect_write(_ptr.get(), name, value);
+    }
+    template<typename... Args>
+    Any call(const String& name, Args&&... args) const {
+        Any out;
+        if (!_ptr || !_reflect_call) return out;
+        std::vector<Any> vals{ Any(std::forward<Args>(args))... };
+        _reflect_call(_ptr.get(), name, vals, out);
+        return out;
+    }
+    bool destroy() {
+        if (!_ptr) return false;
+        *this = Any();
+        return true;
     }
 
     // ---- ?----
@@ -2558,7 +3084,13 @@ public:
         else {
             //  / ?
             if (auto p = a.try_cast<U>()) return *p;
-            return U{};
+            if constexpr (std::is_default_constructible_v<U>) {
+                return U{};
+            } else if constexpr (std::is_constructible_v<U, NoInit>) {
+                return U(NoInit{});
+            } else {
+                throw Exception("TypeException", "cannot convert any to target type");
+            }
         }
     }
 
@@ -2979,11 +3511,80 @@ public:
     }
 };
 
+// `anyVar.value` is the same boxed value (read/write alias of the Any object).
+// The LHS MemberAccessNode is lowered to this helper by the compiler.
+inline Any& vox_any_value(Any& a) { return a; }
+inline const Any& vox_any_value(const Any& a) { return a; }
+
+// Runtime isHasAttr dispatch for concrete class values, shared_ptr class objects,
+// optionals and type-erased `any` values.
+template<typename T>
+inline bool vox_has_attr_value(const T& obj, const String& name) {
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_same_v<U, Any>) {
+        return obj.hasAttr(name);
+    } else if constexpr (VoxIsSharedPtr<U>::value) {
+        using E = typename U::element_type;
+        if constexpr (VoxHasReflectHas<E>::value) {
+            return obj && obj->vox_reflect_has(name.raw());
+        }
+        return false;
+    } else if constexpr (VoxIsOptional<U>::value) {
+        return obj.has_value() && vox_has_attr_value(*obj, name);
+    } else if constexpr (VoxHasReflectHas<U>::value) {
+        return obj.vox_reflect_has(name.raw());
+    }
+    return false;
+}
+
+// ---- runtime class factory registry (used by newAny / Any creation) ----
+using VoxAnyFactory = Any (*)(const List<Any>&, bool&);
+inline std::unordered_map<std::string, VoxAnyFactory>& vox_any_factory_map() {
+    static std::unordered_map<std::string, VoxAnyFactory> factories;
+    return factories;
+}
+inline bool vox_register_any_factory(const std::string& name, VoxAnyFactory factory) {
+    vox_any_factory_map()[name] = factory;
+    return true;
+}
+inline Any vox_any_new_impl(String className, List<Any> args) {
+    auto& factories = vox_any_factory_map();
+    auto it = factories.find(className.raw());
+    if (it == factories.end()) return Any{};
+    bool ok = false;
+    Any result = it->second(args, ok);
+    return ok ? result : Any{};
+}
+
+// Runtime argument check for dynamic reflection calls: avoids silently passing
+// a default-constructed value when Any holds an incompatible type.
+template<typename T>
+inline bool vox_any_can_cast(const Any& a) {
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_same_v<U, Any>) return true;
+    if constexpr (std::is_same_v<U, String>) return a._ptr && a.try_cast<String>() != nullptr;
+    if constexpr (std::is_arithmetic_v<U>) {
+        if (a._numKind != AnyNumKind::None) return true;
+        return a._ptr && a.try_cast<U>() != nullptr;
+    }
+    return a._ptr && a.try_cast<U>() != nullptr;
+}
+
 // ? Any ?
 template<typename T>
 inline T vox_from_any(const Any& a) {
     return Any::castAnyTo<T>(a);
 }
+
+// Guard used by the compiler when an `any` lvalue is passed to a concrete
+// `ref T` parameter: the call works on a T temporary, then this destructor
+// stores the updated value back into the original Any.
+template<typename T>
+struct VoxAnyRefGuard {
+    T& value;
+    Any& target;
+    ~VoxAnyRefGuard() { target = Any(value); }
+};
 
 // ============================================================
 //  Any ?Any ?==?
@@ -3046,6 +3647,7 @@ inline std::string vox_local_repr(const T& v) {
 }
 
 inline String vox_typeof(const Any& a)  { return a.typeName(); }
+inline bool   vox_is_type(const Any& a, const String& t) { return a.isType(t); }
 inline bool   vox_truthy(const Any& a)  { return a.truthy(); }
 inline bool   vox_is_null(const Any& a) { return a.isNull(); }
 
@@ -3076,7 +3678,10 @@ inline int64_t vox_cast_int64(const Any& a) {
 template<typename T>
 inline int64_t vox_cast_int64(const T& v) {
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
-    if constexpr (VoxHasIntMagic<U>::value) {
+    if constexpr (VoxIsSharedPtr<U>::value) {
+        if (!v) return 0;
+        return vox_cast_int64(*v);
+    } else if constexpr (VoxHasIntMagic<U>::value) {
         return const_cast<U&>(v)._int_();
     } else if constexpr (std::is_same_v<U, String>) {
         return v.toInt64();
@@ -3254,6 +3859,168 @@ inline Any vox_any_mod(const T& a, const Any& b) { return vox_any_mod(Any(a), b)
 // ============================================================
 
 // ---- null  ----
+
+// ============================================================
+// VoxPoint<T> — low-level pointer type (mapped from Vox VoxPoint<T>)
+// ============================================================
+// A direct, non-owning pointer: no heap allocation and no reference counting.
+// The pointed-to object must outlive the VoxPoint. VoxPointer arithmetic is in T elements.
+template<typename T>
+class VoxPoint {
+public:
+    T* _ptr = nullptr;
+    T* _base = nullptr;
+    std::size_t _count = 0;
+    bool _bounded = false;
+
+    VoxPoint() noexcept = default;
+    VoxPoint(std::nullptr_t) noexcept : _ptr(nullptr) {}
+    explicit VoxPoint(T* p) noexcept : _ptr(p) {}
+    VoxPoint(T* p, T* base, std::size_t count) noexcept
+        : _ptr(p), _base(base), _count(count), _bounded(true) {}
+
+    void _check_nonnull(const char* op) const {
+        if (!_ptr) {
+            throw NullReferenceException(
+                "NullReferenceException",
+                std::string("null pointer: cannot ") + op + " through a null Point");
+        }
+    }
+    void _advance_offset(std::ptrdiff_t delta, const char* op) {
+        _check_nonnull(op);
+        if (_bounded) {
+            std::ptrdiff_t cur = _ptr - _base;
+            std::ptrdiff_t size = static_cast<std::ptrdiff_t>(_count);
+            if (delta < -cur || delta > size - cur) {
+                throw IndexOutException(
+                    "IndexOutException",
+                    std::string("pointer out of range: offset ")
+                    + std::to_string((long long)delta) + " element(s) (range size "
+                    + std::to_string((long long)_count) + ")");
+            }
+        }
+        _ptr += delta;
+    }
+    void _check_dereference() const {
+        _check_nonnull("dereference");
+        if (_bounded && (_ptr < _base || _ptr >= _base + _count)) {
+            throw IndexOutException(
+                "IndexOutException",
+                "pointer out of range: cannot dereference a one-past-the-end pointer");
+        }
+    }
+
+    T get() const {
+        _check_dereference();
+        return *_ptr;
+    }
+    void set(const T& value) {
+        _check_dereference();
+        *_ptr = value;
+    }
+    int64_t getAddress() const noexcept { return (int64_t)(uintptr_t)_ptr; }
+    bool isNull() const noexcept { return _ptr == nullptr; }
+    bool _bool_() const noexcept { return _ptr != nullptr; }
+
+    String _string_() const {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)(uintptr_t)_ptr);
+        return String(buf);
+    }
+
+    template<typename I, typename = std::enable_if_t<std::is_integral_v<I>>>
+    T& operator[](I i) const {
+        _check_nonnull("index");
+        std::ptrdiff_t idx = static_cast<std::ptrdiff_t>(i);
+        if (_bounded) {
+            std::ptrdiff_t cur = _ptr - _base;
+            std::ptrdiff_t size = static_cast<std::ptrdiff_t>(_count);
+            if (idx < -cur || idx >= size - cur) {
+                throw IndexOutException(
+                    "IndexOutException",
+                    std::string("pointer index out of range: index ") + std::to_string((long long)i)
+                    + " (range size " + std::to_string((long long)_count) + ")");
+            }
+        }
+        return _ptr[idx];
+    }
+
+    template<typename I, typename = std::enable_if_t<std::is_integral_v<I>>>
+    VoxPoint& operator+=(I n) { _advance_offset(static_cast<std::ptrdiff_t>(n), "add"); return *this; }
+    template<typename I, typename = std::enable_if_t<std::is_integral_v<I>>>
+    VoxPoint& operator-=(I n) { _advance_offset(-static_cast<std::ptrdiff_t>(n), "subtract"); return *this; }
+
+    VoxPoint& operator++() { _advance_offset(1, "increment"); return *this; }
+    VoxPoint operator++(int) { VoxPoint old = *this; _advance_offset(1, "increment"); return old; }
+    VoxPoint& operator--() { _advance_offset(-1, "decrement"); return *this; }
+    VoxPoint operator--(int) { VoxPoint old = *this; _advance_offset(-1, "decrement"); return old; }
+};
+
+template<typename T, typename I, typename = std::enable_if_t<std::is_integral_v<I>>>
+inline VoxPoint<T> operator+(VoxPoint<T> p, I n) {
+    p._advance_offset(static_cast<std::ptrdiff_t>(n), "add");
+    return p;
+}
+template<typename T, typename I, typename = std::enable_if_t<std::is_integral_v<I>>>
+inline VoxPoint<T> operator+(I n, VoxPoint<T> p) {
+    p._advance_offset(static_cast<std::ptrdiff_t>(n), "add");
+    return p;
+}
+template<typename T, typename I, typename = std::enable_if_t<std::is_integral_v<I>>>
+inline VoxPoint<T> operator-(VoxPoint<T> p, I n) {
+    p._advance_offset(-static_cast<std::ptrdiff_t>(n), "subtract");
+    return p;
+}
+template<typename T>
+inline int64_t operator-(VoxPoint<T> a, VoxPoint<T> b) {
+    if (!a._ptr || !b._ptr) {
+        throw NullReferenceException("NullReferenceException",
+            "null pointer: cannot subtract a null Point");
+    }
+    if (a._bounded && b._bounded && a._base != b._base) {
+        throw ValueException("ValueException",
+            "cannot subtract pointers into different ranges");
+    }
+    return (int64_t)(a._ptr - b._ptr);
+}
+template<typename T>
+inline bool operator==(VoxPoint<T> a, VoxPoint<T> b) noexcept { return a._ptr == b._ptr; }
+template<typename T>
+inline bool operator!=(VoxPoint<T> a, VoxPoint<T> b) noexcept { return a._ptr != b._ptr; }
+template<typename T>
+inline bool operator<(VoxPoint<T> a, VoxPoint<T> b) noexcept { return a._ptr < b._ptr; }
+template<typename T>
+inline bool operator<=(VoxPoint<T> a, VoxPoint<T> b) noexcept { return a._ptr <= b._ptr; }
+template<typename T>
+inline bool operator>(VoxPoint<T> a, VoxPoint<T> b) noexcept { return a._ptr > b._ptr; }
+template<typename T>
+inline bool operator>=(VoxPoint<T> a, VoxPoint<T> b) noexcept { return a._ptr >= b._ptr; }
+template<typename T>
+inline bool operator==(VoxPoint<T> p, std::nullptr_t) noexcept { return p._ptr == nullptr; }
+template<typename T>
+inline bool operator==(std::nullptr_t, VoxPoint<T> p) noexcept { return p._ptr == nullptr; }
+template<typename T>
+inline bool operator!=(VoxPoint<T> p, std::nullptr_t) noexcept { return p._ptr != nullptr; }
+template<typename T>
+inline bool operator!=(std::nullptr_t, VoxPoint<T> p) noexcept { return p._ptr != nullptr; }
+template<typename T>
+inline bool vox_is_null(const VoxPoint<T>& p) noexcept { return p._ptr == nullptr; }
+template<typename T>
+inline VoxPoint<T> make_point(T& value) noexcept {
+    return VoxPoint<T>(&value, &value, 1);
+}
+template<typename T, typename I, typename = std::enable_if_t<std::is_integral_v<I>>>
+inline VoxPoint<T> make_point_index(List<T>& list, I idx) {
+    std::ptrdiff_t i = static_cast<std::ptrdiff_t>(idx);
+    if (i < 0) i += static_cast<std::ptrdiff_t>(list.size());
+    if (i < 0 || i >= static_cast<std::ptrdiff_t>(list.size())) {
+        throw IndexOutException("IndexOutException",
+            "list index out of range: " + std::to_string((long long)idx));
+    }
+    return VoxPoint<T>(&list._data[static_cast<std::size_t>(i)],
+                       list._data.data(), list._data.size());
+}
+
 template<typename T>
 inline bool vox_is_null(const T& v) {
     using U = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -3350,8 +4117,28 @@ auto vox_in(const T& item, const C& container) -> decltype(container.contains(it
     return container.contains(item);
 }
 
+// Opt-in base class for user-defined classes:
+//   class MyClass(VoxObject) { ... }
+// Built-in value types satisfy `is VoxObject` through VoxIsVoxObject, while
+// ordinary user classes only satisfy it when they explicitly inherit this
+// base. Derived classes inherit the result through their generated
+// vox_is_type() base-class chain.
+class VoxObject {
+public:
+    VoxObject() = default;
+    VoxObject(NoInit) {}
+    virtual ~VoxObject() = default;
+    virtual String vox_type_name() const { return String("VoxObject"); }
+    virtual bool vox_is_type(const String& t) const { return t == "VoxObject"; }
+    virtual bool vox_reflect_has(const std::string&) const { return false; }
+    virtual bool vox_reflect_read(const std::string&, Any&) const { return false; }
+    virtual bool vox_reflect_write(const std::string&, const Any&) const { return false; }
+    virtual bool vox_reflect_call(const std::string&, const std::vector<Any>&, Any&) const { return false; }
+};
+
 } // namespace vox
 
+using vox::VoxObject;
 using vox::Exception;
 using vox::NameException;
 using vox::IndexException;
@@ -3373,6 +4160,9 @@ using vox::MemoryException;
 #ifdef _WIN32
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 inline vox::String vox_exe_path() {
@@ -3384,7 +4174,6 @@ inline vox::String vox_exe_path() {
     }
     return vox::String("");
 #elif defined(__APPLE__)
-    #include <mach-o/dyld.h>
     uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     if (size == 0) return vox::String("");
@@ -4167,6 +4956,19 @@ inline bool vox_is_type_ex(const Any& a, const String& want){
 // ============================================================
 // CLI  Vox ?extern ?
 // ============================================================
+// Global entry point matching Vox extern { any vox_any_new(string, List<any>); }.
+inline vox::Any vox_any_new(vox::String className, vox::List<vox::Any> args) {
+    return vox::vox_any_new_impl(std::move(className), std::move(args));
+}
+
 void vox_cli_init(int argc, char** argv);
+
+// Platform SDK headers (notably on macOS) pull in the C assert() macro. The
+// standard Code.log module exposes a public `assert*` Vox function whose C++
+// declaration must remain usable. Clear the macro after all runtime includes;
+// native sources that include assert.h themselves can re-include it locally.
+#ifdef assert
+#undef assert
+#endif
 
 #endif

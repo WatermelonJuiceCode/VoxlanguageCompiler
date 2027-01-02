@@ -91,6 +91,8 @@ Debug.log(v.stringifyCompact());
 | `asInt()` | `int64` | int as-is; double truncated; bool becomes 0/1; otherwise 0 |
 | `asDouble()` | `double` | double as-is; int converted; otherwise 0.0 |
 | `asString()` | `string` | **Only** strings return content; other kinds return `""` |
+| `asArray()` | `List<JsonValue>` | Only arrays return content; returns a copy of the items, non-arrays return an empty list |
+| `asObject()` | `Dict<string, JsonValue>` | Only objects return content; returns a copy of the members, non-objects return an empty dictionary |
 
 ```vox
 json.JsonValue v = json.parse("{\"n\":1,\"f\":1.9,\"b\":true}");
@@ -100,6 +102,12 @@ Debug.log(v.get("f").asDouble());   // 1.9
 Debug.log(v.get("f").asInt());      // 1 (truncated, not rounded)
 Debug.log(v.get("b").asInt());      // 1
 Debug.log(v.get("n").asString());   // "" (no implicit conversion)
+
+json.JsonValue arr = json.parse("[10, 20, 30]");
+List<json.JsonValue> values = arr.asArray(); // copy; changing values does not change arr
+Debug.log(values.size());           // 3
+Debug.log(values[1].asInt());       // 20
+Debug.log(json.JsonValue.makeNull().asArray().size()); // 0 (non-array gives empty list)
 ```
 
 ### 2.5 Access
@@ -127,7 +135,7 @@ Debug.log(root.get("a").get("b").size());        // 2
 | Method | Description |
 |---|---|
 | `stringify()` | Newlines but no indentation (same as `stringify(0)`) |
-| `stringify(int indent)` | Indent each line with `indent` spaces (one level only) |
+| `stringify(int indent)` | Indent each nesting level by `indent` spaces; closing brackets align |
 | `stringifyCompact()` | Single-line compact output |
 | `_string_()` | Printing form; same as `stringifyCompact()` |
 
@@ -140,7 +148,7 @@ Debug.log(v.stringifyCompact()); // one line
 - A double with an integral value (e.g. `3.0`) is written with `.0` so it is not mistaken for an integer.
 - Empty arrays print as `[]`; empty objects as `{}`.
 - `stringify()` with no argument adds newlines but **no indentation**. Use `stringify(2)` or top-level `json.stringify(v)` for two spaces.
-- Indentation applies to the first level only. Nested arrays/objects do not gain deeper indentation, and closing brackets are not indented. Re-format externally if you need strict output.
+- Indentation increases recursively with nesting depth; closing brackets return to their opening depth.
 - Strings escape `\`, `"`, `\n`, `\r`, `\t`, `\b`, and `\f`.
 
 ---
@@ -198,7 +206,9 @@ json.JsonValue v = parser.parse();
 - **Object order is not guaranteed**: members live in a `Dict`, so serialization order need not match the source. Do not depend on key order.
 - **Duplicate keys: last wins**: both parsing and `makeObject` use `Dict.add`, so only the final value survives.
 - **Integers are `int64`**: values outside the `int64` range raise `TypeException`; very long decimals lose precision when converted to `double`.
-- **Non-BMP `\u` surrogate pairs are not combined**: escapes such as `\uD83D\uDE00` produce two invalid three-byte sequences instead of an emoji. Use the UTF-8 character directly when possible.
+- **Unicode escapes**: `\uXXXX` and UTF-16 surrogate pairs are supported (`\uD83D\uDE00` produces an emoji). Lone surrogates, invalid hex escapes and unescaped control characters in strings raise `ValueException`.
+- **Number syntax follows JSON**: malformed forms such as `01`, `1.`, `1e` and `-` raise `ValueException`.
 - **`asString()` does not convert**: numbers, booleans and null all return `""`. Check the type and convert explicitly.
+- **`asArray()` / `asObject()` return copies**: wrong types return an empty container; use `isArray()` / `isObject()` first when an empty container and a wrong type must be distinguished.
 - **`stringify(0)` is not compact**: it still emits newlines, just no indentation. Use `stringifyCompact()` for one line.
 - **Whole files are read into memory**: handle very large inputs with your own streaming approach.

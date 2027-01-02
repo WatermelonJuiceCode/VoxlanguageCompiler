@@ -1,6 +1,6 @@
 # YAML Configuration (yaml.v)
 
-`Code.yaml` is a YAML-subset parser and serializer: it handles comments, nested maps, lists, lists of maps, scalars, quoted strings, and inline `[a, b]` / `{a: 1}` collections. Parsing produces a `YamlValue` tree that you read with `get` / `at` / `asString`. Multiple documents, anchors and block scalars (`|` / `>`) are not supported.
+`Code.yaml` is a YAML-subset parser and serializer: it handles comments, nested maps, lists, lists of maps, scalars, quoted strings, and inline `[a, b]` / `{a: 1}` collections. Parsing produces a `YamlValue` tree that you read with `get` / `at` / `asString`. Multiple documents (`parseAll`), block scalars (`|` / `>`) and anchors/aliases (`&anchor` / `*alias`) are supported; merge keys (`<<`) are not, and serialization emits expanded values.
 
 ```vox
 using Code;
@@ -66,7 +66,7 @@ Debug.log(yaml.stringify(out));
 | `get(string key)` | Map value by key; null when this is not a map or the key is absent |
 | `has(string key)` | Whether the map contains the key |
 | `at(int idx)` | List element; null when out of range or not a list |
-| `size()` | Length of a list / map; **other kinds (including strings) give `0`** |
+| `size()` | Length of a list / map / string; other kinds give `0` |
 | `set(string key, YamlValue v)` | Write / overwrite a map key; **silently does nothing** when not a map |
 | `add(YamlValue v)` | Append to a list; **silently does nothing** when not a list |
 | `keys()` | All map keys (`List<string>`); empty when not a map |
@@ -100,11 +100,13 @@ root.set("age", yaml.YamlValue.makeInt(3));
 
 | Function | Description |
 | --- | --- |
-| `yaml.parse(string text)` | Parse YAML text and return the root value |
-| `yaml.parseFile(File file)` | Read and parse a file; raises `FileNotFoundException` when missing |
+| `yaml.parse(string text)` | Parse YAML text and return the first document root |
+| `yaml.parseAll(string text)` | Parse all documents separated by a line containing `---` / `...`; returns `FinalList<YamlValue>` |
+| `yaml.parseFile(File file)` | Read and parse the first document; raises `FileNotFoundException` when missing |
+| `yaml.parseAllFile(File file)` | Read a file and parse all documents |
 | `new yaml.YamlParser(text).parse()` | Use the parser object directly; equivalent to `yaml.parse` |
 | `yaml.stringify(YamlValue v)` | Same as `v.stringify()` with a 2-space indent |
-| `yaml.stringifyCompact(YamlValue v)` | Same as `v.stringifyCompact()` with no indentation |
+| `yaml.stringifyCompact(YamlValue v)` | Same as `v.stringifyCompact()`: single-line flow collections `[...]` / `{...}` |
 | `yaml.writeFile(File file, YamlValue v)` | Write YAML to a file |
 | `yaml.writeFileCompact(File file, YamlValue v)` | Write compact YAML to a file |
 
@@ -121,17 +123,20 @@ root.set("age", yaml.YamlValue.makeInt(3));
 | Single-quoted strings | `'a\nb'`, no escape processing |
 | Inline lists | `[a, b, c]`, nestable |
 | Inline maps | `{a: 1, b: 2}` |
+| Document separators | A line containing only `---` / `...`; `parseAll` returns multiple documents |
+| Block scalars | `|` keeps newlines, `>` folds them; `|+` / `|-` / `>+` / `>-` control chomping |
+| Anchors / aliases | `key: &name value`, `key: *name`, list/nested anchors; aliases reuse the same `YamlValue` object |
 
 ## 6. Limitations and Pitfalls
 
-1. **The parser almost never complains** — malformed input usually yields an empty map or a skipped line instead of an exception. For example `a:1` (no space after the colon) makes the whole document empty; check `size()` after parsing.
+1. **Malformed input raises** — a map line without `key: value`, duplicate keys, tab indentation and a multi-line bare scalar raise `ValueException`.
 2. **A space is required after the colon** — `key: value` is a mapping, `key:value` is not; the same applies inside inline maps.
-3. **Indentation must use spaces** — the parser counts leading spaces only; a tab becomes content and breaks the nesting.
-4. **`stringifyCompact()` is only safe for flat data** — it emits no indentation, so a nested map becomes the invalid YAML `server:\nhost: localhost`. Use `stringify()` for nested structures.
-5. **The root should be a map or a list** — a bare scalar such as `hello` parses to an empty map, not a string.
+3. **Indentation must use spaces** — tabs cannot be used for indentation and raise `ValueException`.
+4. **Compact output uses flow collections** — `stringifyCompact()` emits single-line `[...]` / `{...}`; nested structures remain valid YAML and can be read back by `yaml.parse`.
+5. **Root values** — flow collections, maps, lists and a bare scalar such as `hello` are supported.
 6. **`get` is not a path lookup** — `cfg.get("server.host")` will not find a nested key; chain `get` calls.
-7. **`size()` does not work on strings** — it returns `0`; use `.s.size()` or the string's own size method.
-8. **Duplicate keys: last one wins** — both `set` and parsing overwrite silently.
-9. **No multi-document, anchors, aliases or block scalars** — `---`, `&anchor`, `*alias`, `|` and `>` are not implemented.
+7. **`size()` works on strings** — it returns the string byte length (same as `.s.size()`).
+8. **Duplicate keys raise** — defining the same key twice in one mapping raises `ValueException`; `set` can still overwrite an existing key.
+9. **Anchors, aliases and merge keys** — `&anchor` / `*alias` work for scalars, maps, lists, flow collections and maps in lists; unknown aliases raise `ValueException`. YAML merge keys (`<<`) are not implemented, and `stringify` emits expanded values rather than anchor/alias syntax.
 10. **Number detection has limits** — `1e9` becomes a double, but `0x10` and `1_000` stay strings.
 11. **Type mismatches return zero values silently** — `asInt()` on a string gives `0`; pair conversions with `isInt()`.

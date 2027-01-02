@@ -1,6 +1,6 @@
 # XML (xml.v)
 
-`Code.xml` is a hand-written XML parser and serializer: elements, text, comments, CDATA and processing instructions can be read, and node trees can be built by hand then emitted as pretty or compact XML. It targets configuration files and data exchange, and deliberately skips DTDs, namespaces and custom entities.
+`Code.xml` is a hand-written XML parser and serializer: elements, text, comments, CDATA and processing instructions can be read, and node trees can be built by hand then emitted as pretty or compact XML. It targets configuration files and data exchange, supports internal `DOCTYPE` general entities, and deliberately skips external DTDs, namespace resolution and parameter entities.
 
 ```vox
 using Code;
@@ -64,10 +64,13 @@ Debug.log(xml.stringify(user));
 | Method | Description |
 | --- | --- |
 | `attr(string key)` | Attribute value; `""` when missing |
+| `attrOr(string key, string fallback)` | Attribute value, or `fallback` when missing |
 | `hasAttr(string key)` | Whether the attribute exists |
 | `setAttr(string key, string value)` | Add or overwrite an attribute |
 | `removeAttr(string key)` | Remove it (no-op when missing) |
 | `attrNames()` | All attribute names (`FinalList<string>`) |
+| `prefix()` | Prefix before `:` in the tag name (empty when none) |
+| `localName()` | Tag name after the prefix (the whole name when there is no prefix) |
 
 ### 2.3 Children and Content
 
@@ -137,18 +140,19 @@ Structural problems — mismatched or unclosed tags, unquoted attribute values, 
 | `<!-- comment -->` | Comment |
 | `<![CDATA[...]]>` | CDATA section |
 | `&amp; &lt; &gt; &quot; &apos;` | The five predefined entities |
-| `&#65;` / `&#x41;` | Decimal / hexadecimal numeric entities |
+| `&#65;` / `&#x41;` | Decimal / hexadecimal numeric entities (invalid or out-of-range code points raise `ValueException`) |
+| `<!DOCTYPE root [<!ENTITY name "value">]>` | Internal general entities; reference with `&name;` in text/attributes, nested references supported with a recursion limit |
 
 ## 5. Pitfalls
 
 1. **`parse` returns `#document`** — fetch the real root with `doc.get("root")` or scan `doc.children`; `doc.content()` will not give you the document text.
 2. **Only direct children are searched** — `get` / `getAll` do not recurse; walk down level by level.
 3. **`content()` is not recursive** — it concatenates text and CDATA among the direct children only, so nested element text is not included.
-4. **`attr` uses `""` for “missing”** — you cannot tell a missing attribute from an empty one; use `hasAttr` when it matters.
+4. **`attr` uses `""` for “missing”** — you cannot tell a missing attribute from an empty one; use `hasAttr` or `attrOr(key, fallback)`.
 5. **`at` out of range returns an empty text node** — not null and not an exception; check `size()` first.
 6. **`get` returns an empty element when absent** — its `tagName` is `""`, and further `get` calls on it keep returning empty elements, which can mask missing data.
-7. **No namespace support** — `ns:tag` is treated as an ordinary tag name; prefix handling is up to you.
-8. **No DTD or custom entities** — unknown entities such as `&nbsp;` are preserved literally as the text `&nbsp;`.
+7. **No namespace URI resolution** — `ns:tag` keeps its full qualified name; use `prefix()` / `localName()` to split it, but `xmlns` bindings are not resolved or validated.
+8. **DOCTYPE / entities** — internal `<!ENTITY name "value">` declarations are supported in text and attributes, including nested references. External DTDs, parameter entities and `ELEMENT` / `ATTLIST` declarations are not processed. Unknown entities such as undeclared `&nbsp;` remain literal text.
 9. **Attribute order is not guaranteed** — `attrs` is a `Dict`, so serialized attribute order follows dictionary iteration; do not rely on it for byte-exact comparisons.
 10. **No automatic XML declaration** — `stringify` emits only the node itself. `parse` keeps a declaration as a PI; hand-built trees must add `<?xml ...?>` yourself.
 11. **UTF-8 assumed** — the parser works on raw bytes and ignores any `encoding` declaration; it does not transcode.

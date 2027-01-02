@@ -271,6 +271,7 @@ class YamlValue {
     public int size() {
         if (self.kind == 5) { return self.lst.size(); }
         if (self.kind == 6) { return self.mp.size(); }
+        if (self.kind == 4) { return self.s.size(); }
         return 0;
     }
 
@@ -307,10 +308,40 @@ class YamlValue {
     -/
     public string stringify()        { return self._serialize(0, 2); }
     /-
-    Compact YAML text without extra indentation.
-    紧凑的 YAML 文本，不带多余缩进。
+    Compact single-line YAML using flow collections ([...] / {...}).
+    单行紧凑 YAML，集合使用流式写法（[...] / {...}），嵌套数据仍是合法 YAML。
     -/
-    public string stringifyCompact() { return self._serialize(0, 0); }
+    public string stringifyCompact() { return self._serializeFlow(); }
+
+    private string _serializeFlow() {
+        if (self.kind == 0) { return "null"; }
+        if (self.kind == 1) { return self.b ? "true" : "false"; }
+        if (self.kind == 2) { return string(self.i); }
+        if (self.kind == 3) { return string(self.d); }
+        if (self.kind == 4) { return YamlValue._quoteIfNeeded(self.s); }
+        if (self.kind == 5) {
+            string r = "[";
+            int i = 0;
+            while (i < self.lst.size()) {
+                if (i > 0) { r = r + ", "; }
+                r = r + self.lst[i]._serializeFlow();
+                i = i + 1;
+            }
+            return r + "]";
+        }
+        if (self.kind == 6) {
+            string r = "{";
+            List<string> ks = self.mp.keys();
+            int i = 0;
+            while (i < ks.size()) {
+                if (i > 0) { r = r + ", "; }
+                r = r + YamlValue._quoteIfNeeded(ks[i]) + ": " + self.mp[ks[i]]._serializeFlow();
+                i = i + 1;
+            }
+            return r + "}";
+        }
+        return "null";
+    }
 
     private string _serialize(int depth, int indent) {
         if (self.kind == 0) { return "null"; }
@@ -384,6 +415,12 @@ class YamlValue {
     private static string _quoteIfNeeded(string s) {
         bool needQuote = false;
         if (s.byteSize() == 0) { needQuote = true; }
+        if (s.byteSize() > 0) {
+            char first = (char)s.byteAt(0);
+            if ((first >= '0' && first <= '9') || first == '-' || first == '+' || first == '.') {
+                needQuote = true;
+            }
+        }
         if (s == "null" || s == "true" || s == "false" ||
             s == "~" || s == "Null" || s == "TRUE" || s == "FALSE") {
             needQuote = true;
@@ -437,6 +474,7 @@ A hand-written YAML parser; most code just calls parse() or parseFile().
 class YamlParser {
     private FinalList<string> lines;
     private int idx;
+    private Dict<string, YamlValue> anchors;
 
     /-
     Splits the text into lines and gets ready to parse.
@@ -445,8 +483,10 @@ class YamlParser {
      - text (string)：YAML 文本
     -/
     public void _init_(string text) {
+        if (text.byteSize() >= 3 && text.byteAt(0) == 239 && text.byteAt(1) == 187 && text.byteAt(2) == 191) { text = text.byteSubstr(3); }
         self.lines = self._split(text);
         self.idx = 0;
+        self.anchors = {};
     }
 
     private FinalList<string> _split(string text) {
@@ -508,6 +548,74 @@ class YamlParser {
         int i = 0;
         while (i < line.byteSize() && (char)line.byteAt(i) == ' ') { i = i + 1; }
         return i;
+    }
+
+    private bool _isBlockScalar(string s) {
+        return s == "|" || s == "|-" || s == "|+" ||
+               s == ">" || s == ">-" || s == ">+";
+    }
+
+    private YamlValue _parseBlockScalar(int parentIndent, string indicator) {
+        bool folded = (char)indicator.byteAt(0) == '>';
+        char chomp = ' ';
+        if (indicator.byteSize() > 1) {
+            char c = (char)indicator.byteAt(1);
+            if (c == '-' || c == '+') { chomp = c; }
+        }
+        FinalList<string> rawLines = {};
+        int minIndent = -1;
+        while (self.idx < self.lines.size()) {
+            string line = self.lines[self.idx];
+            string trimmed = self._trim(line);
+            if (trimmed.size() == 0) {
+                rawLines.add("");
+                self.idx = self.idx + 1;
+                continue;
+            }
+            int ind = self._indentOf(line);
+            if (ind <= parentIndent) { break; }
+            if (minIndent < 0 || ind < minIndent) { minIndent = ind; }
+            rawLines.add(line);
+            self.idx = self.idx + 1;
+        }
+        FinalList<string> content = {};
+        int li = 0;
+        while (li < rawLines.size()) {
+            string raw = rawLines[li];
+            if (raw.size() == 0) { content.add(""); }
+            else { content.add(raw.byteSubstr(minIndent)); }
+            li = li + 1;
+        }
+        string r = "";
+        if (!folded) {
+            li = 0;
+            while (li < content.size()) {
+                r = r + content[li] + "\n";
+                li = li + 1;
+            }
+        } else {
+            li = 0;
+            while (li < content.size()) {
+                if (li > 0) {
+                    if (content[li - 1].size() == 0 || content[li].size() == 0) { r = r + "\n"; }
+                    else { r = r + " "; }
+                }
+                r = r + content[li];
+                li = li + 1;
+            }
+            if (content.size() > 0) { r = r + "\n"; }
+        }
+        if (chomp == '-') {
+            while (r.byteSize() > 0 && r.byteAt(r.byteSize() - 1) == 10) {
+                r = r.byteSubstr(0, r.byteSize() - 1);
+            }
+        } else if (chomp != '+') {
+            while (r.byteSize() > 1 && r.byteAt(r.byteSize() - 1) == 10 &&
+                   r.byteAt(r.byteSize() - 2) == 10) {
+                r = r.byteSubstr(0, r.byteSize() - 1);
+            }
+        }
+        return YamlValue.makeString(r);
     }
 
     private string _trim(string s) {
@@ -595,8 +703,73 @@ class YamlParser {
      - YamlValue：根值
     -/
     public YamlValue parse() {
+        FinalList<YamlValue> docs = self.parseAll();
+        if (docs.size() == 0) { return YamlValue.makeNull(); }
+        return docs[0];
+    }
+
+    /-
+    Parse all documents separated by a line containing `---` or `...`.
+    Returns an empty list for an empty/comment-only input.
+    Use parse() when only one document is expected.
+    解析由独占一行的 `---` 或 `...` 分隔的所有文档；空输入或只有注释时返回空列表。
+    只需要一个文档时使用 parse()。
+    -/
+    public FinalList<YamlValue> parseAll() {
+        FinalList<YamlValue> docs = {};
+        string chunk = "";
+        bool hasContent = false;
+        int i = 0;
+        while (i < self.lines.size()) {
+            string raw = self.lines[i];
+            string stripped = self._trim(self._stripComment(raw));
+            if (stripped == "---" || stripped == "...") {
+                if (hasContent) {
+                    YamlParser part = new YamlParser(chunk);
+                    docs.add(part._parseSingle());
+                    chunk = "";
+                    hasContent = false;
+                }
+                i = i + 1;
+                continue;
+            }
+            chunk = chunk + raw + "\n";
+            if (stripped.size() > 0) { hasContent = true; }
+            i = i + 1;
+        }
+        if (hasContent) {
+            YamlParser part = new YamlParser(chunk);
+            docs.add(part._parseSingle());
+        }
+        return docs;
+    }
+
+    private YamlValue _parseSingle() {
         self._skipBlank();
         if (self.idx >= self.lines.size()) { return YamlValue.makeNull(); }
+        string raw = self._stripComment(self.lines[self.idx]);
+        int ind = self._indentOf(raw);
+        if (ind < raw.byteSize() && (char)raw.byteAt(ind) == '\t') {
+            raise ValueException("YAML: tabs cannot be used for indentation (line " + string(self.idx + 1) + ")");
+        }
+        string content = raw.byteSubstr(ind);
+        bool isListLine = content.byteSize() > 0 && (char)content.byteAt(0) == '-' &&
+                          (content.byteSize() == 1 || (char)content.byteAt(1) == ' ');
+        bool isFlow = content.byteSize() > 0 &&
+                      ((char)content.byteAt(0) == '[' || (char)content.byteAt(0) == '{');
+        if (isFlow || (!isListLine && self._findMapColon(content) < 0)) {
+            // A bare scalar is allowed only when it is the only content line.
+            int next = self.idx + 1;
+            while (next < self.lines.size()) {
+                string nxt = self._trim(self._stripComment(self.lines[next]));
+                if (nxt.size() > 0) {
+                    raise ValueException("YAML: expected 'key: value' on line " + string(self.idx + 1));
+                }
+                next = next + 1;
+            }
+            self.idx = self.idx + 1;
+            return self._parseScalarOrInline(content);
+        }
         return self._parseNode(-1);
     }
 
@@ -618,6 +791,50 @@ class YamlParser {
         return self._parseMap(myIndent);
     }
 
+    private string _leadingAnchorName(string s) {
+        if (s.byteSize() == 0 || (char)s.byteAt(0) != '&') { return ""; }
+        int i = 1;
+        string r = "";
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { break; }
+            r = r + string(c);
+            i = i + 1;
+        }
+        return r;
+    }
+
+    private string _afterLeadingAnchor(string s) {
+        if (s.byteSize() == 0 || (char)s.byteAt(0) != '&') { return s; }
+        int i = 1;
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { break; }
+            i = i + 1;
+        }
+        return self._trim(s.byteSubstr(i, s.byteSize() - i));
+    }
+
+    private YamlValue _parseYamlValue(string valStr, int childIndent, int blockIndent) {
+        string aname = self._leadingAnchorName(valStr);
+        if (aname.size() > 0) {
+            string rest = self._afterLeadingAnchor(valStr);
+            YamlValue v = YamlValue.makeNull();
+            if (rest.size() == 0) {
+                v = self._parseNode(childIndent);
+            } else if (self._isBlockScalar(rest)) {
+                v = self._parseBlockScalar(blockIndent, rest);
+            } else {
+                v = self._parseScalarOrInline(rest);
+            }
+            self.anchors.add(aname, v);
+            return v;
+        }
+        if (valStr.size() == 0) { return self._parseNode(childIndent); }
+        if (self._isBlockScalar(valStr)) { return self._parseBlockScalar(blockIndent, valStr); }
+        return self._parseScalarOrInline(valStr);
+    }
+
     private YamlValue _parseMap(int indent) {
         YamlValue result = YamlValue.makeMap();
         while (self.idx < self.lines.size()) {
@@ -627,21 +844,24 @@ class YamlParser {
             if (ind > indent) { break; }
             string content = raw.byteSubstr(ind);
             if (content.size() == 0) { self.idx = self.idx + 1; continue; }
+            if ((char)content.byteAt(0) == '\t') {
+                raise ValueException("YAML: tabs cannot be used for indentation (line " + string(self.idx + 1) + ")");
+            }
             if ((char)content.byteAt(0) == '-') { break; }
 
             int colon = self._findMapColon(content);
-            if (colon < 0) { self.idx = self.idx + 1; continue; }
+            if (colon < 0) {
+                raise ValueException("YAML: expected 'key: value' on line " + string(self.idx + 1));
+            }
 
             string key = self._unquote(self._trim(content.byteSubstr(0, colon)));
             string valStr = self._trim(content.byteSubstr(colon + 1));
             self.idx = self.idx + 1;
-
-            if (valStr.size() == 0) {
-                YamlValue child = self._parseNode(indent);
-                result.set(key, child);
-            } else {
-                result.set(key, self._parseScalarOrInline(valStr));
+            if (result.has(key)) {
+                raise ValueException("YAML: duplicate key '" + key + "' on line " + string(self.idx));
             }
+
+            result.set(key, self._parseYamlValue(valStr, ind, ind));
         }
         return result;
     }
@@ -657,6 +877,9 @@ class YamlParser {
             if (ind > indent) { break; }
             string content = raw.byteSubstr(ind);
             if (content.size() == 0) { self.idx = self.idx + 1; continue; }
+            if ((char)content.byteAt(0) == '\t') {
+                raise ValueException("YAML: tabs cannot be used for indentation (line " + string(self.idx + 1) + ")");
+            }
             if ((char)content.byteAt(0) != '-') { break; }
 
             string rest = "";
@@ -668,6 +891,27 @@ class YamlParser {
                 self.idx = self.idx + 1;
                 YamlValue item = self._parseNode(indent);
                 result.add(item);
+            } else if (self._leadingAnchorName(rest).size() > 0) {
+                string aname = self._leadingAnchorName(rest);
+                string after = self._afterLeadingAnchor(rest);
+                YamlValue item = YamlValue.makeNull();
+                if (after.size() == 0) {
+                    self.idx = self.idx + 1;
+                    item = self._parseNode(indent);
+                } else if (self._isBlockScalar(after)) {
+                    self.idx = self.idx + 1;
+                    item = self._parseBlockScalar(indent, after);
+                } else if (self._findMapColon(after) >= 0) {
+                    item = self._parseMapInline(indent, after);
+                } else {
+                    item = self._parseScalarOrInline(rest);
+                    self.idx = self.idx + 1;
+                }
+                self.anchors.add(aname, item);
+                result.add(item);
+            } else if (self._isBlockScalar(rest)) {
+                self.idx = self.idx + 1;
+                result.add(self._parseBlockScalar(indent, rest));
             } else if (self._findMapColon(rest) >= 0) {
                 YamlValue item = self._parseMapInline(indent, rest);
                 result.add(item);
@@ -688,12 +932,7 @@ class YamlParser {
         string valStr = self._trim(firstContent.byteSubstr(colon + 1));
         self.idx = self.idx + 1;
 
-        if (valStr.size() == 0) {
-            YamlValue child = self._parseNode(listIndent + 1);
-            result.set(key, child);
-        } else {
-            result.set(key, self._parseScalarOrInline(valStr));
-        }
+        result.set(key, self._parseYamlValue(valStr, listIndent + 1, listIndent));
 
         while (self.idx < self.lines.size()) {
             string raw = self._stripComment(self.lines[self.idx]);
@@ -705,16 +944,16 @@ class YamlParser {
             if ((char)content.byteAt(0) == '-') { break; }
 
             int colon2 = self._findMapColon(content);
-            if (colon2 < 0) { break; }
+            if (colon2 < 0) {
+                raise ValueException("YAML: expected 'key: value' on line " + string(self.idx + 1));
+            }
             string key2 = self._unquote(self._trim(content.byteSubstr(0, colon2)));
             string valStr2 = self._trim(content.byteSubstr(colon2 + 1));
             self.idx = self.idx + 1;
-            if (valStr2.size() == 0) {
-                YamlValue child = self._parseNode(mapIndent);
-                result.set(key2, child);
-            } else {
-                result.set(key2, self._parseScalarOrInline(valStr2));
+            if (result.has(key2)) {
+                raise ValueException("YAML: duplicate key '" + key2 + "' on line " + string(self.idx));
             }
+            result.set(key2, self._parseYamlValue(valStr2, mapIndent, mapIndent));
         }
         return result;
     }
@@ -723,6 +962,26 @@ class YamlParser {
     private YamlValue _parseScalarOrInline(string s) {
         s = self._trim(s);
         if (s.byteSize() == 0) { return YamlValue.makeNull(); }
+        if ((char)s.byteAt(0) == '*') {
+            string alias = self._trim(s.byteSubstr(1, s.byteSize() - 1));
+            if (alias.size() == 0 || !self.anchors.contains(alias)) {
+                raise ValueException("YAML: unknown alias '*" + alias + "'");
+            }
+            return self.anchors[alias];
+        }
+        if ((char)s.byteAt(0) == '&') {
+            string aname = self._leadingAnchorName(s);
+            if (aname.size() == 0) {
+                raise ValueException("YAML: empty anchor name");
+            }
+            string rest = self._afterLeadingAnchor(s);
+            if (rest.size() == 0) {
+                raise ValueException("YAML: anchor '&" + aname + "' has no value");
+            }
+            YamlValue v = self._parseScalarOrInline(rest);
+            self.anchors.add(aname, v);
+            return v;
+        }
 
         if ((char)s.byteAt(0) == '[' && (char)s.byteAt(s.byteSize() - 1) == ']') {
             return self._parseInlineList(s.byteSubstr(1, s.byteSize() - 2));
@@ -875,6 +1134,14 @@ YamlValue parse(string text) {
 }
 
 /-
+Parse all YAML documents separated by `---` / `...` lines.
+解析由独占一行的 `---` / `...` 分隔的所有 YAML 文档。
+-/
+FinalList<YamlValue> parseAll(string text) {
+    return new YamlParser(text).parseAll();
+}
+
+/-
 Reads a YAML file and parses it.
 读取 YAML 文件并解析。
 参数：
@@ -890,6 +1157,18 @@ YamlValue parseFile(File file) {
     }
     string content = file.readAll();
     return new YamlParser(content).parse();
+}
+
+/-
+Read a YAML file and parse all documents.
+读取 YAML 文件并解析所有文档。
+-/
+FinalList<YamlValue> parseAllFile(File file) {
+    if (!file.isExists()) {
+        raise FileNotFoundException("YAML file does not exist: " + file.path());
+    }
+    string content = file.readAll();
+    return new YamlParser(content).parseAll();
 }
 
 /-

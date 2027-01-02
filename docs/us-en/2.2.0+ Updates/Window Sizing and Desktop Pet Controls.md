@@ -153,6 +153,7 @@ canvas.setCloseOnEscape(false);
 
 ## Platform Notes
 
-- `setSkipTaskbar` and `setClickThrough` use Win32 extended styles on Windows; they are no-ops on other platforms for now.
+- `setSkipTaskbar` and `setClickThrough` use Win32 extended styles on Windows. On Linux X11 they use EWMH `_NET_WM_STATE_SKIP_TASKBAR`/`_NET_WM_STATE_SKIP_PAGER` and an empty XShape input region respectively (requires `libXext.so.6`); On macOS, click-through uses NSWindow `ignoresMouseEvents`, and skip-taskbar uses NSWindow `Transient | IgnoresCycle` collectionBehavior plus the NSApplication Accessory activation policy to hide the Dock icon/window cycle (restored when disabled). On Linux click-through applies to the SDL client area; the window-manager title bar/frame remains interactive.
 - `setTitleBarVisible` toggles `WS_CAPTION` on Windows and falls back to `SDL_SetWindowBordered` elsewhere.
-- Transparency / always-on-top / click-through depend on the OS compositor.
+- Transparency / always-on-top / click-through depend on the OS compositor. `setAlwaysOnTop` was verified on Linux X11 via `_NET_WM_STATE_ABOVE`.
+- Clipboard `window.setClipboard` / `window.getClipboard` uses SDL3; verified on Ubuntu X11 with external `xclip` reading the exact text written by Vox.

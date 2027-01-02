@@ -43,6 +43,35 @@ inline vox::String vox_time_format(int64_t ts, vox::String pattern) {
     return vox::String(buf);
 }
 
+inline int64_t vox_time_local_to_ms(int year, int month, int day, int hour, int minute, int second) {
+    std::tm tm{};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_sec = second;
+    tm.tm_isdst = -1;
+    std::time_t t = std::mktime(&tm);
+    return static_cast<int64_t>(t) * 1000;
+}
+
+inline int64_t vox_time_utc_to_ms(int year, int month, int day, int hour, int minute, int second) {
+    std::tm tm{};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_sec = second;
+#ifdef _WIN32
+    std::time_t t = _mkgmtime(&tm);
+#else
+    std::time_t t = timegm(&tm);
+#endif
+    return static_cast<int64_t>(t) * 1000;
+}
+
 inline void vox_time_sleep(int ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }

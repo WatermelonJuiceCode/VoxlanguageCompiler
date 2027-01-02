@@ -212,3 +212,30 @@ stringToInt(" 42");       // 0（空格即失败）
 6. **`isNull()` 目前恒为 `false`**：它只是占位接口；判断“有没有设置路径”请直接看 `path()` 是否为空。
 7. **`Debug.file()` 不补换行**，而且每次调用都会打开/关闭文件；高频写日志时建议自己维护 `File` 并调用 `append()`。
 8. **路径分隔符**：Vox 的文件接口在 Windows 上也接受 `/`；需要统一处理路径时用 `Code.path` 的 `normalize` / `join`。
+
+## 8. 类运行时反射（2.5.0）
+`isHasAttr(obj, attrName)` 在运行时检查对象的真实类，`attrName` 可以是任意 `string`/`any` 表达式，包括变量、参数和循环变量。它检查公开字段和公开方法，并沿继承链包含基类公开成员；私有成员、编译器自动生成的内部方法不算，非类值或空引用返回 `false`。
+
+```vox
+Base b = new Derived();
+string name = "derivedField";
+Debug.log(isHasAttr(b, name)); // true
+Debug.log(typeof(b), b is Derived); // Derived true
+```
+
+`typeof(obj)` 和类对象的 `is` 判断也使用运行时类类型；`is` 仍要求写类型名，不能使用字符串变量。反射元数据由每个类生成的虚方法 `vox_reflect_has` 和 `any` 的类型擦除回调承载。详见 `docs/zh-cn/2.5.0+ 更新/类反射.md`。
+
+## 9. any 动态反射 API（2.5.0）
+- `any newAny(string className, *any args)`：按简单类名动态实例化已注册的具体类；失败返回 null。
+- `any.read(string name)`：读取公开字段（支持自定义 read 访问器）；失败返回 null。
+- `bool any.write(string name, any value)`：写入公开字段（支持 write 访问器，`const`/只读或类型不兼容返回 false）。
+- `any any.call(string name, *any args)`：调用公开方法并返回结果；失败或 void 返回 null。带 `ref`/可变参数的方法暂不支持动态调用。
+- `bool any.destroy()`：清空 any 并释放对象（最后一个所有者时执行析构/`_del_`）。
+
+```vox
+any box = newAny("Box", 7);
+Debug.log(box.read("x"));
+box.write("x", 9);
+Debug.log(box.call("get"));
+box.destroy();
+```

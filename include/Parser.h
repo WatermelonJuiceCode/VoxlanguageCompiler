@@ -654,8 +654,6 @@ public:
         //   ?inlineFile() ?_classMembers?
         collectMembers(program, "");
 
-        resolveHasAttrNodes(program);
-
         _chkScopes.clear();
         _chkScopes.push_back({});
 
@@ -686,6 +684,61 @@ public:
                         break;
                     }
                 }
+            }
+        }
+        // Automatic virtual inheritance for diamonds: if a class is reachable
+        // more than once from a derived class, every user-class edge leading
+        // into that duplicated ancestor is emitted as `virtual public`. This
+        // follows C++ virtual-base semantics and leaves single inheritance and
+        // interface (`virtual public` interface) behavior unchanged.
+        {
+            auto shortBaseName = [](std::string b){
+                while (!b.empty() && (b.back() == '?' || b.back() == '&')) b.pop_back();
+                auto lt = b.find('<');
+                if (lt != std::string::npos) b = b.substr(0, lt);
+                auto p = b.rfind("::");
+                if (p != std::string::npos) b = b.substr(p + 2);
+                auto d = b.rfind('.');
+                if (d != std::string::npos) b = b.substr(d + 1);
+                return b;
+            };
+            std::set<std::string> duplicatedAncestors;
+            for (const auto& kv : _classBaseLists) {
+                std::map<std::string,int> hits;
+                std::function<void(const std::string&,int)> walk =
+                    [&](const std::string& cur, int depth) {
+                        if (depth > 48) return;
+                        auto it = _classBaseLists.find(cur);
+                        if (it == _classBaseLists.end()) return;
+                        for (const auto& b : it->second) {
+                            std::string sb = shortBaseName(b);
+                            if (sb.empty() || sb == kv.first) continue;
+                            int n = ++hits[sb];
+                            if (n > 1) duplicatedAncestors.insert(sb);
+                            walk(sb, depth + 1);
+                        }
+                    };
+                walk(kv.first, 0);
+            }
+            if (!duplicatedAncestors.empty()) {
+                std::function<void(const AstNodePtr&)> markVirt =
+                    [&](const AstNodePtr& node) {
+                        if (!node) return;
+                        if (auto cls = std::dynamic_pointer_cast<ClassNode>(node)) {
+                            cls->baseIsVirtual.assign(cls->bases.size(), false);
+                            for (std::size_t i = 0; i < cls->bases.size(); ++i) {
+                                bool isIface = (i < cls->baseIsInterface.size()) ?
+                                               cls->baseIsInterface[i] : false;
+                                if (!isIface && duplicatedAncestors.count(shortBaseName(cls->bases[i])))
+                                    cls->baseIsVirtual[i] = true;
+                            }
+                            return;
+                        }
+                        if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(node)) {
+                            for (const auto& s : ns->statements) markVirt(s);
+                        }
+                    };
+                for (const auto& stmt : program->statements) markVirt(stmt);
             }
         }
 
@@ -1577,7 +1630,9 @@ private:
     std::set<std::string> _privateNamespaces;// ?namespace
     std::set<std::string> _structNames;    // ??structuct ?== ?
     std::map<std::string, std::set<std::string>> _classToNamespace; // ??{?namespace}?
-    std::map<std::string, std::string> _classNewTargetType; // ??_new_ ?
+    // Each class can define several one-argument `_new_` overloads, so a
+    // class maps to all source types convertible through `_new_`.
+    std::map<std::string, std::vector<std::string>> _classNewTargetType;
     std::map<std::string, std::set<std::string>> _classInstanceFields;
     std::set<std::string> _knownInterfaces;
     std::map<std::string, std::string> _knownEnumMembers;       // "Color.Red" ?"Color"
@@ -1591,6 +1646,8 @@ private:
     std::map<std::string, std::string> _declaredClasses;   // ??"class" / "canAppend"
     std::map<std::string, std::set<std::string>> _classMembers;
     std::map<std::string, std::string> _classCallReturns;
+    using MagicIndexOverload = std::pair<std::vector<Param>, std::string>;
+    std::map<std::string, std::vector<MagicIndexOverload>> _classIndexOverloads;
     std::map<std::string, std::set<std::string>> _classPrivateMethods;
     std::map<std::string, int> _canAppendClasses;
     std::map<std::string, std::vector<std::string>> _canAppendBases;
@@ -1649,6 +1706,9 @@ private:
     std::map<std::string, std::set<std::string>> _fromImportedNames;
     // ???indow ?Code.window from ?
     std::map<std::string, std::string> _aliasModulePaths;
+    // `using OldType = NewName;` / `using Alias = ExistingType;`
+    std::map<std::string, std::string> _typeAliases;
+    std::set<std::string> _hiddenTypeNames;
     // ?om ?importNames?
     // raise 
     std::vector<std::size_t> _functionScopeBase;
@@ -1681,6 +1741,8 @@ private:
     std::string _currentClassName;                          // ?
     bool _currentConstMethod = false;                       // ?const
     std::map<std::string, std::string> _classBaseMap;       // "Dog" ?"vox_mod_Code_xxx::Animal"
+    // All direct non-interface base classes of a class (multiple inheritance).
+    std::map<std::string, std::vector<std::string>> _classBaseLists;
     std::set<std::string> _classesWithWith;   // ?_with_ ?
     // ????
     std::map<std::string, std::vector<Param>> _signalSignatures;
@@ -1840,7 +1902,7 @@ private:
         static const std::set<std::string> kRuntimeTags = {
             "List", "FinalList", "Dict", "FinalDict",
             "Tuple", "tuple", "Set",
-            "any", "bool", "char", "string", "void",
+            "any", "bool", "char", "string", "void", "VoxObject",
             "int", "int8", "int16", "int32", "int64",
             "uint8", "uint16", "uint32", "uint64", "byte",
             "float", "double"
@@ -1968,27 +2030,26 @@ private:
             return false;
         }
 
-        std::string current = derived;
-
-        for (int depth = 0; depth < 32; ++depth) {
-            auto baseIt = _classBaseMap.find(current);
-            if (baseIt == _classBaseMap.end()) {
-                return false;
+        std::vector<std::string> pending{derived};
+        std::set<std::string> seen{derived};
+        while (!pending.empty()) {
+            std::string current = pending.back();
+            pending.pop_back();
+            std::vector<std::string> bases;
+            auto lit = _classBaseLists.find(current);
+            if (lit != _classBaseLists.end()) {
+                bases = lit->second;
+            } else {
+                auto baseIt = _classBaseMap.find(current);
+                if (baseIt != _classBaseMap.end()) bases.push_back(baseIt->second);
             }
-
-            const std::string nextBase = shortTypeName(baseIt->second);
-
-            if (nextBase.empty() || nextBase == current) {
-                return false;
+            for (const auto& rawBase : bases) {
+                std::string nextBase = shortTypeName(rawBase);
+                if (nextBase.empty() || nextBase == current) continue;
+                if (nextBase == expected) return true;
+                if (seen.insert(nextBase).second) pending.push_back(nextBase);
             }
-
-            if (nextBase == expected) {
-                return true;
-            }
-
-            current = nextBase;
         }
-
         return false;
     }
 
@@ -2278,6 +2339,13 @@ private:
                     {"size", "int"},
                     {"empty", "bool"},
                     {"join", "string"},
+                    {"extend", ""},
+                    {"any", "bool"},
+                    {"all", "bool"},
+                    {"each", ""},
+                    {"map", "List<any>"},
+                    {"swap", ""},
+                    {"pop", ""},
                     {"toString", "string"}
                 }
             },
@@ -2291,6 +2359,13 @@ private:
                     {"empty", "bool"},
                     {"join", "string"},
                     {"add", ""},
+                    {"extend", ""},
+                    {"any", "bool"},
+                    {"all", "bool"},
+                    {"each", ""},
+                    {"map", "List<any>"},
+                    {"swap", ""},
+                    {"pop", ""},
                     {"toString", "string"}
                 }
             },
@@ -2321,6 +2396,15 @@ private:
                     {"size", "int"},
                     {"empty", "bool"},
                     {"toString", "string"}
+                }
+            },
+            {
+                "any",
+                {
+                    {"read", "any"},
+                    {"write", "bool"},
+                    {"call", "any"},
+                    {"destroy", "bool"}
                 }
             }
         };
@@ -2698,6 +2782,7 @@ private:
                 objectType = objectType.substr(0, genericPos);
             }
 
+            if ((objectType == "any" || objectType == "VoxObject") && m->member == "value") return "any";
             const std::string className = lastTypeSegment(objectType);
             const auto classIt = _classFieldTypes.find(className);
 
@@ -2736,6 +2821,11 @@ private:
 
                 const std::string baseType = memberBaseType(objectType);
 
+                if ((baseType == "List" || baseType == "FinalList") &&
+                    member->member == "pop") {
+                    std::string elem = containerElementTypeOf(objectType);
+                    if (!elem.empty()) return elem;
+                }
                 const auto& allMembers = builtinMemberTypes();
 
                 auto typeIt = allMembers.find(baseType);
@@ -3014,8 +3104,10 @@ private:
         if (!bin) return;
 
         const TokenType op = bin->op;
-        TyInfo L = classifyTy(inferTypeExpr(bin->left));
-        TyInfo R = classifyTy(inferTypeExpr(bin->right));
+        const std::string rawL = inferTypeExpr(bin->left);
+        const std::string rawR = inferTypeExpr(bin->right);
+        TyInfo L = classifyTy(rawL);
+        TyInfo R = classifyTy(rawR);
 
         const int line = (bin->line > 0) ? bin->line : 1;
         const int col  = bin->col;
@@ -3103,6 +3195,20 @@ private:
                     + "' cannot be applied to a string operand ('"
                     + L.show() + "' " + opSymbol(op) + " '" + R.show() + "')  (-_-)",
                     "string only supports '+' for concatenation");
+                return;
+            }
+
+            // Point<T> pointer arithmetic: p + n, n + p, p - n, p1 - p2.
+            if (isPointTypeName(rawL) || isPointTypeName(rawR)) {
+                if (isPointTypeName(rawL)) {
+                    if ((op == TokenType::Plus || op == TokenType::Sub) && isIntegerType(rawR)) return;
+                    if (op == TokenType::Sub && isPointTypeName(rawR)) return;
+                }
+                if (isPointTypeName(rawR) && op == TokenType::Plus && isIntegerType(rawL)) return;
+                err("operator '" + opSymbol(op) + "' cannot be applied to Point operands ("
+                    + L.show() + " " + opSymbol(op) + " " + R.show()
+                    + "); Point supports + / - with an integer, Point - Point, and comparisons",
+                    "pointer arithmetic");
                 return;
             }
 
@@ -3452,7 +3558,8 @@ private:
                     iterType.rfind("Dict<", 0) == 0 ||
                     iterType.rfind("FinalDict<", 0) == 0 ||
                     iterType.rfind("tuple<", 0) == 0 ||
-                    iterType == "string" || iterType == "?" || iterType.empty();
+                    iterType == "string" || iterType == "?" || iterType.empty() ||
+                    classHasMagic(iterType, "_begin_");
                 if (!iterable) {
                     int ln = v.line > 0 ? v.line : (fe->srcLine >= 0 ? fe->srcLine : 1);
                     int col = v.col > 0 ? v.col : 0;
@@ -3727,7 +3834,42 @@ private:
 
                 if (_pos + i < _tokens.size() &&
                     _tokens[_pos + i].type == TokenType::Identifier){
-                    return true;
+                    // Distinguish a function-type variable declaration such as
+                    // `List<any>() t = ...` from a call expression followed by
+                    // the next statement, e.g. `Debug.log("x")\nDebug.log("y");`.
+                    // Without checking what follows the candidate name, the
+                    // second Identifier made the whole call look like a
+                    // declaration and hid the real missing-semicolon error.
+                    std::size_t afterName = _pos + i + 1;
+                    if (afterName >= _tokens.size()) return false;
+                    const TokenType nt = _tokens[afterName].type;
+                    if (nt == TokenType::Equal || nt == TokenType::Semicolon ||
+                        nt == TokenType::Comma || nt == TokenType::Colon ||
+                        nt == TokenType::ArrowRight) {
+                        return true;
+                    }
+                    if (nt == TokenType::LParen) {
+                        // A declaration returning a function type:
+                        // `Foo(int) make(...) { ... }`. Require a body (or arrow
+                        // body) so a following call statement cannot match.
+                        int d = 0;
+                        std::size_t j = afterName;
+                        while (j < _tokens.size()) {
+                            TokenType tt = _tokens[j].type;
+                            if (tt == TokenType::LParen) d++;
+                            else if (tt == TokenType::RParen) {
+                                d--;
+                                if (d == 0) { j++; break; }
+                            } else if (tt == TokenType::END) {
+                                return false;
+                            }
+                            j++;
+                        }
+                        return j < _tokens.size() &&
+                               (_tokens[j].type == TokenType::LBrace ||
+                                _tokens[j].type == TokenType::ArrowRight);
+                    }
+                    return false;
                 }
             }
         }
@@ -3854,6 +3996,12 @@ private:
         // ??
         if (!_moduleKey.empty() && nss.count(_moduleKey)) return _moduleKey;
         if (nss.count("")) return std::string("");
+        auto fromOwner = _fromImportedNames.find(shortName);
+        if (fromOwner != _fromImportedNames.end()) {
+            for (const auto& ns : nss) {
+                if (fromOwner->second.count(ns)) return ns;
+            }
+        }
         if (nss.size() == 1) return *nss.begin();
 
         std::string alts;
@@ -4077,9 +4225,15 @@ private:
 
     // ---------------- ?----------------
     // ??1 = le?
-    static int builtinContainerArity(const std::string& base){
-        if (base == "List" || base == "FinalList" || base == "Reactive") return 1;
-        if (base == "Dict" || base == "FinalDict")                      return 2;
+    int builtinContainerArity(const std::string& base) const {
+        std::string shortBase = base;
+        auto ns = shortBase.rfind("::");
+        if (ns != std::string::npos) shortBase = shortBase.substr(ns + 2);
+        auto dot = shortBase.rfind('.');
+        if (dot != std::string::npos) shortBase = shortBase.substr(dot + 1);
+        if (shortBase == "Point") return isPointTypeName(base + "<int>") ? 1 : -1;
+        if (shortBase == "List" || shortBase == "FinalList" || shortBase == "Reactive") return 1;
+        if (shortBase == "Dict" || shortBase == "FinalDict")                      return 2;
         return -1;
     }
 
@@ -4109,6 +4263,24 @@ private:
         }
         std::string tn;
 
+        const std::string startTypeLex = current().value;
+        if (_hiddenTypeNames.count(startTypeLex) && !_typeAliases.count(startTypeLex)) {
+            throw CompileError(EX_NAME,
+                "type name '" + startTypeLex + "' is no longer available after 'using' rename",
+                _fileName, getLine(tnLine), tnLine, tnCol, (int)startTypeLex.size(),
+                "renamed type");
+        }
+        bool aliasResolved = false;
+        if (check(TokenType::Identifier)) {
+            auto tai = _typeAliases.find(current().value);
+            if (tai != _typeAliases.end()) {
+                tn = tai->second;
+                advance();
+                aliasResolved = true;
+            }
+        }
+
+        if (!aliasResolved) {
         if (isContainerStart(current().type)){
             tn = advance().value;
             if (tn == "tuple" && check(TokenType::LBracket)) {
@@ -4275,7 +4447,23 @@ private:
                     const auto& namespaces = cit->second;
                     if (namespaces.count("")){
                         // 
-                    } else if (namespaces.size() == 1){
+                    } else {
+                        std::string pickedNs;
+                        auto ownerIt = _fromImportedNames.find(tn);
+                        if (ownerIt != _fromImportedNames.end()) {
+                            for (const auto& ns : namespaces) {
+                                if (ownerIt->second.count(ns)) {
+                                    if (!pickedNs.empty() && pickedNs != ns) {
+                                        pickedNs.clear();
+                                        break;
+                                    }
+                                    pickedNs = ns;
+                                }
+                            }
+                        }
+                        if (!pickedNs.empty()) {
+                            tn = pickedNs + "::" + tn;
+                        } else if (namespaces.size() == 1){
                         std::string ns = *namespaces.begin();
                         if (!isImportAllForNs(ns) && !isFromImportedName(tn, ns)) {
                             std::string displayNs = ns;
@@ -4300,7 +4488,7 @@ private:
                                 current().line);
                         }
                         tn = ns + "::" + tn;
-                    } else {
+                        } else {
                         // ?namespace ???
                         std::string alts;
                         for (const auto& ns : namespaces){
@@ -4312,6 +4500,7 @@ private:
                             + alts + "\n  (hint: write the fully-qualified name, e.g. '" +
                             displayTypeName(*namespaces.begin()) + "." + tn + "')",
                             current().line);
+                        }
                     }
                 }
             }
@@ -4349,6 +4538,7 @@ private:
             }
         } else {
             raise(EX_TYPE, "Expected type name", current().line);
+        }
         }
 
         // ipe[] -> List<Pipe>ipe[][] -> List<List<Pipe>>
@@ -4390,12 +4580,24 @@ private:
                             "'" + base + "' takes exactly "
                             + std::to_string(want) + " type argument(s), but "
                             + std::to_string(got) + " were given\n"
-                            "  e.g. " + (want == 2 ? "Dict<string, int>"
-                                                   : "List<int>"),
+                            "  e.g. " + (want == 2 ? std::string("Dict<string, int>")
+                                                   : (isPointTypeName(base + "<int>") ? std::string("Point<int>")
+                                                                      : std::string("List<int>"))),
                             _fileName, getLine(tnLine), tnLine, tnCol,
                             (int)base.size(), "wrong number of type arguments");
                     }
                 }
+            }
+        }
+
+        if (!aliasResolved) {
+            std::string hiddenKey = tn;
+            while (!hiddenKey.empty() && (hiddenKey.back() == '?' || hiddenKey.back() == '&')) hiddenKey.pop_back();
+            if (_hiddenTypeNames.count(hiddenKey)) {
+                throw CompileError(EX_NAME,
+                    "type name '" + hiddenKey + "' is no longer available after 'using' rename",
+                    _fileName, getLine(tnLine), tnLine, tnCol, (int)hiddenKey.size(),
+                    "renamed type");
             }
         }
 
@@ -4443,6 +4645,95 @@ private:
 
         int usingLine = current().line;
         advance(); // using
+
+        // Type alias/rename syntax:
+        //   using Alias = ExistingType;   (new short name)
+        //   using OriginName = NewName;   (rename an existing type; old name hidden)
+        bool hasAliasEqual = false;
+        for (std::size_t ti = _pos; ti < _tokens.size(); ++ti) {
+            if (_tokens[ti].type == TokenType::Semicolon || _tokens[ti].type == TokenType::END) break;
+            if (_tokens[ti].type == TokenType::Equal) { hasAliasEqual = true; break; }
+        }
+        if (hasAliasEqual) {
+            const std::size_t aliasStart = _pos;
+            bool lhsIsType = isTypeKeyword(current().type) || isContainerStart(current().type);
+            if (!lhsIsType && check(TokenType::Identifier)) {
+                const std::string nm = current().value;
+                lhsIsType = _typeAliases.count(nm) || _knownClasses.count(nm) ||
+                            _knownInterfaces.count(nm) || _knownEnums.count(nm) ||
+                            _knownExceptions.count(nm) || _templateParams.count(nm) ||
+                            peek(1).type == TokenType::Dot;
+            }
+            if (lhsIsType) {
+                std::string oldType = parseTypeName();
+                eat(TokenType::Equal);
+                if (!check(TokenType::Identifier)) {
+                    raise(EX_SYNTAX, "Expected new type name after '='", usingLine);
+                }
+                std::string newName = advance().value;
+                eat(TokenType::Semicolon);
+                std::string oldShort = lastTypeSegment(oldType);
+                bool importedRenamed = false;
+                if (oldShort != newName) {
+                    auto fit = _fromImportedNames.find(oldShort);
+                    if (fit != _fromImportedNames.end()) {
+                        importedRenamed = true;
+                        auto owners = fit->second;
+                        _fromImportedNames.erase(fit);
+                        auto& dest = _fromImportedNames[newName];
+                        dest.insert(owners.begin(), owners.end());
+                        for (const auto& owner : owners) {
+                            auto nit = _importedNsNodes.find(owner);
+                            if (nit == _importedNsNodes.end() || !nit->second) continue;
+                            nit->second->renamedImportNames.push_back(oldShort);
+                            nit->second->renamedImportAliases.push_back({oldShort, newName});
+                        }
+                    } else {
+                        // Wildcard (using module.*) imports have no per-name
+                        // owner map entry. Mark the old short name as renamed
+                        // so conflict checking skips it in any namespace that
+                        // actually exports it.
+                        for (auto& kv : _importedNsNodes) {
+                            auto node = kv.second;
+                            if (!node || !node->importAll) continue;
+                            bool exports = false;
+                            for (const auto& st : node->statements) {
+                                if (std::dynamic_pointer_cast<NamespaceNode>(st)) continue;
+                                for (const auto& en : st->publicExportedNames()) {
+                                    if (en == oldShort) { exports = true; break; }
+                                }
+                                if (exports) break;
+                            }
+                            if (exports) {
+                                importedRenamed = true;
+                                node->renamedImportNames.push_back(oldShort);
+                                node->renamedImportAliases.push_back({oldShort, newName});
+                            }
+                        }
+                    }
+                }
+                _typeAliases[newName] = oldType;
+                // A plain type rename also hides the original name. When the
+                // original was an imported symbol renamed aside to free the
+                // short name for another import, leave that short name usable
+                // for the later `from ... using OldName;`.
+                if (!importedRenamed) {
+                    _hiddenTypeNames.insert(oldType);
+                    if (!oldShort.empty()) _hiddenTypeNames.insert(oldShort);
+                }
+                return;
+            }
+            _pos = aliasStart;
+            if (!check(TokenType::Identifier)) {
+                raise(EX_SYNTAX, "Expected alias name before '='", usingLine);
+            }
+            std::string aliasName = advance().value;
+            eat(TokenType::Equal);
+            std::string targetType = parseTypeName();
+            eat(TokenType::Semicolon);
+            _typeAliases[aliasName] = targetType;
+            return;
+        }
 
         std::vector<Token> parts;
         while (!check(TokenType::Semicolon) && !check(TokenType::END)){
@@ -4924,8 +5215,8 @@ private:
                 }
                 if (m.name == "_new_" && m.params.size() == 1) {
                     std::string fullKey = nsName.empty() ? cls->name : (nsName + "::" + cls->name);
-                    _classNewTargetType[fullKey] = m.params[0].type;
-                    _classNewTargetType[cls->name] = m.params[0].type;
+                    _classNewTargetType[fullKey].push_back(m.params[0].type);
+                    _classNewTargetType[cls->name].push_back(m.params[0].type);
                 }
             }
             ms.insert("vox_type_name");
@@ -5044,7 +5335,10 @@ private:
         subParser._knownNamespaces    = _knownNamespaces;
         subParser._classToNamespace   = _classToNamespace;
         subParser._classBaseMap       = _classBaseMap;
+        subParser._classBaseLists     = _classBaseLists;
         subParser._namespaceAliases   = _namespaceAliases;
+        subParser._typeAliases        = _typeAliases;
+        subParser._hiddenTypeNames    = _hiddenTypeNames;
         subParser._voxFunctionNames   = _voxFunctionNames;
         subParser._functionSignatures = _functionSignatures;
         subParser._genericFunctions   = _genericFunctions;   // ??Parser ?
@@ -5164,6 +5458,11 @@ private:
         for (const auto& kv : subParser._nsFile) _nsFile.insert(kv);
         for (const auto& kv : subParser._nsAlias) _nsAlias.insert(kv);
         for (const auto& kv : subParser._classBaseMap) _classBaseMap.insert(kv);
+        for (const auto& kv : subParser._classBaseLists) {
+            auto& dst = _classBaseLists[kv.first];
+            for (const auto& b : kv.second)
+                if (std::find(dst.begin(), dst.end(), b) == dst.end()) dst.push_back(b);
+        }
         // ?I18N[lang] ?any?
         // ?g++ ?no matching function?
         for (const auto& kv : subParser._parseVarTypes) _parseVarTypes.insert(kv);
@@ -5314,7 +5613,15 @@ private:
                 _ambiguousAliases[kv.first].insert(cand);
             }
         }
-        for (const auto& kv : subParser._classNewTargetType) if (!isPrivateClass(kv.first)) _classNewTargetType.insert(kv);
+        for (const auto& kv : subParser._classNewTargetType) {
+            if (isPrivateClass(kv.first)) continue;
+            auto& dst = _classNewTargetType[kv.first];
+            for (const auto& targetType : kv.second) {
+                if (std::find(dst.begin(), dst.end(), targetType) == dst.end()) {
+                    dst.push_back(targetType);
+                }
+            }
+        }
         // ?CanAppend / Append 1?
         for (const auto& kv : subParser._canAppendClasses){
             if (!isPrivateClass(kv.first)) _canAppendClasses.insert(kv);
@@ -6229,12 +6536,16 @@ private:
         std::string savedCls = _currentClassName;
         _currentClassName = nameTok.value;
 
-        for (std::size_t i = 0; i < cls->bases.size(); ++i){
-            bool isIface = (i < cls->baseIsInterface.size())
-                           ? cls->baseIsInterface[i] : false;
-            if (!isIface){
-                _classBaseMap[nameTok.value] = cls->bases[i];
-                break;
+        {
+            auto& directClassBases = _classBaseLists[nameTok.value];
+            directClassBases.clear();
+            for (std::size_t i = 0; i < cls->bases.size(); ++i){
+                bool isIface = (i < cls->baseIsInterface.size())
+                               ? cls->baseIsInterface[i] : false;
+                if (isIface) continue;
+                directClassBases.push_back(cls->bases[i]);
+                if (!_classBaseMap.count(nameTok.value))
+                    _classBaseMap[nameTok.value] = cls->bases[i];
             }
         }
 
@@ -6682,19 +6993,6 @@ private:
             if (m.isAbstract){ cls->isAbstract = true; break; }
         }
 
-        // ========== ?==========
-        int classBaseCount = 0;
-        for (const auto& b : cls->bases){
-            if (_knownInterfaces.count(b) == 0){
-                classBaseCount = classBaseCount + 1;
-            }
-        }
-        if (classBaseCount > 1){
-            raise(EX_TYPE,
-                "Class '" + nameTok.value + "' can inherit from at most one class; "
-                "multiple inheritance is only allowed with interfaces",
-                classLine);
-        }
         // ========== ?public ==========
         static const std::set<std::string> kMagicMethods = {
             "_init_", "_del_", "_new_", "_add_", "_sub_", "_mul_", "_div_", "_mod_",
@@ -7408,7 +7706,23 @@ private:
         while (!check(TokenType::RBrace) && !check(TokenType::END)){
             if (check(TokenType::KwCase)){
                 advance();
-                AstNodePtr value = parseExpression();
+                AstNodePtr value = nullptr;
+                std::string bareTypeCase;
+                bool isBareTypeCase = isTypeKeyword(current().type) || isContainerStart(current().type);
+                if (!isBareTypeCase && check(TokenType::Identifier)) {
+                    const std::string nm = current().value;
+                    const bool knownType = nm == "VoxObject" || _knownClasses.count(nm) ||
+                                           _knownInterfaces.count(nm) || _knownEnums.count(nm) ||
+                                           _knownExceptions.count(nm) || _typeAliases.count(nm);
+                    const bool followedByColon = peek(1).type == TokenType::Colon ||
+                        (peek(1).type == TokenType::Identifier && peek(1).value == "when");
+                    isBareTypeCase = knownType && followedByColon;
+                }
+                if (isBareTypeCase) {
+                    bareTypeCase = parseTypeName();
+                } else {
+                    value = parseExpression();
+                }
                 
                 AstNodePtr whenCond = nullptr;
                 // ??when ?when ?Identifier?
@@ -7416,7 +7730,10 @@ private:
                     advance(); // ?when
                     
                     bool isType = isTypeKeyword(current().type) || isContainerStart(current().type);
-                    if (!isType && check(TokenType::Identifier) && _knownClasses.count(current().value) > 0 && peek(1).type != TokenType::LParen) {
+                    if (!isType && check(TokenType::Identifier) &&
+                        (_knownClasses.count(current().value) > 0 || current().value == "VoxObject" ||
+                         _typeAliases.count(current().value) > 0) &&
+                        peek(1).type != TokenType::LParen) {
                         isType = true;
                     }
                     
@@ -7444,7 +7761,7 @@ private:
                     !check(TokenType::END)){
                     parseStatementInto(body);
                 }
-                cases.push_back({value, whenCond, body});
+                cases.push_back({value, whenCond, body, bareTypeCase});
             } else if (check(TokenType::KwDefault)){
                 advance();
                 
@@ -7452,7 +7769,10 @@ private:
                 if (check(TokenType::Identifier) && current().value == "when" && peek(1).type != TokenType::Colon) {
                     advance(); // ?when
                     bool isType = isTypeKeyword(current().type) || isContainerStart(current().type);
-                    if (!isType && check(TokenType::Identifier) && _knownClasses.count(current().value) > 0 && peek(1).type != TokenType::LParen) {
+                    if (!isType && check(TokenType::Identifier) &&
+                        (_knownClasses.count(current().value) > 0 || current().value == "VoxObject" ||
+                         _typeAliases.count(current().value) > 0) &&
+                        peek(1).type != TokenType::LParen) {
                         isType = true;
                     }
                     if (isType) {
@@ -7816,6 +8136,47 @@ private:
     }
 
     AstNodePtr parseUnary(){
+        // `ref expr` outside a call argument: address-of expression producing Point<T>.
+        if (check(TokenType::KwRef)) {
+            const int refLine = current().line;
+            const int refCol = current().col;
+            advance();
+            AstNodePtr e = parsePostfix(parsePrimary());
+            bool isLValue =
+                std::dynamic_pointer_cast<VariableNode>(e)    ||
+                std::dynamic_pointer_cast<MemberAccessNode>(e)||
+                std::dynamic_pointer_cast<IndexNode>(e)       ||
+                std::dynamic_pointer_cast<SelfNode>(e);
+            if (!isLValue){
+                throwAtPos(EX_TYPE,
+                    "ref must point to an lvalue (variable, member, index, or self)",
+                    refLine, refCol, 3);
+            }
+            auto refNode = std::make_shared<RefArgNode>(e);
+            refNode->srcLine = refLine;
+            refNode->srcCol = refCol;
+            refNode->srcLen = 3; // "ref"
+            std::string tname;
+            if (auto v = std::dynamic_pointer_cast<VariableNode>(e)){
+                tname = lookupVarType(v->name);
+                if (tname.empty() || tname == "?"){
+                    auto it = _parseVarTypes.find(v->name);
+                    if (it != _parseVarTypes.end()) tname = it->second;
+                }
+            } else if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(e)){
+                auto cit = _classFieldTypes.find(_currentClassName);
+                if (cit != _classFieldTypes.end()){
+                    auto fit = cit->second.find(m->member);
+                    if (fit != cit->second.end()) tname = fit->second;
+                }
+                if (tname.empty()) tname = m->objectType;
+            }
+            if (!tname.empty() && tname != "?" && tname.back() == '?'){
+                refNode->targetIsOptional = true;
+            }
+            return refNode;
+        }
+
         // ??await
         if (check(TokenType::KwAwait)) {
             int ln = current().line;
@@ -8091,14 +8452,8 @@ private:
                               "'isHasAttr' expects 2 arguments: isHasAttr(obj, \"attrName\")",
                               callLine);
                     }
-                    auto attrNode = std::dynamic_pointer_cast<StringNode>(args[1]);
-                    if (!attrNode){
-                        raise(EX_TYPE,
-                              "'isHasAttr' attribute name must be a string literal",
-                              callLine);
-                    }
                     node = std::make_shared<HasAttrNode>(
-                        args[0], attrNode->value, callLine, callCol);
+                        args[0], args[1], callLine, callCol);
                     isHasAttrCall = true;
                 }
                 if (!isHasAttrCall) {
@@ -8239,7 +8594,8 @@ private:
                     break;   // ?
                 }
             } else if (match(TokenType::Dot)){
-                if (!check(TokenType::Identifier) && !check(TokenType::KwAwait)){
+                if (!check(TokenType::Identifier) && !check(TokenType::KwAwait) &&
+                    !check(TokenType::KwAny)){
                     raise(EX_SYNTAX, "Expected identifier after '.'", current().line);
                 }
                 Token memberTok = advance();
@@ -8538,9 +8894,12 @@ private:
             } else if (check(TokenType::PlusPlus) || check(TokenType::SubSub)){
                 // ??1111?i++++?
                 int opLine = current().line;
+                int opCol = current().col;
                 bool isDec = check(TokenType::SubSub);
                 advance();
-                node = std::make_shared<PostIncrementNode>(node, isDec, opLine);
+                auto incNode = std::make_shared<PostIncrementNode>(node, isDec, opLine);
+                incNode->col = opCol;
+                node = incNode;
                 break;
             } else {
                 break;
@@ -8615,6 +8974,62 @@ private:
               "(',' is also accepted for compatibility)",
               current().line);
         return nullptr;
+    }
+
+    AstNodePtr parseSuperNode(int line){
+        std::string base;
+        std::vector<std::string> direct;
+        auto lit = _classBaseLists.find(_currentClassName);
+        if (lit != _classBaseLists.end()) direct = lit->second;
+        auto shortName = [](std::string s){
+            while (!s.empty() && (s.back() == '?' || s.back() == '&')) s.pop_back();
+            auto lt = s.find('<');
+            if (lt != std::string::npos) s = s.substr(0, lt);
+            auto p = s.rfind("::");
+            if (p != std::string::npos) s = s.substr(p + 2);
+            auto d = s.rfind('.');
+            if (d != std::string::npos) s = s.substr(d + 1);
+            return s;
+        };
+        if (match(TokenType::LParen)) {
+            std::string want = parseTypeName();
+            eat(TokenType::RParen);
+            bool found = false;
+            for (const auto& b : direct) {
+                if (b == want || shortName(b) == shortName(want)) {
+                    base = b;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                raise(EX_NAME,
+                      "super(" + want + "): '" + want +
+                      "' is not a direct base class of '" + _currentClassName + "'",
+                      line);
+            }
+        } else {
+            if (direct.size() > 1) {
+                raise(EX_SYNTAX,
+                      "'super' is ambiguous: class '" + _currentClassName +
+                      "' has multiple base classes; use super(BaseName).member",
+                      line);
+            }
+            if (direct.size() == 1) {
+                base = direct[0];
+            } else {
+                auto it = _classBaseMap.find(_currentClassName);
+                if (it != _classBaseMap.end()) base = it->second;
+            }
+            if (base.empty()) {
+                raise(EX_SYNTAX,
+                      "'super' can only be used inside a class with a base class",
+                      line);
+            }
+        }
+        auto sn = std::make_shared<SuperNode>(base);
+        if (_inAppendContext) sn->isAppendSuper = true;
+        return sn;
     }
 
     AstNodePtr parsePrimary(){
@@ -8732,15 +9147,7 @@ private:
                 return std::make_shared<OtherNode>();
             }
             if (token.value == "super"){
-                std::string base;
-                auto it = _classBaseMap.find(_currentClassName);
-                if (it != _classBaseMap.end()) base = it->second;
-                if (base.empty()){
-                    raise(EX_SYNTAX,
-                          "'super' can only be used inside a class with a base class",
-                          token.line);
-                }
-                return std::make_shared<SuperNode>(base);
+                return parseSuperNode(token.line);
             }
             return makeVariableNode(token.value, token.line, token.col);
         }
@@ -8762,17 +9169,7 @@ private:
         }
         if (token.type == TokenType::KwSuper){
             advance();
-            std::string base;
-            auto it = _classBaseMap.find(_currentClassName);
-            if (it != _classBaseMap.end()) base = it->second;
-            if (base.empty()){
-                raise(EX_SYNTAX,
-                    "'super' can only be used inside a class with a base class",
-                    token.line);
-            }
-            auto sn = std::make_shared<SuperNode>(base);
-            if (_inAppendContext) sn->isAppendSuper = true;
-            return sn;
+            return parseSuperNode(token.line);
         }
         if (token.type == TokenType::KwNew){
             advance(); // new
@@ -8787,6 +9184,13 @@ private:
             
             std::string rawPath = firstTok.value;    // ??
             std::string cls = rawPath;
+
+            // Type alias / renamed class (`using Old = Alias;`): construct the
+            // canonical underlying class.
+            {
+                auto ta = _typeAliases.find(cls);
+                if (ta != _typeAliases.end()) cls = ta->second;
+            }
 
             // 7417?
             auto it = _namespaceAliases.find(cls);
@@ -9620,6 +10024,10 @@ private:
             current().type == TokenType::KwSwitch ||
             current().type == TokenType::KwWith ||
             current().type == TokenType::KwRaise ||
+            // A top-level/function-local `Identifier` here can be the callee
+            // of the statement on the next line; classify it as a missing
+            // semicolon before startsDeclaration() can misread it as a type.
+            current().type == TokenType::Identifier ||
             // ??/ ?
             isTypeKeyword(current().type) ||
             isContainerStart(current().type)){
@@ -10592,6 +11000,7 @@ private:
             }
 
             auto refNode = std::make_shared<RefArgNode>(e);
+            refNode->isCallArgument = true;
 
             // ???C++ ?std::optional<T>?
             //   ?T& ?Debug.vin(text, ref x)?
@@ -10985,6 +11394,7 @@ private:
             if (n->expr) result.push_back(n->expr);
         } else if (auto n = std::dynamic_pointer_cast<HasAttrNode>(node)){
             if (n->object) result.push_back(n->object);
+            if (n->attrExpr) result.push_back(n->attrExpr);
         } else if (auto n = std::dynamic_pointer_cast<TernaryNode>(node)){
             if (n->condition) result.push_back(n->condition);
             if (n->thenExpr) result.push_back(n->thenExpr);
@@ -11374,7 +11784,14 @@ private:
                 std::string actual = inferExprType(bound[pi]);
                 std::string expected = p.type;
 
-                if (checkTypes && !isAssignable(actual, expected)) {
+                bool compatible = isAssignable(actual, expected);
+                if (p.isRef) {
+                    if (auto ra = std::dynamic_pointer_cast<RefArgNode>(bound[pi])) {
+                        actual = refArgumentTargetType(ra->target);
+                    }
+                    compatible = isRefAssignable(actual, expected);
+                }
+                if (checkTypes && !compatible) {
                     invalid = true;
                     break;
                 }
@@ -11394,6 +11811,69 @@ private:
         }
 
         return best;
+    }
+
+    // Validate calls on class instances. `Class(...)` is constructor shorthand
+    // (a NewNode), while an expression/variable of class type uses `_call_`.
+    void checkClassCallInvocation(CallNode& call, VariableNode& callee,
+                                  const std::string& varType){
+        std::string clsName = varType;
+        while (!clsName.empty() && (clsName.back() == '?' || clsName.back() == '&'))
+            clsName.pop_back();
+        if (clsName.rfind("weak ", 0) == 0) clsName = clsName.substr(5);
+        clsName = lastTypeSegment(clsName);
+        auto dot = clsName.rfind('.');
+        if (dot != std::string::npos) clsName = clsName.substr(dot + 1);
+        if (clsName.empty() || !_knownClasses.count(clsName)) return;
+
+        const std::vector<std::vector<Param>>* sigs = nullptr;
+        std::string sigName;
+        std::string cur = clsName;
+        std::set<std::string> seen;
+        for (int depth = 0; depth < 16 && seen.insert(cur).second; ++depth) {
+            std::string candidate = cur + "._call_";
+            const auto* found = findSignatureList(candidate);
+            if (found && !found->empty()) {
+                sigs = found;
+                sigName = candidate;
+                break;
+            }
+            auto bit = _classBaseMap.find(cur);
+            if (bit == _classBaseMap.end()) break;
+            std::string base = bit->second;
+            auto lt = base.find('<');
+            if (lt != std::string::npos) base = base.substr(0, lt);
+            base = lastTypeSegment(base);
+            auto dp = base.rfind('.');
+            if (dp != std::string::npos) base = base.substr(dp + 1);
+            cur = base;
+        }
+
+        std::string shownVar = callee.name;
+        if (shownVar.rfind("vox_g_", 0) == 0) shownVar = shownVar.substr(6);
+        int ccol = callee.col > 0 ? callee.col : call.col;
+        int clen = std::max(1, static_cast<int>(shownVar.size()));
+
+        if (!sigs) {
+            // If the magic method is inherited but its signature list is not
+            // indexed under the short name, do not reject a valid call.
+            if (classHasMagic(clsName, "_call_")) return;
+            throwAtPos(EX_TYPE,
+                "class '" + displayTypeName(varType) +
+                "' has no '_call_' method, so '" + shownVar + "' cannot be called",
+                call.line, ccol, clen);
+        }
+
+        NewNode probe(sigName, call.args, call.line);
+        if (!selectNewSignature(probe)) {
+            throwAtPos(EX_ARGUMENT,
+                "no matching '_call_' overload for '" + displayTypeName(varType) +
+                "' with the supplied arguments",
+                call.line, ccol, clen);
+        }
+        // Normalize defaults/named arguments exactly like a method call.
+        resolveNewParams(probe);
+        call.args = probe.args;
     }
 
     void resolveNewParams(NewNode& nn){
@@ -12139,6 +12619,58 @@ private:
             || t == "int8"  || t == "int16"  || t == "int32"  || t == "int64"
             || t == "uint8" || t == "uint16" || t == "uint32" || t == "uint64";
     }
+    // Return the compile-time value of an integer literal (including -N / +N).
+    // Used to keep out-of-range literals from turning into C++ narrowing
+    // warnings or silent wrap-around in generated code.
+    static bool integerLiteralValue(const AstNodePtr& node, int64_t& out){
+        if (!node) return false;
+        if (auto n = std::dynamic_pointer_cast<NumberNode>(node)){
+            out = n->value;
+            return true;
+        }
+        if (auto u = std::dynamic_pointer_cast<UnaryNode>(node)){
+            if (u->op == TokenType::Sub || u->op == TokenType::Plus){
+                int64_t inner = 0;
+                if (integerLiteralValue(u->operand, inner)){
+                    out = (u->op == TokenType::Sub) ? -inner : inner;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    static bool integerLiteralFitsType(const AstNodePtr& node,
+                                       const std::string& rawExpected){
+        std::string e = rawExpected;
+        if (!e.empty() && e.back() == '?') e.pop_back();
+        if (e == "int") e = "int32";
+        if (e == "byte") e = "uint8";
+        int64_t v = 0;
+        if (!integerLiteralValue(node, v)) return true;
+        if (e == "int8")   return v >= -128 && v <= 127;
+        if (e == "int16")  return v >= -32768 && v <= 32767;
+        if (e == "int32")  return v >= INT32_MIN && v <= INT32_MAX;
+        if (e == "int64")  return true;
+        if (e == "uint8")  return v >= 0 && v <= 255;
+        if (e == "uint16") return v >= 0 && v <= 65535;
+        if (e == "uint32") return v >= 0 && v <= 4294967295LL;
+        if (e == "uint64") return v >= 0;
+        return true;
+    }
+    static std::string integerTypeRangeText(const std::string& rawExpected){
+        std::string e = rawExpected;
+        if (!e.empty() && e.back() == '?') e.pop_back();
+        if (e == "int") e = "int32";
+        if (e == "byte") e = "uint8";
+        if (e == "int8")   return "-128..127";
+        if (e == "int16")  return "-32768..32767";
+        if (e == "int32")  return "-2147483648..2147483647";
+        if (e == "uint8")  return "0..255";
+        if (e == "uint16") return "0..65535";
+        if (e == "uint32") return "0..4294967295";
+        if (e == "uint64") return "0..18446744073709551615";
+        return "";
+    }
     static int integerRank(const std::string& t){
         if (t == "uint64") return 9;
         if (t == "int64")  return 8;
@@ -12215,6 +12747,12 @@ private:
             if (t.empty()) t = "?";     // ???
             return t;
         }
+        if (auto n = std::dynamic_pointer_cast<RefArgNode>(node)){
+            if (n->isCallArgument) return "?";
+            std::string targetType = inferExprType(n->target);
+            if (targetType.empty() || targetType == "?") return "?";
+            return "vox_mod_Code_point::Point<" + targetType + ">";
+        }
         if (std::dynamic_pointer_cast<NumberNode>(node)) return "int";
         if (std::dynamic_pointer_cast<BoolNode>(node))   return "bool";
         if (std::dynamic_pointer_cast<FloatNode>(node))  return std::dynamic_pointer_cast<FloatNode>(node)->isFloat32 ? "float" : "double";
@@ -12277,6 +12815,7 @@ private:
                 objectType = objectType.substr(0, genericPos);
             }
 
+            if ((objectType == "any" || objectType == "VoxObject") && n->member == "value") return "any";
             const std::string className = lastTypeSegment(objectType);
             const auto classIt = _classFieldTypes.find(className);
 
@@ -12304,6 +12843,8 @@ private:
             case TokenType::Plus: {
                 std::string lt = inferExprType(n->left);
                 std::string rt = inferExprType(n->right);
+                if (isPointTypeName(lt) && isIntegerType(rt)) return lt;
+                if (isIntegerType(lt) && isPointTypeName(rt)) return rt;
                 if (lt == "string" || rt == "string") return "string";
                 if (isNumericType(lt) && isNumericType(rt))
                     return widerNumeric(lt, rt);
@@ -12320,6 +12861,10 @@ private:
             case TokenType::Amp: case TokenType::Pipe: case TokenType::Caret: {
                 std::string lt = inferExprType(n->left);
                 std::string rt = inferExprType(n->right);
+                if (isPointTypeName(lt) && n->op == TokenType::Sub) {
+                    if (isPointTypeName(rt)) return "int64";
+                    if (isIntegerType(rt)) return lt;
+                }
                 // ?
                 if (n->op == TokenType::Shl || n->op == TokenType::Shr ||
                     n->op == TokenType::Amp || n->op == TokenType::Pipe ||
@@ -12384,6 +12929,17 @@ private:
                 if (m->member == "slice") return inferExprType(m->object);
             }
 
+            // Point<T> built-in methods.
+            if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)){
+                std::string recvType = inferExprType(m->object);
+                if (isPointTypeName(recvType)){
+                    if (m->member == "get") return pointElementType(recvType);
+                    if (m->member == "getAddress") return "int64";
+                    if (m->member == "isNull") return "bool";
+                    if (m->member == "set") return "void";
+                }
+            }
+
             // ?sk.get() / Task.ready() / Task.then() ??
             //   ?findReturnType7 get/ready ?
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)){
@@ -12424,6 +12980,11 @@ private:
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)){
                 const std::string objT = inferExprType(m->object);
                 const std::string base = memberBaseType(objT);
+                if ((base == "List" || base == "FinalList") &&
+                    m->member == "pop") {
+                    std::string elem = containerElementTypeOf(objT);
+                    if (!elem.empty()) return elem;
+                }
                 const auto& all = builtinMemberTypes();
                 auto typeIt = all.find(base);
                 if (typeIt != all.end()){
@@ -12484,6 +13045,8 @@ private:
         if (auto n = std::dynamic_pointer_cast<IndexNode>(node)){
             std::string objType = inferExprType(n->object);
 
+            if (isPointTypeName(objType)) return pointElementType(objType);
+
             if (objType == "string"){
                 return "string";
             }
@@ -12506,6 +13069,14 @@ private:
                 return "?";
             }
 
+            if (!n->magicIndexReturnType.empty()) return n->magicIndexReturnType;
+            if (classHasMagic(objType, "_index_")) {
+                auto overloads = collectClassIndexOverloads(magicShortClass(objType));
+                std::string actualIndex = inferExprType(n->index);
+                const MagicIndexOverload* picked =
+                    pickIndexOverload(overloads, 1, actualIndex);
+                if (picked) return picked->second;
+            }
             return "?";
         }
         if (auto n = std::dynamic_pointer_cast<ListLiteralNode>(node)){
@@ -12561,15 +13132,116 @@ private:
         if (typeCompatible(a, e)) return true;
 
         // ?11?
-        auto it = _classNewTargetType.find(e);
-        if (it != _classNewTargetType.end() && typeCompatible(a, it->second)) return true;
+        auto matchesNewTarget = [&](const std::string& key) {
+            auto it = _classNewTargetType.find(key);
+            if (it == _classNewTargetType.end()) return false;
+            for (const auto& targetType : it->second) {
+                if (typeCompatible(a, targetType)) return true;
+            }
+            return false;
+        };
+        if (matchesNewTarget(e)) return true;
 
         // ?
         std::string shortExp = lastTypeSegment(e);
-        it = _classNewTargetType.find(shortExp);
-        if (it != _classNewTargetType.end() && typeCompatible(a, it->second)) return true;
+        if (matchesNewTarget(shortExp)) return true;
 
         return false;
+    }
+
+    // A `ref T` argument binds a C++ reference, so it cannot use the normal
+    // value compatibility rules (any -> T, numeric widening, optionals, ...).
+    // The underlying variable type must produce the same C++ type as T.
+    bool isRefAssignable(const std::string& actual, const std::string& expected) const {
+        if (actual.empty() || actual == "?" || expected == "?" ||
+            expected.empty()) return true;
+        if (actual == expected) return true;
+        if (actual == "any" || expected == "any") return false;
+        return mapTypeToC(actual) == mapTypeToC(expected);
+    }
+
+    // inferExprType(VariableNode) unwraps Reactive<T> to T for value reads.
+    // A ref argument binds the actual lvalue instead, so it must keep the
+    // declared storage type Reactive<T>.
+    std::string refArgumentTargetType(const AstNodePtr& target) {
+        if (auto v = std::dynamic_pointer_cast<VariableNode>(target)) {
+            std::string t = lookupVarType(v->name);
+            if (t.empty() || t == "?") {
+                auto pit = _parseVarTypes.find(v->name);
+                if (pit != _parseVarTypes.end()) t = pit->second;
+            }
+            if (!t.empty() && t != "?") return t;
+        }
+        return inferExprType(target);
+    }
+
+    // A shared-owned class cannot use the C++ conversion constructor made
+    // from `_new_(T)` directly (the variable type is std::shared_ptr<Class>).
+    // Rewrite such single-parameter conversions to an explicit helper call.
+    void wrapSharedOwnedNewConversion(AstNodePtr& node,
+                                      const std::string& expected,
+                                      int line){
+        if (!node || expected.empty() || expected.back() == '?') return;
+        if (!vox_is_shared_owned(expected)) return;
+        std::string actual = inferExprType(node);
+        if (typeCompatible(actual, expected)) return;
+        if (!isAssignable(actual, expected)) return;
+        auto callee = std::make_shared<VariableNode>(
+            "vox::vox_adapt_new_value<" + mapTypeToC(expected) + ">");
+        node = std::make_shared<CallNode>(
+            callee, std::vector<AstNodePtr>{node}, line);
+    }
+
+    static std::string magicShortClass(std::string t){
+        while (!t.empty() && (t.back() == '?' || t.back() == '&')) t.pop_back();
+        if (t.rfind("weak ", 0) == 0) t = t.substr(5);
+        auto lt = t.find('<');
+        if (lt != std::string::npos) t = t.substr(0, lt);
+        t = lastTypeSegment(t);
+        auto dot = t.rfind('.');
+        if (dot != std::string::npos) t = t.substr(dot + 1);
+        return t;
+    }
+
+    std::vector<MagicIndexOverload> collectClassIndexOverloads(const std::string& clsName) const {
+        std::vector<MagicIndexOverload> out;
+        std::set<std::string> seen;
+        std::string cur = magicShortClass(clsName);
+        for (int depth = 0; depth < 16 && !cur.empty() && seen.insert(cur).second; ++depth) {
+            auto it = _classIndexOverloads.find(cur);
+            if (it != _classIndexOverloads.end()) {
+                out.insert(out.end(), it->second.begin(), it->second.end());
+            }
+            auto bit = _classBaseMap.find(cur);
+            if (bit == _classBaseMap.end()) break;
+            cur = magicShortClass(bit->second);
+        }
+        return out;
+    }
+
+    // Pick the best matching _index_ overload. Exact parameter type matches
+    // beat assignable conversions (e.g. string key vs bool/char conversion).
+    const MagicIndexOverload* pickIndexOverload(
+        const std::vector<MagicIndexOverload>& overloads,
+        std::size_t arity,
+        const std::string& indexType,
+        const std::string* valueType = nullptr){
+        const MagicIndexOverload* best = nullptr;
+        int bestScore = INT_MAX;
+        for (const auto& ov : overloads) {
+            if (ov.first.size() != arity) continue;
+            if (!isAssignable(indexType, ov.first[0].type)) continue;
+            int score = (indexType == ov.first[0].type) ? 0 : 1;
+            if (arity == 2) {
+                if (!valueType || !isAssignable(*valueType, ov.first[1].type)) continue;
+                if (*valueType != ov.first[1].type) score += 1;
+            }
+            if (score < bestScore) {
+                best = &ov;
+                bestScore = score;
+            }
+        }
+        return best;
     }
 
     bool typeCompatible(const std::string& actual, const std::string& expected){
@@ -12578,23 +13250,15 @@ private:
         
         if (a == "?" || e == "?") return true;
         if (a == e) return true;
-        if (a == "any" || e == "any") return true;
+        if (a == "any" || e == "any" || a == "VoxObject" || e == "VoxObject") return true;
+        if (a == "null" && isPointTypeName(e)) return true;
 
         // ?
         // _classBaseMap ?class ?
         {
             std::string actualClass = lastTypeSegment(a);
             std::string expectedClass = lastTypeSegment(e);
-            std::set<std::string> visited;
-
-            while (!actualClass.empty() &&
-                   visited.insert(actualClass).second) {
-                auto baseIt = _classBaseMap.find(actualClass);
-                if (baseIt == _classBaseMap.end()) break;
-
-                actualClass = lastTypeSegment(baseIt->second);
-                if (actualClass == expectedClass) return true;
-            }
+            if (isDerivedFrom(actualClass, expectedClass)) return true;
         }
 
         // ?11?Task<any> ?Task<T> ?
@@ -12762,8 +13426,22 @@ private:
     }
 
     void checkExprAssignable(AstNodePtr& node, const std::string& expected, int line){
-        if (!node || expected.empty() || expected == "?" || expected == "any"){
+        if (!node || expected.empty() || expected == "?" || expected == "any" || expected == "VoxObject"){
             return;
+        }
+        {
+            int64_t literalValue = 0;
+            std::string range = integerTypeRangeText(expected);
+            if (!range.empty() &&
+                integerLiteralValue(node, literalValue) &&
+                !integerLiteralFitsType(node, expected)) {
+                auto [errorCol, errorLen] = locateAssignmentValue(line);
+                throwAtPos(EX_ARGUMENT,
+                    "integer literal " + std::to_string(literalValue) +
+                    " does not fit in '" + displayTypeName(expected) +
+                    "' (valid range " + range + "). Use a wider type such as 'int64' ^^",
+                    line, errorCol, errorLen);
+            }
         }
 
         auto args = extractTypeArgs(expected);
@@ -12937,6 +13615,38 @@ private:
             if (!s.empty()) filtered.push_back(std::move(s));
         }
         return filtered;
+    }
+
+
+    // ---------- Point<T> helpers ----------
+    // Point is the class from Code/point, not a global built-in.  A qualified
+    // `vox_mod_Code_point::Point<...>` (produced by normal import resolution) is
+    // always Point; a bare `Point<...>` is only accepted when the module was
+    // actually imported into the current scope.
+    bool isPointUnqualifiedImported() const {
+        auto it = _fromImportedNames.find("Point");
+        if (it != _fromImportedNames.end() && it->second.count("vox_mod_Code_point") > 0) return true;
+        return _importAllNs.count("vox_mod_Code_point") > 0;
+    }
+    bool isPointModuleImported() const {
+        if (_moduleKey == "vox_mod_Code_point") return true;
+        return _importedModules.count("vox_mod_Code_point") > 0
+            || isPointUnqualifiedImported();
+    }
+    bool isPointTypeName(const std::string& raw) const {
+        std::string t = raw;
+        while (!t.empty() && (t.back() == '?' || t.back() == '&')) t.pop_back();
+        auto lt = t.find('<');
+        if (lt == std::string::npos) return false;
+        std::string base = t.substr(0, lt);
+        while (!base.empty() && (base.front() == ' ' || base.front() == '\t')) base.erase(base.begin());
+        while (!base.empty() && (base.back() == ' ' || base.back() == '\t')) base.pop_back();
+        if (base == "vox_mod_Code_point::Point") return true;
+        return base == "Point" && isPointUnqualifiedImported();
+    }
+    static std::string pointElementType(const std::string& raw){
+        auto args = extractTypeArgs(raw);
+        return args.size() == 1 ? args[0] : std::string();
     }
 
     // ??ListLiteralNode ?
@@ -13401,7 +14111,8 @@ private:
                     std::size_t n = std::min(call.args.size(), cand->size());
                     for (std::size_t i = 0; i < n; ++i) {
                         bool declRef = (*cand)[i].isRef;
-                        bool argRef = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr;
+                        bool argRef = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr
+                                    && !isPointTypeName((*cand)[i].type);
                         if (declRef != argRef) { ok = false; break; }
                     }
                     if (ok) shapeOk.push_back(cand);
@@ -13417,7 +14128,8 @@ private:
 
             for (std::size_t i = 0; i < nRefCheck; ++i){
                 bool declRef = firstParams[i].isRef;
-                bool argRef  = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr;
+                bool argRef  = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr
+                             && !isPointTypeName(firstParams[i].type);
 
                 if (declRef && !argRef){
                     throwAtLine(EX_ARGUMENT,
@@ -13437,6 +14149,7 @@ private:
 
         // 2) ?ref 
         bool anyMatch = false;
+        const std::vector<Param>* matchedParams = nullptr;
         for (auto* cand : candidates){
             // ?variadic ?
             std::size_t varIdx = cand->size();
@@ -13450,7 +14163,8 @@ private:
             std::size_t nFixed = std::min(call.args.size(), varIdx);
             for (std::size_t i = 0; i < nFixed; ++i){
                 bool declRef = (*cand)[i].isRef;
-                bool argRef = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr;
+                bool argRef = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr
+                            && !isPointTypeName((*cand)[i].type);
 
                 if (declRef != argRef){
                     sigOk = false;
@@ -13460,7 +14174,25 @@ private:
                 std::string actual = inferExprType(call.args[i]);
                 std::string expected = (*cand)[i].type;
 
-                if (!isAssignable(actual, expected)){
+                bool compatible = isAssignable(actual, expected);
+                if (compatible && !declRef &&
+                    !integerLiteralFitsType(call.args[i], expected)) {
+                    compatible = false;
+                }
+                if (declRef) {
+                    if (auto ra = std::dynamic_pointer_cast<RefArgNode>(call.args[i])) {
+                        actual = refArgumentTargetType(ra->target);
+                    }
+                    compatible = isRefAssignable(actual, expected);
+                    // `any` -> T value conversion is allowed for a ref argument:
+                    // codegen uses a T temporary and writes the final T back into
+                    // the Any after the call.
+                    if (!compatible && actual == "any" && expected != "any" &&
+                        !expected.empty() && expected != "?") {
+                        compatible = true;
+                    }
+                }
+                if (!compatible){
                     sigOk = false;
                     break;
                 }
@@ -13475,7 +14207,11 @@ private:
                 if (vp.type != "any" && vp.type != "string"){
                     for (std::size_t i = varIdx; i < call.args.size(); ++i){
                         std::string actual = inferExprType(call.args[i]);
-                        if (isAssignable(actual, vp.type)) continue;
+                        if (isAssignable(actual, vp.type)) {
+                            if (integerLiteralFitsType(call.args[i], vp.type)) continue;
+                            sigOk = false;
+                            break;
+                        }
 
                         // ?List ?variadic
                         if (cand->size() == 1 && varIdx == 0 && call.args.size() == 1 &&
@@ -13490,11 +14226,41 @@ private:
             }
 
             if (sigOk){
+                // A `ref lvalue` argument for a Point<T> parameter is an address expression, not a ref parameter.
+                std::size_t nPointArgs = std::min(call.args.size(), cand->size());
+                for (std::size_t i = 0; i < nPointArgs; ++i) {
+                    if (!isPointTypeName((*cand)[i].type)) continue;
+                    if (auto r = std::dynamic_pointer_cast<RefArgNode>(call.args[i])) {
+                        r->isCallArgument = false;
+                    }
+                }
                 anyMatch = true;
+                matchedParams = cand;
                 break;
             }
         }
-        if (anyMatch) return;
+        if (anyMatch) {
+            if (matchedParams) {
+                call.anyRefConvertTypes.assign(call.args.size(), "");
+                for (std::size_t i = 0; i < call.args.size(); ++i) {
+                    if (i >= matchedParams->size()) break;
+                    const Param& p = (*matchedParams)[i];
+                    if (p.isRef) {
+                        if (auto ra = std::dynamic_pointer_cast<RefArgNode>(call.args[i])) {
+                            std::string actual = refArgumentTargetType(ra->target);
+                            if (actual == "any" && p.type != "any" &&
+                                !p.type.empty() && p.type != "?") {
+                                call.anyRefConvertTypes[i] = p.type;
+                            }
+                        }
+                        continue;
+                    }
+                    if (p.isVariadic) continue;
+                    wrapSharedOwnedNewConversion(call.args[i], p.type, call.line);
+                }
+            }
+            return;
+        }
 
         // 3) ?
         const std::vector<Param>& params = *candidates[0];
@@ -13505,7 +14271,8 @@ private:
         // ?ref ?
         for (std::size_t i = 0; i < n; ++i){
             bool declRef = params[i].isRef;
-            bool argRef  = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr;
+            bool argRef  = std::dynamic_pointer_cast<RefArgNode>(call.args[i]) != nullptr
+                         && !isPointTypeName(params[i].type);
             if (declRef && !argRef){
                 throwAtLine(EX_ARGUMENT,
                     "'" + shortName + "' argument " + std::to_string(i + 1)
@@ -13524,7 +14291,30 @@ private:
         for (std::size_t i = 0; i < n; ++i){
             std::string actual   = inferExprType(call.args[i]);
             std::string expected = params[i].type;
-            if (!isAssignable(actual, expected)){
+            bool compatible = isAssignable(actual, expected);
+            if (!params[i].isRef && compatible) {
+                int64_t literalValue = 0;
+                std::string range = integerTypeRangeText(expected);
+                if (!range.empty() &&
+                    integerLiteralValue(call.args[i], literalValue) &&
+                    !integerLiteralFitsType(call.args[i], expected)) {
+                    auto [argCol, argLen] = argumentSpan(i);
+                    throwAtPos(EX_ARGUMENT,
+                        "integer literal " + std::to_string(literalValue) +
+                        " does not fit in '" + displayDiagnosticType(expected) +
+                        "' for argument " + std::to_string(i + 1) + " ('" +
+                        params[i].name + "') of '" + shortName +
+                        "' (valid range " + range + "). Use a wider type such as 'int64' ^^",
+                        call.line, argCol, argLen);
+                }
+            }
+            if (params[i].isRef){
+                if (auto ra = std::dynamic_pointer_cast<RefArgNode>(call.args[i])) {
+                    actual = refArgumentTargetType(ra->target);
+                }
+                compatible = isRefAssignable(actual, expected);
+            }
+            if (!compatible){
                 // ??vox_mod_ ?
                 //   actual ?`::`?`.`
                 //   ?displayTypeName ?
@@ -13661,7 +14451,9 @@ private:
                 "List", "FinalList", "Dict", "FinalDict",
                 "Tuple", "tuple", "Set", "Reactive", "Task"
             };
-            if (!kGenericBase.count(base)) return false;
+            if (base == "Point") {
+                if (!isPointTypeName(t)) return false;
+            } else if (!kGenericBase.count(base)) return false;
 
             std::string inner = t.substr(lt + 1);
             if (!inner.empty() && inner.back() == '>') inner.pop_back();
@@ -13689,7 +14481,7 @@ private:
         };
         static const std::set<std::string> kBare = {
             "List", "FinalList", "Dict", "FinalDict",
-            "Tuple", "tuple", "Set", "Reactive", "Task"
+            "Tuple", "tuple", "Set", "Reactive", "Task", "VoxObject"
         };
 
         std::string s = t;
@@ -13742,32 +14534,6 @@ private:
 
         std::string args = target.substr(targetLt + 1, target.size() - targetLt - 2);
         nn.className = nnBase + "<" + args + ">";
-    }
-
-    // ---- isHasAttr(obj, "name") ----
-    bool classHasPublicMember(const std::string& rawType, const std::string& attr) const {
-        std::string t = rawType;
-        while (!t.empty() && (t.back() == '?' || t.back() == '&' || t.back() == ' ')) t.pop_back();
-        if (t.rfind("weak ", 0) == 0) t = t.substr(5);
-        auto lt = t.find('<');
-        if (lt != std::string::npos) t = t.substr(0, lt);
-        std::string cls = t;
-        auto p = cls.rfind("::");
-        if (p != std::string::npos) cls = cls.substr(p + 2);
-        auto it = _classPublicMembers.find(cls);
-        return it != _classPublicMembers.end() && it->second.count(attr) > 0;
-    }
-
-    void resolveHasAttrNodes(const AstNodePtr& node) {
-        if (!node) return;
-        if (auto h = std::dynamic_pointer_cast<HasAttrNode>(node)){
-            if (!h->resolved){
-                std::string objType = inferTypeExpr(h->object);
-                h->value = classHasPublicMember(objType, h->attr);
-                h->resolved = true;
-            }
-        }
-        for (const auto& c : getChildren(node)) resolveHasAttrNodes(c);
     }
 
     // ---- private ?public API ?----
@@ -13858,6 +14624,10 @@ private:
         }
 
         // 2) ?/ from ?
+        auto importedAway = [](const NamespaceNode& ns, const std::string& name){
+            return std::find(ns.renamedImportNames.begin(), ns.renamedImportNames.end(), name)
+                   != ns.renamedImportNames.end();
+        };
         for (const auto& stmt : program->statements){
             auto ns = std::dynamic_pointer_cast<NamespaceNode>(stmt);
             if (!ns) continue;
@@ -13866,10 +14636,12 @@ private:
             if (ns->importAll){
                 for (const auto& sub : ns->statements){
                     if (std::dynamic_pointer_cast<NamespaceNode>(sub)) continue;
-                    for (const auto& n : sub->publicExportedNames()) add(n, s);
+                    for (const auto& n : sub->publicExportedNames())
+                        if (!importedAway(*ns, n)) add(n, s);
                 }
             }
-            for (const auto& n : ns->importNames) add(n, s);
+            for (const auto& n : ns->importNames)
+                if (!importedAway(*ns, n)) add(n, s);
         }
     }
 
@@ -14048,6 +14820,13 @@ private:
                 {"join",       {1, 1}},
                 {"at",         {1, 1}},
                 {"slice",      {0, 3}},
+                {"extend",     {1, 1}},
+                {"any",        {0, 1}},
+                {"all",        {0, 1}},
+                {"each",       {1, 1}},
+                {"map",        {1, 1}},
+                {"swap",       {1, 2}},
+                {"pop",        {0, 1}},
             }},
             {"Dict", {
                 {"add",        {2, 2}},
@@ -14065,6 +14844,10 @@ private:
             {"any", {
                 {"toString",   {0, 0}},
                 {"typeName",   {0, 0}},
+                {"read",       {1, 1}},
+                {"write",      {2, 2}},
+                {"call",       {1, -1}},
+                {"destroy",    {0, 0}},
                 {"isNull",     {0, 0}},
                 {"truthy",     {0, 0}},
                 // String y ?
@@ -14889,6 +15672,59 @@ private:
             return;
         }
 
+        if (auto n = std::dynamic_pointer_cast<RefArgNode>(node)){
+            auto markListTarget = [&]() {
+                if (auto ix = std::dynamic_pointer_cast<IndexNode>(n->target)) {
+                    std::string objectType = inferExprType(ix->object);
+                    if (objectType.rfind("List<", 0) == 0) {
+                        n->listIndexTarget = true;
+                        n->listObject = ix->object;
+                        n->listIndex = ix->index;
+                    }
+                }
+            };
+            if (n->isCallArgument) {
+                typeCheckExpr(n->target);
+                markListTarget();
+                return;
+            }
+            if (!isPointModuleImported()) {
+                throwAtPos(EX_NAME,
+                    "'ref' address-of expression requires the Point class from Code/point. "
+                    "Import it with 'from Code/point using Point' (or 'using Code.point.*')",
+                    n->srcLine > 0 ? n->srcLine : 1,
+                    n->srcCol >= 0 ? n->srcCol : 0,
+                    n->srcLen > 0 ? n->srcLen : 3);
+            }
+            if (auto v = std::dynamic_pointer_cast<VariableNode>(n->target)){
+                v->isAddressTarget = true;
+            } else if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->target)){
+                m->isAddressTarget = true;
+            }
+            // Taking a mutable pointer to const storage is not allowed.
+            int targetLine = 0;
+            if (auto v = std::dynamic_pointer_cast<VariableNode>(n->target)) targetLine = v->line;
+            else if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->target)) targetLine = m->line;
+            else if (auto ix = std::dynamic_pointer_cast<IndexNode>(n->target)) targetLine = ix->line;
+            checkConstTarget(n->target, targetLine);
+            typeCheckExpr(n->target);
+            markListTarget();
+            return;
+        }
+
+        if (auto h = std::dynamic_pointer_cast<HasAttrNode>(node)){
+            typeCheckExpr(h->object);
+            typeCheckExpr(h->attrExpr);
+            const std::string attrType = inferExprType(h->attrExpr);
+            if (!attrType.empty() && attrType != "?" && attrType != "any" && attrType != "string"){
+                throwAtPos(EX_TYPE,
+                    "'isHasAttr' attribute name must be a string, not '"
+                    + displayTypeName(attrType) + "'",
+                    h->line, h->col, 9);
+            }
+            return;
+        }
+
         if (auto n = std::dynamic_pointer_cast<AwaitNode>(node)){
             typeCheckExpr(n->expr);
 
@@ -15120,7 +15956,7 @@ private:
                     }
                 }
 
-                if (!lhsType.empty() && lhsType != "?" && lhsType != "any" && p.value){
+                if (!lhsType.empty() && lhsType != "?" && lhsType != "any" && lhsType != "VoxObject" && p.value){
                     bool isEmptyLiteral = false;
                     if (auto dl = std::dynamic_pointer_cast<DictLiteralNode>(p.value)){
                         if (dl->keys.empty()) isEmptyLiteral = true;
@@ -15406,8 +16242,9 @@ private:
                 VarAccessBinding accBinding;
                 if (lookupAccessorBinding(nm, accBinding) && accBinding.spec) {
                     const auto& sp = accBinding.spec;
-                    const bool isRaw = _activeAccessorSpec && sp == _activeAccessorSpec &&
-                                       _activeAccessorVar == nm && !_activeAccessorVar.empty();
+                    const bool isRaw = (v->isAddressTarget) ||
+                                       (_activeAccessorSpec && sp == _activeAccessorSpec &&
+                                       _activeAccessorVar == nm && !_activeAccessorVar.empty());
                     if (isRaw) {
                         v->accessorRaw = true;
                     } else if (v->isAssignmentTarget) {
@@ -15460,6 +16297,50 @@ private:
                         arg = std::make_shared<SelfSharedNode>(true);
                 }
             }
+            // Mark direct `ref` arguments; any other `ref expr` is a Point address expression.
+            for (auto& arg : n->args) {
+                if (auto r = std::dynamic_pointer_cast<RefArgNode>(arg)) r->isCallArgument = true;
+                else if (auto na = std::dynamic_pointer_cast<NamedArgNode>(arg)) {
+                    if (auto r = std::dynamic_pointer_cast<RefArgNode>(na->value)) r->isCallArgument = true;
+                }
+            }
+
+            // Point<T> built-in methods (mapped to inline vox::Point<T>).
+            if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)) {
+                std::string recvType = inferExprType(m->object);
+                if (isPointTypeName(recvType)) {
+                    typeCheckExpr(m->object);
+                    for (const auto& a : n->args) typeCheckExpr(a);
+                    std::string elemType = pointElementType(recvType);
+                    const std::string shown = displayTypeName(recvType);
+                    auto arityError = [&](const std::string& expect) {
+                        throwAtPos(EX_ARGUMENT,
+                            "'" + shown + "." + m->member + "()' expects " + expect
+                            + " argument(s), but " + std::to_string(n->args.size()) + " given",
+                            n->line, m->col, (int)m->member.size());
+                    };
+                    if (m->member == "get" || m->member == "getAddress" || m->member == "isNull") {
+                        if (!n->args.empty()) arityError("0");
+                        return;
+                    }
+                    if (m->member == "set") {
+                        if (n->args.size() != 1) arityError("1");
+                        std::string actual = inferExprType(n->args[0]);
+                        if (actual != "?" && actual != "any" &&
+                            !typeCompatible(actual, elemType)) {
+                            throwAtPos(EX_TYPE,
+                                "Point<" + elemType + ">.set() expects a value of type '" + elemType
+                                + "', not '" + displayTypeName(actual) + "'",
+                                n->line, m->col, (int)m->member.size());
+                        }
+                        return;
+                    }
+                    throwAtPos(EX_NAME,
+                        "'" + shown + "' has no method named '" + m->member + "'",
+                        m->line, m->col, (int)m->member.size());
+                }
+            }
+
             // ?SS?async Task ?then / get / ready ?
             if (auto m = std::dynamic_pointer_cast<MemberAccessNode>(n->callee)) {
                 if (m->member == "then" || m->member == "get" || m->member == "ready") {
@@ -15767,10 +16648,19 @@ private:
                                     n->line);
                             }
                         }
-                    } else if (!_knownClasses.count(varType)) {
-                        throwAtLine(EX_TYPE, 
-                              "cannot call variable '" + v->name + "' of non-function type '" + varType + "'  ||~^_^~||", 
-                              n->line);
+                    } else {
+                        std::string callCls = lastTypeSegment(varType);
+                        while (!callCls.empty() && (callCls.back() == '?' || callCls.back() == '&'))
+                            callCls.pop_back();
+                        auto callDot = callCls.rfind('.');
+                        if (callDot != std::string::npos) callCls = callCls.substr(callDot + 1);
+                        if (_knownClasses.count(callCls)) {
+                            checkClassCallInvocation(*n, *v, varType);
+                        } else if (!_knownClasses.count(varType)) {
+                            throwAtLine(EX_TYPE, 
+                                  "cannot call variable '" + v->name + "' of non-function type '" + varType + "'  ||~^_^~||", 
+                                  n->line);
+                        }
                     }
                 }
             }
@@ -15889,6 +16779,29 @@ private:
                 typeCheckExpr(m, /*asCallee=*/true);
             } else {
                 typeCheckExpr(n->callee);
+            }
+
+            // A literal / value expression is not callable unless it is a
+            // function-typed value, an `any` dynamic call, or class-like
+            // (instance `_call_`). Reject e.g. `"123"(10)` in Vox rather than
+            // emitting C++ `"123"(10)` which g++ reports as a C++ error.
+            if (!std::dynamic_pointer_cast<MemberAccessNode>(n->callee) &&
+                !std::dynamic_pointer_cast<VariableNode>(n->callee)) {
+                std::string calleeType = inferExprType(n->callee);
+                std::string shortCalleeClass = magicShortClass(calleeType);
+                bool isFunctionValue = calleeType.find('(') != std::string::npos;
+                bool isDynamicCall = calleeType.empty() || calleeType == "?" ||
+                                     calleeType == "any";
+                bool isClassLike = !shortCalleeClass.empty() &&
+                    (_knownClasses.count(shortCalleeClass) > 0 ||
+                     _knownInterfaces.count(shortCalleeClass) > 0);
+                if (!isFunctionValue && !isDynamicCall && !isClassLike) {
+                    int cc = (n->col > 0 ? n->col : 1);
+                    throwAtPos(EX_TYPE,
+                        "expression of type '" + displayTypeName(calleeType) +
+                        "' is not callable",
+                        n->line, cc, 1);
+                }
             }
 
             // ??
@@ -16025,8 +16938,9 @@ private:
                             if (normalized == "any") {
                                 throwAtLine(EX_NAME,
                                     "'any' has no method named '" + m->member + "'.\n"
-                                    "  (hint: 'any' is a type-erased container and does not know custom class methods.\n"
-                                    "   Cast it first: `Player p2 = (Player)p; p2." + m->member + "(...);` or use an interface instead)",
+                                    "  (hint: 'any' uses explicit runtime reflection; direct method syntax is checked statically.\n"
+                                    "   Call it dynamically with: p.call(\"" + m->member + "\", args...);\n"
+                                    "   Or read/write fields with p.read(\"field\") / p.write(\"field\", value); or use an interface.)",
                                     n->line);
                             } else {
                                 std::string msg = (normalized == "any")
@@ -16098,6 +17012,59 @@ private:
                 ma->isAssignmentTarget = false;
             }
             checkConstTarget(n->target, n->line);   // ?
+
+            // For class values, lower postfix x++ / x-- to the same
+            // _add_/_sub_ operators used by + / -, constructing a one-valued
+            // RHS of the same class: old = x; x = x +/- Class(1); return old.
+            std::string incType = inferExprType(n->target);
+            std::string incCls = magicShortClass(incType);
+            if (!incCls.empty() && _knownClasses.count(incCls) > 0) {
+                const std::string wantMagic = n->isDecrement ? "_sub_" : "_add_";
+                int opCol = n->col > 0 ? n->col : 1;
+                if (!classHasMagic(incCls, wantMagic.c_str())) {
+                    throwAtPos(EX_TYPE,
+                        "class '" + displayTypeName(incType) + "' does not define '" +
+                        wantMagic + "()'; cannot apply postfix '" +
+                        (n->isDecrement ? "--" : "++") + "'",
+                        n->line, opCol, 2);
+                }
+                bool canMakeOne = false;
+                if (const auto* ctors = findSignatureList(incType)) {
+                    for (const auto& sig : *ctors) {
+                        if (sig.size() == 1 && !sig[0].isVariadic &&
+                            isAssignable("int", sig[0].type)) {
+                            canMakeOne = true;
+                            break;
+                        }
+                    }
+                }
+                if (!canMakeOne) {
+                    auto nit = _classNewTargetType.find(incCls);
+                    if (nit != _classNewTargetType.end()) {
+                        for (const auto& targetType : nit->second) {
+                            if (isAssignable("int", targetType)) {
+                                canMakeOne = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!canMakeOne) {
+                    throwAtPos(EX_TYPE,
+                        "postfix '" + std::string(n->isDecrement ? "--" : "++") +
+                        "' on class '" + displayTypeName(incType) +
+                        "' requires a one-argument constructor accepting 'int'",
+                        n->line, opCol, 2);
+                }
+                if (vox_is_shared_owned(incCls)) {
+                    throwAtPos(EX_TYPE,
+                        "postfix '" + std::string(n->isDecrement ? "--" : "++") +
+                        "' on shared-owned class '" + displayTypeName(incType) +
+                        "' is not supported",
+                        n->line, opCol, 2);
+                }
+                n->classIncrementType = incType;
+            }
             return;
         }
 
@@ -16256,6 +17223,33 @@ private:
                             _fileName, getLine(n->line), n->line, n->col, 1);
                     }
                 }
+            } else if (isPointTypeName(objType)) {
+                std::string actualIndex = inferExprType(n->index);
+                if (!isIntegerType(actualIndex) && actualIndex != "?") {
+                    throwAtPos(EX_TYPE,
+                        "Point index must be an integer, not '" + displayTypeName(actualIndex) + "'",
+                        n->line, n->indexCol > 0 ? n->indexCol : n->col,
+                        n->indexLen > 0 ? n->indexLen : 1);
+                }
+            } else if (classHasMagic(objType, "_index_")) {
+                if (n->isAssignmentTarget) {
+                    // Class[i] = value is checked after RHS type is known.
+                    n->magicIndexReturnType = "?";
+                } else {
+                    std::string actualIndex = inferExprType(n->index);
+                    auto overloads = collectClassIndexOverloads(magicShortClass(objType));
+                    const MagicIndexOverload* picked =
+                        pickIndexOverload(overloads, 1, actualIndex);
+                    if (!picked) {
+                        throwAtPos(EX_TYPE,
+                            "no matching '_index_' getter for '" + displayTypeName(objType) +
+                            "' with index type '" + displayTypeName(actualIndex) + "'",
+                            n->line, n->indexCol > 0 ? n->indexCol : n->col,
+                            n->indexLen > 0 ? n->indexLen : 1);
+                    }
+                    n->magicIndexReturnType = picked->second;
+                    n->magicIndexParamType = picked->first[0].type;
+                }
             } else if (objType.rfind("List<", 0) == 0 || objType.rfind("FinalList<", 0) == 0) {
                 std::string actualIndex = inferExprType(n->index);
                 if (!isIntegerType(actualIndex) && actualIndex != "?") {
@@ -16288,6 +17282,12 @@ private:
 
         // new?+ ?
         if (auto n = std::dynamic_pointer_cast<NewNode>(node)){
+            for (auto& arg : n->args) {
+                if (auto r = std::dynamic_pointer_cast<RefArgNode>(arg)) r->isCallArgument = true;
+                else if (auto na = std::dynamic_pointer_cast<NamedArgNode>(arg)) {
+                    if (auto r = std::dynamic_pointer_cast<RefArgNode>(na->value)) r->isCallArgument = true;
+                }
+            }
             for (const auto& a : n->args) typeCheckExpr(a);
             checkNewClassExists(*n);
             checkNewArgCount(*n);
@@ -16320,9 +17320,10 @@ private:
                     lookupClassAccessorBinding(accType, n->member, accBinding) && accBinding.spec &&
                     (!n->namespaceAccess || accBinding.isStatic)) {
                     const auto& sp = accBinding.spec;
-                    const bool isRaw = _activeAccessorSpec && sp == _activeAccessorSpec &&
+                    const bool isRaw = n->isAddressTarget ||
+                                       (_activeAccessorSpec && sp == _activeAccessorSpec &&
                                        _activeAccessorIsField && _activeAccessorVar == n->member &&
-                                       std::dynamic_pointer_cast<SelfNode>(n->object);
+                                       std::dynamic_pointer_cast<SelfNode>(n->object));
                     if (isRaw) {
                         n->accessorRaw = true;
                     } else if (n->isAssignmentTarget) {
@@ -17082,7 +18083,8 @@ private:
                             typeToCheck == "float" || typeToCheck == "double" ||
                             typeToCheck == "int8" || typeToCheck == "int16" || typeToCheck == "int32" || typeToCheck == "int64" ||
                             typeToCheck == "uint8" || typeToCheck == "uint16" || typeToCheck == "uint32" || typeToCheck == "uint64" ||
-                            typeToCheck == "byte" || typeToCheck == "List" || typeToCheck == "Dict" || 
+                            typeToCheck == "byte" || typeToCheck == "List" || typeToCheck == "Dict" ||
+                            typeToCheck == "VoxObject" ||
                             typeToCheck == "FinalList" || typeToCheck == "FinalDict" || typeToCheck == "Exception" ||
                             typeToCheck == "tuple" || typeToCheck == "Reactive" ||
                             typeToCheck.empty() || typeToCheck == "?");
@@ -17234,7 +18236,8 @@ private:
                         std::string t = n->typeName;
                         if (t != "any" && (t.empty() || t.back() != '?')) {
                             //  any?
-                            bool isClass = _knownClasses.count(t) > 0 || _knownInterfaces.count(t) > 0;
+                            bool isClass = _knownClasses.count(t) > 0 || _knownInterfaces.count(t) > 0
+                                        || isPointTypeName(t);
                             if (!isClass) {
                                 throwAtLine(EX_TYPE, 
                                       "cannot assign 'null' to non-nullable primitive type '" + t 
@@ -18147,6 +19150,7 @@ private:
                       + displayTypeName(_semCurrentReturnType) + "', got '" + displayTypeName(actual) + "'",
                       _fileName, lineStr, n->line, exprCol, exprLen, "type mismatch");
             }
+            wrapSharedOwnedNewConversion(n->expression, _semCurrentReturnType, n->line);
             return;
         }
 
@@ -18239,6 +19243,7 @@ private:
             } else if (n->target){
                 lhsType = computeAssignTargetType(n->target);
             }
+            n->assignTypeName = lhsType;
 
             // Variable/field accessor checks for this assignment.
             if (!n->name.empty()) {
@@ -18292,12 +19297,57 @@ private:
             if (n->value){
                 if (!lhsType.empty() &&
                     lhsType != "?" &&
-                    lhsType != "any"){
+                    lhsType != "any" &&
+                    lhsType != "VoxObject"){
                     propagateListLiteralType(n->value, lhsType);
                     propagateNullType(n->value, lhsType);
                 }
 
                 typeCheckExpr(n->value);
+            }
+
+            // Class[i] = value must use a two-parameter `_index_(index, value)`.
+            if (n->value) {
+                if (auto ix = std::dynamic_pointer_cast<IndexNode>(n->target)) {
+                    std::string objType = inferExprType(ix->object);
+                    if (classHasMagic(objType, "_index_")) {
+                        int ic = ix->indexCol > 0 ? ix->indexCol : ix->col;
+                        int il = ix->indexLen > 0 ? ix->indexLen : 1;
+                        if (n->isCompound) {
+                            throwAtPos(EX_TYPE,
+                                "compound assignment through custom '_index_' is not supported",
+                                ix->line, ic, il);
+                        }
+                        auto overloads = collectClassIndexOverloads(magicShortClass(objType));
+                        bool hasSetter = false;
+                        for (const auto& ov : overloads) {
+                            if (ov.first.size() == 2) { hasSetter = true; break; }
+                        }
+                        if (!hasSetter) {
+                            throwAtPos(EX_TYPE,
+                                "class '" + displayTypeName(objType) +
+                                "' has no two-parameter '_index_' setter; cannot assign through an index",
+                                ix->line, ic, il);
+                        }
+                        std::string idxType = inferExprType(ix->index);
+                        std::string valType = inferExprType(n->value);
+                        const MagicIndexOverload* matched =
+                            pickIndexOverload(overloads, 2, idxType, &valType);
+                        if (!matched) {
+                            throwAtPos(EX_TYPE,
+                                "no matching '_index_' setter for '" + displayTypeName(objType) +
+                                "' with index type '" + displayTypeName(idxType) +
+                                "' and value type '" + displayTypeName(valType) + "'",
+                                ix->line, ic, il);
+                        }
+                        ix->magicIndexSetter = true;
+                        ix->magicIndexReturnType = matched->second.empty() ? "?" : matched->second;
+                        ix->magicIndexParamType = matched->first[0].type;
+                        ix->magicIndexValueType = matched->first[1].type;
+                        lhsType = matched->first[1].type;
+                        n->assignTypeName = lhsType;
+                    }
+                }
             }
 
             checkConstTarget(n->target, n->line);
@@ -18333,7 +19383,8 @@ private:
                                t.rfind("List<", 0) == 0 ||
                                t.rfind("Dict<", 0) == 0 ||
                                t.rfind("Task<", 0) == 0 ||
-                               t.rfind("Reactive<", 0) == 0;
+                               t.rfind("Reactive<", 0) == 0 ||
+                               isPointTypeName(t);
 
                 if (!isClass && !t.empty() && t.back() != '?' && t != "any" && t != "?") {
                     throwAtLine(EX_TYPE, 
@@ -18355,12 +19406,12 @@ private:
                 }
             }
 
-            if (!lhsType.empty() && lhsType != "?" && lhsType != "any" && n->value){
+            if (!lhsType.empty() && lhsType != "?" && lhsType != "any" && lhsType != "VoxObject" && n->value){
                 propagateListLiteralType(n->value, lhsType);
                 propagateNullType(n->value, lhsType);
             }
 
-            if (!lhsType.empty() && lhsType != "?" && n->value){
+            if (!lhsType.empty() && lhsType != "?" && lhsType != "any" && lhsType != "VoxObject" && n->value){
                 bool isEmptyLiteral = false;
 
                 if (auto dl = std::dynamic_pointer_cast<DictLiteralNode>(n->value)){
@@ -18373,11 +19424,22 @@ private:
                 if (!isEmptyLiteral){
                     std::string actual = inferExprType(n->value);
 
-                    if (lhsType == "char" && actual == "string"){
-                        n->value = std::make_shared<CastNode>("char", n->value, nullptr, n->line);
-                    }
+                    if (isPointTypeName(lhsType) && n->isCompound) {
+                        bool offsetOk = (n->compoundOp == "+=" || n->compoundOp == "-=")
+                                     && isIntegerType(actual);
+                        if (!offsetOk) {
+                            throwAtPos(EX_TYPE,
+                                "Point arithmetic only supports '+=' or '-=' with an integer offset, got '"
+                                + displayTypeName(actual) + "'",
+                                n->line, n->col, 1);
+                        }
+                    } else {
+                        if (lhsType == "char" && actual == "string"){
+                            n->value = std::make_shared<CastNode>("char", n->value, nullptr, n->line);
+                        }
 
-                    checkExprAssignable(n->value, lhsType, n->line);
+                        checkExprAssignable(n->value, lhsType, n->line);
+                    }
                 }
             }
 
@@ -18386,7 +19448,7 @@ private:
             }
 
             // ??any ?toC() ?
-            if (lhsType == "any"){
+            if (lhsType == "any" || lhsType == "VoxObject"){
                 n->isAnyTarget = true;
             }
 
@@ -18453,7 +19515,7 @@ private:
                 // ? ?vs RHS ?
                 std::string lhsType = computeAssignTargetType(p.target);
                 if (!lhsType.empty() && lhsType != "?" &&
-                    lhsType != "any" && p.value){
+                    lhsType != "any" && lhsType != "VoxObject" && p.value){
                     bool isEmptyLiteral = false;
 
                     if (auto dl = std::dynamic_pointer_cast<DictLiteralNode>(p.value)){
@@ -18595,6 +19657,9 @@ private:
                 if (m.params.size() != 1){
                     throwAtLine(EX_TYPE, cls.name + "._new_() must take exactly 1 parameter", m.line);
                 }
+                if (m.params[0].isVariadic){
+                    throwAtLine(EX_TYPE, cls.name + "._new_() parameter cannot be variadic", m.line);
+                }
                 // ?117?void
                 if (!m.returnType.empty() && m.returnType != "void"){
                     throwAtLine(EX_TYPE,
@@ -18634,17 +19699,24 @@ private:
                 }
             }
             else if (m.name == "_index_"){
-                if (m.params.size() != 1){
-                    throwAtLine(EX_TYPE, cls.name + "._index_() must take exactly 1 parameter", m.line);
-                }
-                if (m.params[0].type != "int" && lastTypeSegment(m.params[0].type) != "int"){
+                if (m.params.size() != 1 && m.params.size() != 2){
                     throwAtLine(EX_TYPE,
-                        cls.name + "._index_() parameter must be 'int', got '" +
-                        m.params[0].type + "'", m.line);
+                        cls.name + "._index_() must take 1 parameter (index getter) or 2 parameters (index, value setter)",
+                        m.line);
                 }
-                if (m.returnType.empty() || m.returnType == "void"){
-                    throwAtLine(EX_TYPE, cls.name + "._index_() must return a value", m.line);
+                for (const auto& p : m.params) {
+                    if (p.isVariadic){
+                        throwAtLine(EX_TYPE, cls.name + "._index_() parameters cannot be variadic", m.line);
+                    }
+                    if (p.defaultValue){
+                        throwAtLine(EX_TYPE, cls.name + "._index_() parameters cannot have default values", m.line);
+                    }
                 }
+                if (m.params.size() == 1 &&
+                    (m.returnType.empty() || m.returnType == "void")){
+                    throwAtLine(EX_TYPE, cls.name + "._index_() getter must return a value", m.line);
+                }
+                _classIndexOverloads[cls.name].push_back({m.params, m.returnType});
             }
             else if (m.name == "_call_"){
                 if (m.returnType.empty() || m.returnType == "void"){
@@ -18696,11 +19768,46 @@ private:
                     throwAtLine(EX_TYPE, cls.name + "._string_() must return 'string', got '" + m.returnType + "'", m.line);
                 }
             }
+            else if (m.name == "_begin_"){
+                if (!m.params.empty()){
+                    throwAtLine(EX_TYPE, cls.name + "._begin_() must take 0 parameters", m.line);
+                }
+                if (m.returnType.empty() || m.returnType == "void"){
+                    throwAtLine(EX_TYPE, cls.name + "._begin_() must return an iterator value", m.line);
+                }
+            }
+            else if (m.name == "_done_"){
+                if (!m.params.empty()){
+                    throwAtLine(EX_TYPE, cls.name + "._done_() must take 0 parameters", m.line);
+                }
+                if (m.returnType != "bool"){
+                    throwAtLine(EX_TYPE, cls.name + "._done_() must return 'bool', got '" + m.returnType + "'", m.line);
+                }
+            }
+            else if (m.name == "_current_"){
+                if (!m.params.empty()){
+                    throwAtLine(EX_TYPE, cls.name + "._current_() must take 0 parameters", m.line);
+                }
+                if (m.returnType.empty() || m.returnType == "void"){
+                    throwAtLine(EX_TYPE, cls.name + "._current_() must return a value", m.line);
+                }
+            }
+            else if (m.name == "_next_"){
+                if (!m.params.empty()){
+                    throwAtLine(EX_TYPE, cls.name + "._next_() must take 0 parameters", m.line);
+                }
+                if (!m.returnType.empty() && m.returnType != "void"){
+                    throwAtLine(EX_TYPE, cls.name + "._next_() must return 'void', got '" + m.returnType + "'", m.line);
+                }
+            }
             else if (m.name == "_eq_" || m.name == "_ne_" ||
                      m.name == "_lt_" || m.name == "_le_" ||
                      m.name == "_gt_" || m.name == "_ge_"){
                 if (m.params.size() != 1){
                     throwAtLine(EX_TYPE, cls.name + "." + m.name + "() must take exactly 1 parameter", m.line);
+                }
+                if (m.params[0].isVariadic){
+                    throwAtLine(EX_TYPE, cls.name + "." + m.name + "() parameter cannot be variadic", m.line);
                 }
                 if (m.returnType != "bool"){
                     throwAtLine(EX_TYPE, cls.name + "." + m.name + "() must return 'bool', got '" + m.returnType + "'", m.line);
@@ -18758,6 +19865,9 @@ private:
                      m.name == "_mod_"){
                 if (m.params.size() != 1){
                     throwAtLine(EX_TYPE, cls.name + "." + m.name + "() must take exactly 1 parameter", m.line);
+                }
+                if (m.params[0].isVariadic){
+                    throwAtLine(EX_TYPE, cls.name + "." + m.name + "() parameter cannot be variadic", m.line);
                 }
                 if (m.returnType != selfName && lastTypeSegment(m.returnType) != selfName){
                     throwAtLine(EX_TYPE, cls.name + "." + m.name + "() must return '" + selfName + "', got '" + m.returnType + "'", m.line);

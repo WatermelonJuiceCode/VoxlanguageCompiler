@@ -5,7 +5,7 @@ Although Vox is oriented toward games, it is also very good at data processing! 
 It can also be used to build CLIs (using argparse, V1.3.0)!  
 Despite its high performance, the syntax is not difficult at all!  
 For details, see the `docs` folder in the repository!  
-[Click here to jump quickly to the documentation](docs/zh-cn/基础语法.md)  
+[Click here to jump quickly to the documentation](docs/zh-cn/一些语法/基础语法.md)  
 [Click here to go to the GitHub download page](https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/)  
 
 欢迎来到我的仓库！  
@@ -14,5 +14,5 @@ For details, see the `docs` folder in the repository!
 同时也完全可以做CLI（使用argparse，V1.3.0）！  
 虽然高性能，但语法完全不难！  
 详见见仓库中的`docs`文件夹！  
-[点击此处快速跳转至文档](docs/zh-cn/基础语法.md)  
+[点击此处快速跳转至文档](docs/zh-cn/一些语法/基础语法.md)  
 [点击此处进入Github下载页面](https://github.com/WatermelonJuiceCode/VoxlanguageCompiler/releases/)  

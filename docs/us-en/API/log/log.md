@@ -67,6 +67,7 @@ Lower values are more verbose. `setLevel` sets the **minimum** level that is pri
 | `log.setMaxFileSize(int64 bytes)` | Rotation threshold in bytes; `0` disables rotation |
 | `log.setMaxFileSizeMB(double mb)` | Same, expressed in megabytes |
 | `log.reset()` | Restore all defaults and close the log file |
+| `log.isFileOpen()` | Whether a log file is currently open successfully |
 
 ```vox
 log.setLevel(log.INFO);
@@ -171,5 +172,5 @@ log.toFile(new File("./app.log"), "append");
 4. **`toFile` mode is a compile-time literal** — `"append"` and `"write"` only; you cannot pass a computed string.
 5. **Rotation checks the size before writing** — a single very long line can still push a file slightly past the threshold.
 6. **`reset()` closes the file** — it also restores the level, format, timestamp flags and counters.
-7. **Concurrent logging is safe, concurrent counting is not** — writes are serialized by the background thread, but the pass / fail counters are incremented without locking.
-8. **A failed file open is silent** — if `toFile` cannot open the target (missing directory, no permission), subsequent lines are dropped without any error and nothing reaches the console; verify the path before switching.
+7. **Concurrent logging and counting are safe** — writes are serialized by the background thread, and the pass / fail counters are updated atomically, so concurrent `assert` calls do not lose counts.
+8. **A failed file open now raises** — if `toFile` cannot open the target (missing directory, no permission, etc.) it throws `IOException`, leaves the module in console mode, and `isFileOpen()` returns false instead of silently dropping logs.

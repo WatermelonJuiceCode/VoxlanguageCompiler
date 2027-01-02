@@ -146,6 +146,7 @@ math.Vector2 zero = new math.Vector2();        // (0, 0)
 | 成员 | 说明 |
 |---|---|
 | `clone()` | 复制一个向量 |
+| `getX()` / `getY()` | 读取 x / y 分量 |
 | `+` `-` `*` `/` `-x` | 对应 `_add_` / `_sub_` / `_mul_` / `_div_` / `_neg_`，都返回新向量 |
 | `a._dot_(b)` | 点积（普通方法调用，没有运算符语法） |
 | `cross(Vector2)` | 二维叉积（三维叉积的 z 分量） |
@@ -157,9 +158,7 @@ math.Vector2 zero = new math.Vector2();        // (0, 0)
 | `==` | 分量完全相等时为 `true`（`_eq_`） |
 | `toString()` | 形如 `Vector2(3, 4)` |
 
-向量是不可变的：所有运算都返回新对象，不会修改原向量。注意 `/` 的实现是“两个分量都除以另一个向量的 x”（`_div_` 直接用了 `s.x`），做逐分量除法请自己算。
-
-> `x` / `y` 是 `private` 字段，模块没有提供分量读取接口；需要取出分量时只能借助 `toString()`、`distance()` 等方法，或在自己的代码里另行保存原始数值。
+向量是不可变的：所有运算都返回新对象，不会修改原向量。`/` 是逐分量除法。分量可通过 `getX()` / `getY()` 读取；字段本身仍是 `private`。
 
 ## 10. `math.Vector3`（三维向量）
 
@@ -172,9 +171,8 @@ math.Vector3 c = p.cross(new math.Vector3(0.0, 1.0, 0.0));
 方法与 `Vector2` 基本一致（`clone`、`+ - * /`、取负、`_dot_`、`cross`、`length`、`lengthSquared`、`normalized`、`distance`、`lerp`、`==`、`toString`），区别是：
 
 - `cross` 是真正的三维叉积；
-- 没有 `rotated()`（三维旋转需要轴角或四元数，本模块未提供）。
-
-同样地，`x` / `y` / `z` 是 `private`，没有公开 getter。
+- `rotated(axis, radians)` 使用 Rodrigues 公式绕任意轴旋转；轴会自动归一化，零轴时返回原向量的副本。
+- 分量可通过 `getX()` / `getY()` / `getZ()` 读取；字段本身仍是 `private`。
 
 ## 11. `math.Matrix2`（2×2 矩阵）
 
@@ -189,14 +187,17 @@ math.Vector2 p = m.transformXY(1.0, 2.0);
 |---|---|
 | `_init_(a, b, c, d)` | 按 `a b / c d` 排列初始化 |
 | `_init_()` | 单位矩阵 |
-| `+` / `*` | 逐元素加法 / 矩阵乘法（`_add_`、`_mul_`） |
+| `+` `-` `*` | 逐元素加法 / 逐元素减法（`_sub_`）/ 矩阵乘法（`_mul_`） |
+| `scale(double s)` | 每个元素乘以标量 `s` |
+| `getA()` / `getB()` / `getC()` / `getD()` | 读取 `a b / c d` 四个元素 |
 | `det()` | 行列式 |
 | `transpose()` | 转置（新矩阵） |
 | `inverse()` | 逆矩阵；行列式为 0 时返回全零矩阵 |
+| `transform(Vector2 p)` | 变换一个 `Vector2` 点 |
 | `transformXY(x, y)` | 把点 `(x, y)` 变换成 `Vector2` |
 | `toString()` | 形如 `Matrix2[2, 0; 0, 2]` |
 
-没有减法、数乘和 `Vector2` 参数版本；`transformXY` 用标量参数正是为了绕开 `Vector2` 的 `private` 字段。
+`_sub_` 也可写作 `-`；`scale(s)`、`transform(Vector2)` 和 `transformXY(x, y)` 都可用。
 
 ## 12. `math.Random`（确定性 LCG）
 
@@ -216,7 +217,6 @@ math.Vector2 p = m.transformXY(1.0, 2.0);
 1. **精度不是标准库级**：`sin` / `cos` / `exp` / `ln` 都是级数近似，通常误差在 `1e-10` 左右；`exp` 在大参数、`ln` 在接近 0 时误差会明显变大。
 2. **定义域被“软化”**：`sqrt(-1)` 返回 0、`ln(0)` 返回 0、`pow(-1, 0.5)` 返回 0，不会抛异常；需要严格报错时请自己先检查。
 3. **同名函数要加前缀**：`min` / `max` / `abs` / `round` 等名字很常见，同时 `using` 多个模块时用 `math.min(...)` 明确调用。
-4. **向量分量不可读**：`Vector2` / `Vector3` 的字段是 `private`，设计上鼓励整向量运算。
-5. **`Vector2` 的 `/` 不是逐分量**：`_div_` 两个分量都除以另一个向量的 `x`，这是当前实现的已知行为。
+4. **向量与矩阵分量**：字段仍是 `private`；用 `getX/getY/getZ` 和矩阵的 `getA/getB/getC/getD` 读取。向量除法是逐分量的。
 6. **统计函数只吃 `List<double>`**：整数列表请先转成 `double`。
 7. **`sorted` 是 O(n²)**：大数据请用标准库排序后自己算统计量。

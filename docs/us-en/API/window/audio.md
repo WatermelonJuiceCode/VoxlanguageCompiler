@@ -249,3 +249,12 @@ Alternative: maintain a manual `currentScene` field and conditionally invoke its
 2. **Avoid repeated `start()` / `exit()`**: `ScreenGroup` sets internal `isOn` flag; repeated calls will trigger duplicate scene‑lifecycle callbacks.
 3. **Equality semantics for `remove`**: `ScreenGroup` stores scenes inside `List<Screen>`. Subclass instances compare by reference (`shared_ptr` pointer equality); base‑class instances compare by value equality. Re‑instantiating `ScreenGroup` is simpler for scene‑switch workflows.
 4. **Not thread‑safe**: all `ScreenGroup` methods must execute on main‑loop thread.
+
+
+## 7. Low-level Access (2.5.0)
+
+- `Music.getHandle()` / `Sound.getHandle()`: raw audio handle.
+- `getDuration()`, `getFrameCount()`, `getSampleRate()`, `getChannels()`: decoded length, frame count, sample rate and channel count.
+- `getVolume()`; `Sound.setVolume(int)`: volume read/write.
+- `Music.isPlaying()` / `isPaused()`; `Sound.isPlaying()`: playback state.
+- `Music.getRawSamples()` / `Sound.getRawSamples()`: snapshot of all decoded interleaved stereo `float` PCM as `List<float>`.

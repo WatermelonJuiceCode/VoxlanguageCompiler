@@ -88,6 +88,25 @@ pathlib.split("/a/b");                          // ["/", "a", "b"]
 - `split("C:/a/b")` 得到 `["/", "C:", "a", "b"]`，盘符是一个普通段。
 - `join` 的第二个参数为绝对路径时整体替换，而不是追加。
 
+### 2.3 文件系统 glob
+
+```vox
+List<string> txt = pathlib.globPaths("assets", "**/*.txt");
+pathlib.Path dir = new pathlib.Path("assets");
+List<string> md = dir.glob("docs/*.md");
+```
+
+| 函数 / 方法 | 返回 | 说明 |
+|---|---|---|
+| `globPaths(string root, string pattern)` | `List<string>` | 在 root 下查找匹配相对 glob 的条目，返回规范化 `/` 风格绝对路径 |
+| `Path.glob(string pattern)` | `List<string>` | 等价于 `globPaths(this.raw(), pattern)`，相对当前路径匹配 |
+
+- 支持段内 `*`（任意字符）、`?`（一个字节）和跨段 `**`（零个或多个目录段）。
+- 模式相对于 `root`，例如 `**/*.txt` 匹配 root 及其子目录中的 `.txt` 文件；`sub/**/*.txt` 匹配 sub 下任意深度的 txt。
+- 返回的路径已统一为 `/` 并规范化为绝对路径；条目顺序不保证，需要稳定顺序请自己复制后排序。
+- 会遍历磁盘上的普通文件和目录（`Code.system.listDirRecursive`），不是打包资源系统；目录本身也可能被匹配。
+
+## 3. `pathlib.Path` 类
 ## 3. `pathlib.Path` 类
 
 ```vox
@@ -114,6 +133,7 @@ Debug.log(p.stem());       // intro
 | `exists()` | `bool` | 磁盘上是否存在 |
 | `isFile()` | `bool` | 是否普通文件 |
 | `isDir()` | `bool` | 是否目录 |
+| `glob(string pattern)` | `List<string>` | 在本路径下按相对 glob 查找，返回规范化绝对 `/` 路径 |
 | `_string_()` | `string` | 打印或拼接时返回 `raw()` |
 
 `join` / `normalize` / `toPlatform` / `toUnix` 都返回新对象，不会改动原 `Path`。`exists()`、`isFile()`、`isDir()` 内部通过 `Code.File` 查询，所以打包进 exe 的资源也会被 `exists()` 视为存在。

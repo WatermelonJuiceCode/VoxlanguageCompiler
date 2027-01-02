@@ -1,5 +1,7 @@
 # Run and Hot Reload
 
+> Since 2.5.0 there is statement-level incremental hot reload; see [Statement-Level Hot Reload](../2.5.0+%20Updates/Statement-Level%20Hot%20Reload.md).
+
 Starting with 2.2.0, `vox run` and `vox build` have clearer responsibilities:
 
 ```text

@@ -48,6 +48,15 @@ A declaration default-constructs an empty set. `new Set()`, `new Set<>()` and `n
 | `unionWith(Set<T> other)` | `Set<T>` | Union |
 | `intersection(Set<T> other)` | `Set<T>` | Intersection |
 | `difference(Set<T> other)` | `Set<T>` | Difference |
+| `addAllFrom(Set<T> other)` | `void` | Add every element of another set in place |
+| `clone()` | `Set<T>` | Copy the set |
+| `symmetricDifference(Set<T> other)` | `Set<T>` | Symmetric difference (elements in exactly one set) |
+| `isSubsetOf(Set<T> other)` | `bool` | True when this set is a subset of other |
+| `isSupersetOf(Set<T> other)` | `bool` | True when this set contains all of other |
+| `disjoint(Set<T> other)` | `bool` | True when the sets share no elements |
+| `equals(Set<T> other)` | `bool` | True when both sets contain exactly the same elements |
+| `removeAll(Set<T> other)` | `void` | Remove all elements of other in place |
+| `retainAll(Set<T> other)` | `void` | Keep only elements that also occur in other in place |
 | `toString()` | `string` | `Set(...)` form |
 
 ## Iteration

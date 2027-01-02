@@ -37,6 +37,10 @@ Debug.log("rangeDouble = ", fresh.rangeDouble(0.0, 1.0));
 | `nextDouble()` | `double` in `[0, 1)` with 23 bits of precision |
 | `nextDoubleClosed()` | `double` in `[0, 1]`, both ends reachable |
 | `rangeDouble(double lo, double hi)` | `double` in `[lo, hi)`; returns `lo` when `hi <= lo` |
+| `chance(double probability)` | Return `true` with the given probability; `<= 0` always false, `>= 1` always true |
+| `weightedIndex(List<double> weights)` | Pick an index proportional to weight; `-1` for empty/all-zero weights, `ValueException` for negative or NaN weights |
+| `shuffledInts(List<int> values)` | Return a shuffled copy of an int list (Fisher-Yates, input unchanged) |
+| `shuffledStrings(List<string> values)` | Return a shuffled copy of a string list (Fisher-Yates, input unchanged) |
 
 ```vox
 random.Random rng = new random.Random(12345);

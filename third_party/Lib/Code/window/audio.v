@@ -17,11 +17,27 @@ extern {
 	void  vox_music_stop(int64 handle);
 	void  vox_music_set_volume(int64 handle, int volume);
 	void  vox_music_destroy(int64 handle);
+	double vox_music_get_duration(int64 handle);
+	int64  vox_music_get_frame_count(int64 handle);
+	int    vox_music_get_sample_rate(int64 handle);
+	int    vox_music_get_channels(int64 handle);
+	int    vox_music_get_volume(int64 handle);
+	bool   vox_music_is_playing(int64 handle);
+	bool   vox_music_is_paused(int64 handle);
+	List<float> vox_music_get_samples(int64 handle);
 
 	int64 vox_sound_load(string path);
 	void  vox_sound_play(int64 handle);
 	void  vox_sound_stop(int64 handle);
 	void  vox_sound_destroy(int64 handle);
+	double vox_sound_get_duration(int64 handle);
+	int64  vox_sound_get_frame_count(int64 handle);
+	int    vox_sound_get_sample_rate(int64 handle);
+	int    vox_sound_get_channels(int64 handle);
+	int    vox_sound_get_volume(int64 handle);
+	bool   vox_sound_is_playing(int64 handle);
+	List<float> vox_sound_get_samples(int64 handle);
+	void   vox_sound_set_volume(int64 handle, int volume);
 }
 
 /-
@@ -46,6 +62,33 @@ class Music {
 			raise FileNotFoundException("Cannot load audio: " + file.path());
 		}
 	}
+
+	/- Returns the raw audio handle used by the runtime bridge. -/
+	public int64 getHandle() { return self.handle; }
+
+	/- Returns the track duration in seconds. -/
+	public double getDuration() { return vox_music_get_duration(self.handle); }
+
+	/- Returns the number of decoded PCM frames. -/
+	public int64 getFrameCount() { return vox_music_get_frame_count(self.handle); }
+
+	/- Returns the decoded PCM sample rate. -/
+	public int getSampleRate() { return vox_music_get_sample_rate(self.handle); }
+
+	/- Returns the channel count (stereo = 2). -/
+	public int getChannels() { return vox_music_get_channels(self.handle); }
+
+	/- Returns the current volume as an integer from 0 to 100. -/
+	public int getVolume() { return vox_music_get_volume(self.handle); }
+
+	/- Returns true while playback is active and not paused. -/
+	public bool isPlaying() { return vox_music_is_playing(self.handle); }
+
+	/- Returns true while playback is paused. -/
+	public bool isPaused() { return vox_music_is_paused(self.handle); }
+
+	/- Returns a snapshot of all decoded interleaved stereo float samples. -/
+	public List<float> getRawSamples() { return vox_music_get_samples(self.handle); }
 
 	/-
 	Start this track, repeating forever if you ask for it.
@@ -133,6 +176,33 @@ class Sound {
 			raise FileNotFoundException("Cannot load sound: " + file.path());
 		}
 	}
+
+	/- Returns the raw audio handle used by the runtime bridge. -/
+	public int64 getHandle() { return self.handle; }
+
+	/- Returns the sound duration in seconds. -/
+	public double getDuration() { return vox_sound_get_duration(self.handle); }
+
+	/- Returns the number of decoded PCM frames. -/
+	public int64 getFrameCount() { return vox_sound_get_frame_count(self.handle); }
+
+	/- Returns the decoded PCM sample rate. -/
+	public int getSampleRate() { return vox_sound_get_sample_rate(self.handle); }
+
+	/- Returns the channel count (stereo = 2). -/
+	public int getChannels() { return vox_sound_get_channels(self.handle); }
+
+	/- Returns the current volume as an integer from 0 to 100. -/
+	public int getVolume() { return vox_sound_get_volume(self.handle); }
+
+	/- Sets the sound volume (0 to 100). -/
+	public void setVolume(int volume) { vox_sound_set_volume(self.handle, volume); }
+
+	/- Returns true while the sound is active. -/
+	public bool isPlaying() { return vox_sound_is_playing(self.handle); }
+
+	/- Returns a snapshot of all decoded interleaved stereo float samples. -/
+	public List<float> getRawSamples() { return vox_sound_get_samples(self.handle); }
 
 	/-
 	Play this sound effect.

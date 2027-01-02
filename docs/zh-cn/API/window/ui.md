@@ -683,55 +683,36 @@ if (menu.hasSelection()) {
 
 ---
 
-## 15. 公共基类 `ui.UI` 与 `ui.UIManager`
+## 18. `ui.UIManager`（控件管理器）
 
-所有 UI 组件（`Button`、`Input`、`Checkbox`、`Select`、`Label`、`ColorPicker`、`MessageBox`、`SystemMessageBox`、`ProgressBar`、`Slider`、`Switch`、`ListBox`、`Panel`、`ContextMenu`）都继承 `ui.UI`。
+当前源码**没有公共基类 `ui.UI`**。各 UI 控件是独立的类，字段和方法直接声明在各自类型里；例如只有 `Panel` 提供 `show()` / `hide()` / `setSize(w,h)` / `getWidth()` / `getHeight()` / `isVisible()`。每个控件可用的成员请以上面各节的字段 / 方法表和源码为准，不要使用不存在的 `ui.UI` 类型、`containsPoint()` 或泛用显隐方法。
 
-`UI` 提供：
-
-| 成员 | 说明 |
-|---|---|
-| `x` / `y` / `w` / `h` | 位置与尺寸 |
-| `visible` / `enabled` | 显隐与启用 |
-| `setPosition(x, y)` / `getX()` / `getY()` | 定位 |
-| `setSize(w, h)` / `getWidth()` / `getHeight()` | 尺寸 |
-| `setVisible(bool)` / `isVisible()` / `show()` / `hide()` | 显隐 |
-| `containsPoint(x, y)` | 命中测试 |
-| `draw(Window)` / `update(Window)` | 子类覆盖的绘制/更新 |
-
-`UIManager` 统一管理一组组件：
+`UIManager` 通过 `ref` 直接操作原控件，不会保存副本：
 
 ```vox
 ui.UIManager manager = new ui.UIManager();
-manager.add(new ui.Button(10, 10, 120, 40, "OK"));
-manager.add(new ui.Slider(...), new ui.Checkbox(...));
-manager.addAll(new ui.Button(...), new ui.Slider(...));
 
-manager.setPosition(0, canvas.getWidth() - 50, 10);
-manager.setVisible(0, true);
+ui.Button ok = new ui.Button(10, 10, 120, 40, "OK");
+ui.Slider slider = new ui.Slider(...);
+manager.add(ref ok);
+manager.add(ref slider);
+
 manager.draw(canvas);
 manager.update(canvas);
-
+manager.setPosition(0, canvas.getWidth() - 50, 10); // 调用 ok.setPosition(...)
 int n = manager.count();
-ui.UI item = manager.get(0);
 ```
 
 | 方法 | 说明 |
 |---|---|
-| `add(*UI)` / `addAll(*UI)` | 添加一个或多个组件 |
-| `get(index)` | 按索引取组件 |
-| `setPosition(index, x, y)` / `setVisible(index, bool)` | 修改已添加组件 |
-| `setVisibleAll(bool)` | 全部显隐 |
-| `draw(Window)` / `update(Window)` | 批量绘制/更新 |
-| `hitTest(x, y)` | 返回最上层命中的组件 |
-| `count()` / `isEmpty()` / `clear()` | 数量与清空 |
+| `add(ref Button)` / `add(ref Select)` / `add(ref Input)` / `add(ref Checkbox)` / `add(ref Label)` / `add(ref ProgressBar)` / `add(ref Slider)` / `add(ref Switch)` / `add(ref ListBox)` / `add(ref Panel)` / `add(ref ColorPicker)` / `add(ref ContextMenu)` | 添加控件；必须写 `ref`，保存原控件的引用 |
+| `draw(Window)` / `update(Window)` | 按添加顺序批量调用各控件的 `draw` / `update` |
+| `setPosition(index, x, y)` | 下标有效时调用对应控件的 `setPosition`；越界是空操作。`ContextMenu` 没有位置回调，不要依赖对它的位置修改 |
+| `count()` | 已添加控件数量 |
 
-> `add` 会保存组件副本；循环中移动组件请用 `manager.setPosition(...)`，或先声明为 `UI` 共享对象再加入。
+`UIManager` 没有 `addAll`、`get`、`setVisible`、`setVisibleAll`、`hitTest`、`isEmpty`、`clear` 或 `add(*UI)` 等方法；需要这些操作请自行维护控件列表。`UI` 的 `setVisible` / `containsPoint` 也没有实现，示例不要调用。
 
-
----
-
-## 18. `ui.FileDialog`（文件/文件夹选择器）
+## 19. `ui.FileDialog`（文件/文件夹选择器）
 
 系统原生文件或文件夹选择框，和 `ui.SystemMessageBox` 同属系统级 UI。
 

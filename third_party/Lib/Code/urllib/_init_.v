@@ -559,6 +559,113 @@ class Response {
     }
 }
 
+private int _multipartFormSeq = 0;
+
+/-
+Builds a multipart/form-data request body with text fields and binary files.
+Construct one, call addField / addFile, then pass it to postMultipart or
+postMultipartWith. The default boundary is unique per form in this process;
+pass an explicit boundary if your payload may contain it.
+构造 multipart/form-data 请求体，可添加文本字段和二进制文件；把它交给
+postMultipart 或 postMultipartWith。默认 boundary 在同一进程内递增，若载荷可能
+包含它可手动指定 boundary。
+-/
+class MultipartForm {
+    private string _boundary;
+    private string _body;
+    private int _partCount;
+
+    public void _init_() {
+        _multipartFormSeq = _multipartFormSeq + 1;
+        self._boundary = "----VoxFormBoundary" + string(_multipartFormSeq);
+        self._body = "";
+        self._partCount = 0;
+    }
+
+    public void _init_(string boundary) {
+        if (boundary.size() == 0 || boundary.find("\r") >= 0 || boundary.find("\n") >= 0) {
+            raise ValueException("urllib: multipart boundary must be non-empty and single-line");
+        }
+        self._boundary = boundary;
+        self._body = "";
+        self._partCount = 0;
+    }
+
+    private string _quoteParam(string s) {
+        string r = "";
+        int i = 0;
+        while (i < s.byteSize()) {
+            char c = (char)s.byteAt(i);
+            if (c == '\r' || c == '\n') {
+                raise ValueException("urllib: multipart parameter contains a newline");
+            }
+            if (c == '"' || c == '\\') { r = r + "\\"; }
+            r = r + string(c);
+            i = i + 1;
+        }
+        return r;
+    }
+
+    private void _appendPartHeader(string disposition) {
+        self._body = self._body + "--" + self._boundary + "\r\n"
+                   + disposition + "\r\n";
+        self._partCount = self._partCount + 1;
+    }
+
+    /-
+    Add a plain text form field.
+    添加一个普通文本表单字段。
+    -/
+    public void addField(string name, string value) {
+        if (name.size() == 0) { raise ValueException("urllib: multipart field name is empty"); }
+        self._appendPartHeader("Content-Disposition: form-data; name=\"" + self._quoteParam(name) + "\"");
+        self._body = self._body + "\r\n" + value + "\r\n";
+    }
+
+    /-
+    Add a file field from raw bytes.
+    从字节列表添加一个文件字段。
+    参数：
+     - name (string)：表单字段名
+     - fileName (string)：发送给服务器的文件名
+     - data (List<int>)：文件字节
+     - contentType (string)：MIME 类型，默认 application/octet-stream
+    -/
+    public void addFile(string name, string fileName, List<int> data,
+                        string contentType="application/octet-stream") {
+        if (name.size() == 0) { raise ValueException("urllib: multipart file field name is empty"); }
+        if (contentType.find("\r") >= 0 || contentType.find("\n") >= 0) {
+            raise ValueException("urllib: multipart content type contains a newline");
+        }
+        self._appendPartHeader("Content-Disposition: form-data; name=\""
+            + self._quoteParam(name) + "\"; filename=\"" + self._quoteParam(fileName) + "\"\r\nContent-Type: " + contentType);
+        string bytes = "";
+        foreach (int b; b in data) {
+            bytes = bytes + string(char(b & 0xFF));
+        }
+        self._body = self._body + "\r\n" + bytes + "\r\n";
+    }
+
+    /-
+    The complete multipart body including the closing boundary.
+    返回包含结束 boundary 的完整 multipart body。
+    -/
+    public string body() {
+        return self._body + "--" + self._boundary + "--\r\n";
+    }
+
+    /-
+    The Content-Type header value including the boundary parameter.
+    返回包含 boundary 的 Content-Type 值。
+    -/
+    public string contentType() {
+        return "multipart/form-data; boundary=" + self._boundary;
+    }
+
+    public string boundary() { return self._boundary; }
+    public int partCount() { return self._partCount; }
+}
+
 // =================================================================
 // 全局配置
 // =================================================================
@@ -828,6 +935,29 @@ Returns:
 -/
 Response postWith(string url, string body, Dict<string, string> headers) {
     return new Response(vox_http_post_with_headers(url, body, headers));
+}
+
+/-
+Send a multipart/form-data POST using a MultipartForm.
+用 MultipartForm 发送 multipart/form-data POST。
+-/
+Response postMultipart(string url, MultipartForm form) {
+    Dict<string, string> h = {};
+    h.add("Content-Type", form.contentType());
+    return postWith(url, form.body(), h);
+}
+
+/-
+Send a multipart/form-data POST with extra headers.
+用 MultipartForm 发送 multipart/form-data POST，并可附加其他请求头。
+-/
+Response postMultipartWith(string url, MultipartForm form, Dict<string, string> headers) {
+    Dict<string, string> h = {};
+    foreach (string k; k in headers) {
+        h.add(k, headers[k]);
+    }
+    h.add("Content-Type", form.contentType());
+    return postWith(url, form.body(), h);
 }
 
 // =================================================================

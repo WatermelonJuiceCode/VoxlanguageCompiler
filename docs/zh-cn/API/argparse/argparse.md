@@ -139,6 +139,27 @@ FinalList<string> files = args.getList("file");
 
 解析器从第二个字符开始逐个识别短选项；遇到需要值的选项时，把该 token 剩余部分当作它的值。因此 `-cv` 在 `-c` 需要值时会变成 `-c v`，而不是 `-c -v`。以 `-` 开头且第二个字符是数字的 token（如 `-5`）不会被当作选项。单独的 `--` 表示后面的 token 都按位置参数处理，适合传入以 `-` 开头的文件名。
 
+### 4.5 互斥组
+
+```vox
+p.addFlag("--json", "", "JSON output");
+p.addFlag("--yaml", "", "YAML output");
+p.addFlag("--text", "", "text output");
+p.addMutuallyExclusive(["--json", "--yaml", "--text"]);          // 最多一个
+// p.addMutuallyExclusiveRequired(["--host", "--port"]);        // 必须且只能一个
+```
+
+| 方法 | 说明 |
+|---|---|
+| `addMutuallyExclusive(FinalList<string> longNames)` | 这些已注册选项在命令行中最多出现一个；返回组编号 |
+| `addMutuallyExclusiveRequired(FinalList<string> longNames)` | 这些已注册选项中必须且只能出现一个 |
+
+- 组的成员用已注册的长选项名指定；未知名字、少于两个不同选项、或同一选项加入多个组会抛 `ValueException`。
+- 只统计**命令行显式提供**的选项；环境变量和默认值不会触发互斥检查，也不会满足 required 组。
+- 冲突时打印 `error: argument ... not allowed with argument ...` 并把 `isDone()` 设为 `true`；required 组一个都没有时也会报错（不会抛异常）。
+- 同一个选项在命令行重复出现不算两个不同成员。
+- `helpText()` 会列出每个互斥组和 `(required)` 标记。
+
 ## 5. 子命令
 
 ```vox
@@ -237,4 +258,4 @@ argparse.Namespace testArgs = p.parseArgs(["--count", "3", "input.txt"]);
 - **位置参数与子命令不要混用**：注册子命令后，父级的位置参数基本用不上。
 - **短选项合并的边界**：`-cv` 在 `-c` 需要值时是 `-c v`；只有连续开关才会拆成多个开关。
 - **帮助排版固定**：名字列超过 22 个字符会自动换行缩进；没有自定义换行宽度或分组标题的接口。
-- **只支持长短名**：没有别名列表、否定开关、参数组、互斥组等高级功能。
+- **只支持长短名**：没有别名列表、否定开关、自定义参数/标题组等高级功能；互斥组由 `addMutuallyExclusive` / `addMutuallyExclusiveRequired` 提供。

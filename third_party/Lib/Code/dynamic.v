@@ -72,14 +72,25 @@ class DynamicInt {
     self _init_(string s) {
         self.digits = [];
         self.isNegative = false;
-        if (s.size() == 0) return;
-        
+        if (s.size() == 0) {
+            raise ValueException("dynamic: empty integer string");
+        }
         int start = 0;
-        if (s[0] == '-') {
-            self.isNegative = true;
+        if (s[0] == '-' || s[0] == '+') {
+            self.isNegative = (s[0] == '-');
             start = 1;
         }
-        
+        if (start >= s.size()) {
+            raise ValueException("dynamic: integer string has no digits");
+        }
+        int check = start;
+        while (check < s.size()) {
+            char c = (char)s.byteAt(check);
+            if (c < '0' || c > '9') {
+                raise ValueException("dynamic: invalid integer string '" + s + "'");
+            }
+            check = check + 1;
+        }
         int i = s.size() - 1;
         while (i >= start) {
             int chunkValue = 0;
@@ -93,6 +104,15 @@ class DynamicInt {
             self.digits.add(chunkValue);
         }
         self._trim_();
+        if (self.digits.size() == 1 && self.digits[0] == 0) { self.isNegative = false; }
+    }
+
+    void _new_(int val) {
+        self._init_(val);
+    }
+
+    void _new_(string s) {
+        self._init_(s);
     }
 
     void _trim_() {
@@ -424,6 +444,35 @@ class DynamicInt {
         }
         return rhs._abs_greater_(self); 
     }
+
+    /-
+    Compare two values for numeric equality.
+    Returns:
+     - bool: true when both values represent the same number
+
+    按数值比较两个值是否相等。
+    返回：
+     - bool：两个值表示同一个数时返回 true
+    -/
+    bool _equalsValue_(DynamicInt rhs) {
+        self._trim_();
+        rhs._trim_();
+        bool leftZero = self.digits.size() == 0 ||
+                        (self.digits.size() == 1 && self.digits[0] == 0);
+        bool rightZero = rhs.digits.size() == 0 ||
+                         (rhs.digits.size() == 1 && rhs.digits[0] == 0);
+        if (leftZero || rightZero) return leftZero && rightZero;
+        if (self.isNegative != rhs.isNegative) return false;
+        if (self.digits.size() != rhs.digits.size()) return false;
+        for (int i = 0; i < self.digits.size(); i++) {
+            if (self.digits[i] != rhs.digits[i]) return false;
+        }
+        return true;
+    }
+
+    bool _eq_(DynamicInt rhs) {
+        return self._equalsValue_(rhs);
+    }
 }
 
 /-
@@ -463,25 +512,73 @@ class DynamicDouble {
     self _init_(string s) {
         self.val = new DynamicInt();
         self.scale = 0;
-        
-        int dotPos = -1;
-        for (int i = 0; i < s.size(); i++) {
-            if (s[i] == '.') {
-                dotPos = i;
-                break;
+        int n = s.size();
+        if (n == 0) { raise ValueException("dynamic: empty decimal string"); }
+        int i = 0;
+        bool neg = false;
+        if (s[i] == '-' || s[i] == '+') {
+            neg = (s[i] == '-');
+            i = i + 1;
+        }
+        string intDigits = "";
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            intDigits = intDigits + s[i];
+            i = i + 1;
+        }
+        string fracDigits = "";
+        if (i < n && s[i] == '.') {
+            i = i + 1;
+            while (i < n && s[i] >= '0' && s[i] <= '9') {
+                fracDigits = fracDigits + s[i];
+                i = i + 1;
+            }
+            if (i < n && s[i] == '.') {
+                raise ValueException("dynamic: multiple decimal points in '" + s + "'");
             }
         }
-        
-        if (dotPos == -1) {
-            self.val = new DynamicInt(s);
-        } else {
-            self.scale = s.size() - dotPos - 1;
-            string intStr = "";
-            for (int i = 0; i < s.size(); i++) {
-                if (i != dotPos) intStr = intStr + s[i];
-            }
-            self.val = new DynamicInt(intStr);
+        if (intDigits.size() == 0 && fracDigits.size() == 0) {
+            raise ValueException("dynamic: decimal string has no digits");
         }
+        int exponent = 0;
+        int expSign = 1;
+        if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+            i = i + 1;
+            if (i < n && (s[i] == '+' || s[i] == '-')) {
+                if (s[i] == '-') { expSign = -1; }
+                i = i + 1;
+            }
+            int expDigits = 0;
+            while (i < n && s[i] >= '0' && s[i] <= '9') {
+                int d = int(s.byteAt(i)) - 48;
+                if (exponent > 100000) {
+                    raise ValueException("dynamic: exponent too large in '" + s + "'");
+                }
+                exponent = exponent * 10 + d;
+                expDigits = expDigits + 1;
+                i = i + 1;
+            }
+            if (expDigits == 0) { raise ValueException("dynamic: missing exponent digits in '" + s + "'"); }
+        }
+        if (i != n) {
+            raise ValueException("dynamic: invalid decimal string '" + s + "'");
+        }
+        string digits = intDigits + fracDigits;
+        int scale = fracDigits.size() - expSign * exponent;
+        if (scale < 0) {
+            int zeros = -scale;
+            if (zeros > 100000) { raise ValueException("dynamic: exponent too large in '" + s + "'"); }
+            int z = 0;
+            while (z < zeros) { digits = digits + "0"; z = z + 1; }
+            scale = 0;
+        }
+        self.scale = scale;
+        string signedDigits = digits;
+        if (neg) { signedDigits = "-" + signedDigits; }
+        self.val = new DynamicInt(signedDigits);
+    }
+
+    void _new_(string s) {
+        self._init_(s);
     }
 
     List<DynamicInt> _align_(DynamicDouble rhs) {
@@ -691,5 +788,23 @@ class DynamicDouble {
     bool _lt_(DynamicDouble rhs) {
         List<DynamicInt> aligned = self._align_(rhs);
         return aligned[0] < aligned[1];
+    }
+
+    /-
+    Compare two aligned values for numeric equality.
+    Returns:
+     - bool: true when both values represent the same number
+
+    对齐小数位后按数值判断两个值是否相等。
+    返回：
+     - bool：两个值表示同一个数时返回 true
+    -/
+    bool _equalsValue_(DynamicDouble rhs) {
+        List<DynamicInt> aligned = self._align_(rhs);
+        return aligned[0]._equalsValue_(aligned[1]);
+    }
+
+    bool _eq_(DynamicDouble rhs) {
+        return self._equalsValue_(rhs);
     }
 }

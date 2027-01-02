@@ -139,6 +139,27 @@ Repeatable options have no single value; read them with `getList()`, not `getStr
 
 The parser walks characters from the second one. When it meets an option that needs a value, the rest of the token becomes that value. So `-cv` becomes `-c v` when `-c` takes a value, not `-c -v`. A token whose second character is a digit (such as `-5`) is not an option. A bare `--` makes everything after it positional, which is handy for filenames beginning with `-`.
 
+### 4.5 Mutually Exclusive Groups
+
+```vox
+p.addFlag("--json", "", "JSON output");
+p.addFlag("--yaml", "", "YAML output");
+p.addFlag("--text", "", "text output");
+p.addMutuallyExclusive(["--json", "--yaml", "--text"]);          // at most one
+// p.addMutuallyExclusiveRequired(["--host", "--port"]);        // exactly one
+```
+
+| Method | Description |
+|---|---|
+| `addMutuallyExclusive(FinalList<string> longNames)` | At most one of these registered options may appear on the command line; returns the group index |
+| `addMutuallyExclusiveRequired(FinalList<string> longNames)` | Exactly one of these registered options must appear |
+
+- Group members are registered long option names. An unknown name, fewer than two distinct options, or adding an option to two groups raises `ValueException`.
+- Only options **explicitly supplied in argv** count; environment variables and defaults neither trigger conflicts nor satisfy a required group.
+- A conflict prints `error: argument ... not allowed with argument ...` and sets `isDone()` to true; a required group with no member also reports an error (it does not throw).
+- Repeating the same option on the command line is not treated as two distinct members.
+- `helpText()` lists each group and its `(required)` marker.
+
 ## 5. Subcommands
 
 ```vox
@@ -237,4 +258,4 @@ Use these for simple cases where a full parser is overkill.
 - **Do not mix parent positionals with subcommands**: after registering subcommands, parent positionals are effectively unusable.
 - **Bundling edge case**: `-cv` means `-c v` when `-c` takes a value; only consecutive flags expand into separate flags.
 - **Fixed help layout**: names longer than 22 characters wrap onto their own line. There is no custom width or section-title API.
-- **Names only**: no alias lists, negatable flags, argument groups or mutually exclusive groups.
+- **Names only**: no alias lists, negatable flags, or custom argument/heading groups; mutually exclusive groups are available via `addMutuallyExclusive` / `addMutuallyExclusiveRequired`.

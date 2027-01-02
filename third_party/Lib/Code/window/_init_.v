@@ -117,6 +117,11 @@ extern {
 	void  vox_window_set_fullscreen(int64 handle, bool fullscreen);
 	bool  vox_window_is_fullscreen(int64 handle);
 	void  vox_window_fill(int64 handle, int r, int g, int b, int a);
+	uint32 vox_window_get_pixel(int64 handle, int x, int y);
+	void  vox_window_set_pixel(int64 handle, int x, int y, int r, int g, int b, int a);
+	List<uint32> vox_window_get_pixels(int64 handle);
+	bool  vox_window_set_pixels(int64 handle, List<uint32> pixels);
+	int64 vox_window_get_native_handle(int64 handle);
 	void  vox_window_update(int64 handle);
 	void  vox_window_set_title(int64 handle, string title);
 	void  vox_window_close(int64 handle);
@@ -217,6 +222,10 @@ extern {
 	int64 vox_image_load(string path);
 	int   vox_image_get_width(int64 handle);
 	int   vox_image_get_height(int64 handle);
+	uint32 vox_image_get_pixel(int64 handle, int x, int y);
+	void  vox_image_set_pixel(int64 handle, int x, int y, int r, int g, int b, int a);
+	List<uint32> vox_image_get_pixels(int64 handle);
+	bool  vox_image_set_pixels(int64 handle, List<uint32> pixels);
 	int64 vox_image_crop(int64 handle, int x, int y, int w, int h);
 	void  vox_image_destroy(int64 handle);
 	void  vox_draw_image(int64 handle, int64 imgHandle, int x, int y, int w, int h);
@@ -226,6 +235,8 @@ extern {
 	int64 vox_svg_load(string path);
 	int   vox_svg_get_width(int64 handle);
 	int   vox_svg_get_height(int64 handle);
+	string vox_svg_get_raw_xml(int64 handle);
+	int   vox_svg_get_element_count(int64 handle);
 	void  vox_svg_destroy(int64 handle);
 	void  vox_draw_svg(int64 handle, int64 svgHandle, int x, int y, int w, int h);
 	void  vox_draw_svg_ex(int64 handle, int64 svgHandle, int x, int y, int w, int h, bool flipX, bool flipY, double angle);
@@ -249,6 +260,11 @@ extern {
 	double vox_video_get_volume(int64 handle);
 	void   vox_video_set_speed(int64 handle, double s);
 	double vox_video_get_speed(int64 handle);
+	double vox_video_get_duration(int64 handle);
+	double vox_video_get_fps(int64 handle);
+	bool   vox_video_get_loop(int64 handle);
+	void   vox_video_set_loop(int64 handle, bool loop);
+	int64  vox_video_get_frame_image(int64 handle);
 
 	// Delta
 	int64  vox_clock_create();
@@ -666,6 +682,27 @@ class Window {
 		 - int64：窗口句柄，未初始化时为 0
 		-/
 	public int64 getHandle() { return self.handle; }
+
+	/- Gets the native OS window handle: HWND on Windows, NSWindow* on macOS, 0 elsewhere. -/
+	public int64 getNativeHandle() { return vox_window_get_native_handle(self.handle); }
+
+	/- Reads one pixel from the window frame buffer as a Color. Out-of-range coordinates return transparent black. -/
+	public Color getPixel(int x, int y) {
+		uint32 p = vox_window_get_pixel(self.handle, x, y);
+		return new Color((int)(p & 255), (int)((p >> 8) & 255), (int)((p >> 16) & 255), (int)((p >> 24) & 255));
+	}
+
+	/- Writes one exact pixel (no blending, no clipping) into the window frame buffer. -/
+	public void setPixel(int x, int y, Color color) {
+		vox_window_set_pixel(self.handle, x, y, color.r, color.g, color.b, color.a);
+	}
+
+	/- Returns a snapshot of the whole window frame buffer. Each element is 0xAABBGGRR. -/
+	public List<uint32> getRawPixels() { return vox_window_get_pixels(self.handle); }
+
+	/- Replaces the whole window frame buffer; returns false when the list length is not width * height. -/
+	public bool setRawPixels(List<uint32> pixels) { return vox_window_set_pixels(self.handle, pixels); }
+
 		/-
 		Gets the window width in pixels.
 		Returns:
@@ -1050,6 +1087,23 @@ class Image {
 		-/
 	public int getHeight() { return vox_image_get_height(self.handle); }
 
+	/- Reads an exact pixel from the CPU image as a Color. Out-of-range coordinates return transparent black. -/
+	public Color getPixel(int x, int y) {
+		uint32 p = vox_image_get_pixel(self.handle, x, y);
+		return new Color((int)(p & 255), (int)((p >> 8) & 255), (int)((p >> 16) & 255), (int)((p >> 24) & 255));
+	}
+
+	/- Writes an exact pixel and rebuilds the mip maps. -/
+	public void setPixel(int x, int y, Color color) {
+		vox_image_set_pixel(self.handle, x, y, color.r, color.g, color.b, color.a);
+	}
+
+	/- Returns a snapshot of the CPU pixel buffer. Each element is 0xAABBGGRR. -/
+	public List<uint32> getRawPixels() { return vox_image_get_pixels(self.handle); }
+
+	/- Replaces all pixels exactly; returns false when the list length is not width * height. -/
+	public bool setRawPixels(List<uint32> pixels) { return vox_image_set_pixels(self.handle, pixels); }
+
 		/-
 		Crops a region of this image into a new Image.
 		Args:
@@ -1184,6 +1238,12 @@ class SVG {
 		 - int：SVG高度
 		-/
 	public int getHeight() { return vox_svg_get_height(self.handle); }
+
+	/- Returns the original SVG XML source. -/
+	public string getRawXml() { return vox_svg_get_raw_xml(self.handle); }
+
+	/- Returns the number of parsed SVG elements. -/
+	public int getElementCount() { return vox_svg_get_element_count(self.handle); }
 
 	/-
 	Releases this SVG's native resource and resets its handle to 0.
@@ -1370,6 +1430,21 @@ class Video {
     public double getSpeed() {
         return vox_video_get_speed(self.handle);
     }
+
+	/- Returns the video duration in seconds. -/
+	public double getDuration() { return vox_video_get_duration(self.handle); }
+
+	/- Returns the video frame rate. -/
+	public double getFPS() { return vox_video_get_fps(self.handle); }
+
+	/- Returns whether looping is enabled. -/
+	public bool isLoop() { return vox_video_get_loop(self.handle); }
+
+	/- Enables or disables looping. -/
+	public void setLoop(bool loop) { vox_video_set_loop(self.handle, loop); }
+
+	/- Copies the current decoded frame into a new Image (exact pixels, no scaling). -/
+	public Image getFrameImage() { return new Image(vox_video_get_frame_image(self.handle)); }
 
 	public void _del_() {
 		// cleanup

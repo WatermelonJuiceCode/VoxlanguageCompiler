@@ -154,8 +154,8 @@ Module‑level `window.init(...)` is convenience alias for `new window.Window(..
 | `setAlwaysOnTop(bool)` | `void` | Keep the window above normal windows |
 | `setOpacity(double)` | `void` | Set opacity 0.0–1.0 |
 | `setResizable(bool)` | `void` | Enable/disable user resizing |
-| `setSkipTaskbar(bool)` | `void` | Hide/restore the taskbar button (Windows) |
-| `setClickThrough(bool)` | `void` | Mouse click-through (desktop pets) |
+| `setSkipTaskbar(bool)` | `void` | Hide/restore the taskbar button (Windows / Linux X11) |
+| `setClickThrough(bool)` | `void` | Mouse click-through (desktop pets; Windows / Linux X11 client area) |
 | `setCloseOnEscape(bool)` | `void` | Allow Escape to close (enabled by default) |
 | `fill(Color)` | `void` | Fill entire back‑buffer with solid color |
 | `update()` | `void` | Submit back‑buffer content to screen; call once per frame |
@@ -666,3 +666,12 @@ Colors.hex(0x40A0FF);       // 0xRRGGBB
 - `Colors` fields are `static Color` (C++ `constexpr Color` is invalid), so they are mutable; use `Colors.rgb(...)` or `new window.Color(...)` when you need an independent copy.
 - `TRANSPARENT` and `ERROR` are macros in Windows headers, so the transparent color is `CLEAR` and the error color is `DANGER` (`ERROR_COLOR` is kept as an alias).
 - `Colors` is fully compatible with `window.RGB` / `window.RGBA`: `canvas.fill(Colors.PANEL)` takes any `Color`.
+
+## 15. Low-level Access (2.5.0)
+
+- `Window.getPixel(x, y)` / `setPixel(x, y, color)`, `getRawPixels()` / `setRawPixels(pixels)`: exact frame-buffer pixel access (`0xAABBGGRR`); `getNativeHandle()` returns the native OS window handle.
+- `Image.getPixel` / `setPixel`, `getRawPixels` / `setRawPixels`: exact CPU-image pixel access; setting a pixel rebuilds mip maps.
+- `Video.getDuration()`, `getFPS()`, `isLoop()` / `setLoop(bool)`, `getFrameImage()`: video metadata/looping and an exact `Image` snapshot of the current decoded frame.
+- `SVG.getRawXml()`, `SVG.getElementCount()`: original XML source and parsed element count.
+
+See `docs/us-en/2.5.0+ Updates/Low-level GUI Access.md`.
